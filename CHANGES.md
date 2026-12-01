@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased — Conversation search moves into the SDK
+## v0.17.0 — Conversation search moves into the SDK (released 2026-12-01)
 
 - **`par memory search-history` uses the SDK index**: PAR 0.18.1 stores one row
   per message and maintains the full-text index inside the save transaction
