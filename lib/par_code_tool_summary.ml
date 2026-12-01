@@ -141,6 +141,22 @@ let find_sub (needle : string) (hay : string) : int option =
     go 0
   end
 
+let ends_with ~(suffix : string) (s : string) : bool =
+  let ls = String.length s and lf = String.length suffix in
+  ls >= lf && String.sub s (ls - lf) lf = suffix
+
+let last_sub (needle : string) (hay : string) : int option =
+  let nl = String.length needle and hl = String.length hay in
+  if nl = 0 then Some 0
+  else begin
+    let rec go i best =
+      if i + nl > hl then best
+      else if String.sub hay i nl = needle then go (i + 1) (Some i)
+      else go (i + 1) best
+    in
+    go 0 None
+  end
+
 let lenient_text (p : string) : string option =
   let keys = [ "content"; "stdout"; "stderr"; "text"; "output"; "message"; "result" ] in
   let find key =
@@ -282,3 +298,110 @@ let line ~(name : string) ~(args : Yojson.Safe.t option) ~(preview : string opti
     | Some d -> Printf.sprintf "%.1fms" d
   in
   String.concat " · " (parts @ if tail = "" then [] else [ tail ])
+
+(** v0.18.1: the text behind a result preview, for the expandable tool block.
+    The engine cuts a preview at 500 bytes (with a "... (N bytes total)"
+    marker), so this is a excerpt, not the whole result. [None] means there is
+    nothing worth adding under the row. *)
+let detail_max_lines = 30
+let detail_max_bytes = 4000
+
+let clip_detail (s : string) : string =
+  let lines = String.split_on_char '\n' s in
+  let rec take n = function
+    | [] -> []
+    | _ when n <= 0 -> []
+    | x :: xs -> x :: take (n - 1) xs
+  in
+  let shown = take detail_max_lines lines in
+  let hidden = List.length lines - List.length shown in
+  let body = String.concat "\n" shown in
+  let body =
+    if String.length body > detail_max_bytes then
+      String.sub body 0 detail_max_bytes ^ "\n…"
+    else body
+  in
+  if hidden > 0 then body ^ "\n… (more output hidden)" else body
+
+(* The engine cuts a preview at 500 bytes and appends "... (N bytes total)",
+   so a preview that is itself a JSON string literal no longer parses. Decode
+   its head by hand; tabs (the read tool's line numbering) become two
+   spaces. *)
+let decode_bare_string (p : string) : string =
+  let body =
+    if String.length p > 0 && p.[0] = '"' then String.sub p 1 (String.length p - 1)
+    else p
+  in
+  let body = String.trim body in
+  (* Only the engine's own tail marker is removed: content that merely
+     contains "... (" (documentation, code) must survive intact. *)
+  let body =
+    if ends_with ~suffix:"bytes total)" body then
+      match last_sub "..." body with
+      | Some i -> String.sub body 0 i
+      | None -> body
+    else body
+  in
+  let s = json_unescape body in
+  let b = Buffer.create (String.length s) in
+  String.iter
+    (fun c -> if c = '\t' then Buffer.add_string b "  " else Buffer.add_char b c)
+    s;
+  Buffer.contents b
+
+let detail ~(name : string) (preview : string option) : string option =
+  match preview with
+  | None -> None
+  | Some p when String.trim p = "" -> None
+  | Some p ->
+    let lower = String.lowercase_ascii name in
+    let json = preview_json p in
+    let decoded =
+      match json with
+      | Some j ->
+        let t = text_of_json j in
+        if String.trim t = "" then None else Some t
+      | None ->
+        (match lenient_text p with
+         | Some t -> Some t
+         | None ->
+           if String.length p > 0 && p.[0] = '"' then
+             Some (decode_bare_string p)
+           else None)
+    in
+    let body =
+      if lower = "bash" then
+        match json with
+        | Some (`Assoc fields) ->
+          let str k =
+            match List.assoc_opt k fields with Some (`String s) -> s | _ -> ""
+          in
+          let code =
+            match List.assoc_opt "exit_code" fields with
+            | Some (`Int i) -> Some i
+            | _ -> None
+          in
+          let out = str "stdout" and err = str "stderr" in
+          let parts =
+            match code with
+            | Some c when c <> 0 -> [ Printf.sprintf "exit %d" c ]
+            | _ -> []
+          in
+          let parts =
+            if String.trim out <> "" then parts @ [ String.trim out ] else parts
+          in
+          let parts =
+            if String.trim err <> "" then
+              parts @ [ "stderr:\n" ^ String.trim err ]
+            else parts
+          in
+          String.concat "\n" parts
+        | _ -> Option.value decoded ~default:p
+      else Option.value decoded ~default:p
+    in
+    let body = String.trim body in
+    if body = "" then None
+    else begin
+      let cut = ends_with ~suffix:"bytes total)" (String.trim p) in
+      Some (clip_detail body ^ if cut then "\n… (preview truncated)" else "")
+    end

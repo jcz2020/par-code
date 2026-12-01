@@ -27,6 +27,7 @@ declare -a FIELDS=(
   "checkpoint_enabled true checkpoint_enabled.*true"
   "default_mode plan plan"
   "bash_approval auto_project auto_project"
+  "verbosity high verbosity.*high"
   "goal_auto_chain false goal_auto_chain.*false"
 )
 

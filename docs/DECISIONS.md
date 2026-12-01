@@ -3483,3 +3483,120 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：上游把检索做成 SDK 能力（索引在保存事务内维护），宿主自建索引既重复又会被存储布局变化打穿；上游明确 `conversation_messages` 是内部实现、应走 API。
 - **scope**：记忆库自己的 FTS5/vec0（`Par_memory`）不动；只删会话检索的宿主扩展。旧库首次打开会 DROP `conversations_fts`，那是我们自己的对象。
 - **rollback**：pin 与代码绑定，单独回退不可行；要回退就同时恢复 `0.18.0` pin 与旧的 FTS/工具代码。
+
+## 2026-12-01 · TUI：一轮对话读起来像一个整体（未发布）
+
+- **tag**：tui-turn-readability
+- **before**：思考过程整段丢弃，只在结束处留一行 `✻ thinking · Ns`；工具块折叠行只说 `N more tool lines`；回答结束后没有回合边界或本轮开销，长会话里分不清哪几行属于同一轮。
+- **after**：思考结束后显示 `✻ <推理首行> · Ns`（只取首行，缓冲上限 4 KiB，内容不进会话）；折叠行变成 `… N more tool lines · 5 reads, 3 commands (Ctrl-O)`，窄屏先丢分类；每次模型回合结束追加 `  └ <model> · <秒> · <token> tok`，取消/失败时写 `cancelled` / `failed`。
+- **reason**：对标成熟 agent TUI 的回合读感（思考折叠成标题、工具分组摘要、回合页脚），三处都是纯渲染改动，不碰交互模型和持久化。来源与优先级见 `reference/par-code/opencode-tui-borrowables.md`。
+- **scope**：`par_code_ui`（思考标题）、`par_code_screen`（折叠摘要与块的名称携带）、`par_code_repl_io` / `par_code_repl`（页脚）；计划冻结在 `docs/v0.18.0-TUI-TURN-READABILITY.md`。
+- **rollback**：三处独立可 revert；去掉页脚不影响前两项。
+
+## 2026-12-01 · TUI：Ctrl-O 展开看工具输出（未发布）
+
+- **tag**：tui-tool-detail-on-expand
+- **before**：工具块只有一行摘要；`Ctrl-O` 展开后仍然只有摘要，看不到 read 读到了什么、bash 的 stdout/stderr 是什么。手机上没有悬停，也没有别的入口。
+- **after**：`Tool_completed.result_preview` 解码成文本（bash 按 `exit N` / stdout / `stderr:` 分组），随结果行存进工具块；展开时在每行下以缩进灰色显示，单行工具最多 30 行、一个块最多 40 行，超出显示 `… (more output hidden)`。
+- **reason**：数据已在 SDK 事件里（500 字节预览），只是没渲染出来；做可见的输出比新增一套结果捕获更小且无需改工具管道。完整输出（超过预览上限）留给后续按 task id 接管工具结果。
+- **scope**：`par_code_tool_summary.detail`、`par_code_ui` 的 `replace` 钩子参数、`par_code_screen` 的 `tool_row.tr_detail` 与展开渲染；不改折叠阈值与键位。
+- **rollback**：去掉 `detail` 与展开分支即可；三处均不涉持久化。
+
+## 2026-12-01 · TUI：/help 分节与空行渲染修复（未发布）
+
+- **tag**：tui-help-sections
+- **before**：`/help` 是 20 条命令 + 17 条键位的一长串，没有分组；`runs_to_image` 把空行映射为 `I.empty`（高度 0），Notty 的 vcat 会吞掉它，而 `line_count` 仍然计这一行——回合之间的空行、`/help` 的分节空行都不显示，滚动与帧高也会对不上。
+- **after**：命令按 Session / Work / Continuity / Skills & tools / Workspace / Help 分组，按键按 Input / While a turn runs / Transcript 分组，`command_groups` 作为唯一分布并由单测保证每个命令只出现一次；空行改用单空格 image 占一行，分节空行和回合间距真实可见，帧高与 `line_count` 一致。
+- **reason**：手机上看 `/help` 要能不靠颜色找到命令；空行是现有间距设计（`turn_gap`）的直接实现，修它是让既有设计真正生效，而不是新增样式。
+- **scope**：`par_code_ui.command_groups` / `render_help`、`par_code_screen.runs_to_image`；不改键位、不改命令行为。
+- **rollback**：两处独立 revert；空行修复回退后仅失去空行与滚动一致性。
+
+## 2026-12-01 · TUI：转录密度档位（未发布）
+
+- **tag**：tui-verbosity-levels
+- **before**：工具块只能在固定规则下折叠（≤8 行全显，>8 行留头尾），用户不能按场景选择：手机上想看简短回答，长任务里又想看每次调用。
+- **after**：配置项 `verbosity`（minimal / normal / high，默认 normal）与 `/verbosity` 命令（无参循环）；minimal 把每个工具块折成一行 `⋯ N tools · 2 reads (Ctrl-O)`，high 永不折叠，normal 保持现状；已有块立即重绘，选择写回 `~/.par/config.json`。运行中的 pending 工具块也走同一折叠（与 `line_count` 共用 `block_runs`），不再在回答开始前铺满屏幕。
+- **reason**：信息密度是 opencode 清单里的下一档手机体验问题；做成配置+命令而不是新界面元素，避免再占状态栏。
+- **scope**：`par_code_config.verbosity`、`par_code_screen.fold_plan_for` / `set_verbosity` / `block_runs` 的 `~verbosity`、`par_code_repl` 的 `/verbosity`；不改思考行、页脚与键位。
+- **rollback**：去掉配置字段与命令分支，`fold_plan_for` 回退到 `fold_plan`；无持久化格式破坏（未知字段忽略）。
+
+## 2026-12-01 · TUI：大段粘贴折叠（未发布）
+
+- **tag**：tui-paste-chips
+- **before**：`pump` 对 notty 的 `Paste` 事件直接 `()`，bracketed paste 下粘进输入框毫无反应；就算修成直达，多行日志也会把输入区撑满。
+- **after**：小粘贴（≤4 行、≤300 字节）原样插入光标处；大粘贴存进屏幕内部表并插入 chip `[paste #1 · 42 lines]`，发送时按 chip 展开成完整文本，回显保留 chip，展开过的消息不写输入历史；\r\n / \r 归一、NUL 丢弃；弹窗/选择器/搜索期间忽略粘贴。回合进行中由 poll_interrupt 同样转发 Paste Start/End，否则多行粘贴会被当成逐行回车排队。
+- **reason**：手机最常见的输入是粘一段报错或日志；openai 类终端 agent 都把它当一行为默认。chip 保留位置信息（可在中间句子里粘），原文只在发送时展开。
+- **scope**：`par_code_screen.handle_paste` / `expand_paste_chips` / Enter 两条路径与 `read_line` 历史跳过；不改 `@文件` 与 `!命令`。
+- **rollback**：删掉 `handle_paste` 与展开调用，恢复 `Paste -> ()`；chip 表只在内存。
+
+## 2026-12-02 · TUI：选择器输入过滤（未发布）
+
+- **tag**：tui-picker-filter
+- **before**：`/model` 与 `/sessions` 共用的 `pick` 只能方向键/PgUp/PgDn 逐条移动；模型列表几十条、会话列表上百条，手机上翻找成本很高。
+- **after**：选择器里键入即按不区分大小写子串过滤，标题显示 `filter: …`，无匹配显示 `(no match)`；Backspace 逐字退，过滤词为空时关闭；方向/翻页/Enter 作用于过滤后的列表，返回值仍是原始条目。
+- **reason**：只改共用选择器一处，`/model` 与 `/sessions` 同时受益；模糊打分排序会引入不确定顺序，子串过滤可预测。
+- **scope**：`par_code_screen.picker` 的 `p_query`、`filter_items`、`picker_key` 与渲染；不改选择器尺寸/边框，不增加删除/标题。
+- **rollback**：去掉 `p_query` 与键入分支即可；`filter_items` 无副作用。
+
+## 2026-12-02 · TUI：点按工具块展开输出（未发布）
+
+- **tag**：tui-tap-tool-block
+- **before**：手机上没有 `Ctrl-O`，工具块的结果详情只能靠物理键盘快捷键；普通单击/点按在转录区没有作用。
+- **after**：单击/点按工具块切换展开状态（与 Ctrl-O 同一状态），拖拽仍滚动、Shift/Ctrl-X 仍选中复制；点击按帧内可见行换算绝对行后用 `click_target` 定位条目，点转录区外无效。回合进行中的待定块也可点。
+- **reason**：触屏上没有比“点一下”更自然的入口；用未占用的单击手势不改变拖拽/选择语义。
+- **scope**：`press_at`/`press_moved`、`click_target`/`handle_click`、`handle_mouse` 的 Press/Drag/Release 分支；不改 Ctrl-O 与选择逻辑。
+- **rollback**：删除点击字段与 `handle_click` 调用。
+
+## 2026-12-02 · TUI：点按单个工具行看输出（未发布）
+
+- **tag**：tui-per-row-tool-tap
+- **before**：点工具块是整块展开，十行调用共享 40 行详情预算，只想看某一行的输出时粒度太粗。
+- **after**：折叠状态下点某一行只展开它的结果，再点收起；有行打开时该块不做头尾折叠（否则点不到），详情共享 40 行预算；点摘要行整块展开（等 Ctrl-O），整块展开时点任意行收起。`block_layout` 为每条渲染行记录来源（行/详情/摘要），点击按偏移定位。
+- **reason**：手机上没有比“点哪行看哪行”更自然的粒度；布局元数据同时消除了靠行数猜映射的隐式约定。
+- **scope**：`tool_row.tr_open`、`block_layout`/`detail_runs`、`click_target`/`click_block`；不改 Ctrl-O 整块语义与选择/滚动。
+- **rollback**：`click_block` 恢复为整块切换，`block_layout` 可保留。
+
+## 2026-12-02 · TUI：思考流实时提示（未发布）
+
+- **tag**：tui-live-thinking-activity
+- **before**：模型长时间思考时状态栏只有 `⠹ 12s`，与卡住无法区分；推理内容要等结束才作为 `✻ …` 行出现。
+- **after**：每个 `Reasoning_delta` 把 `thinking · <首行标题>` 送到忙碌行（`Par_code_ui.set_thinking_hook` → `Par_code_screen.set_activity`），正文开始时清空；结束后仍写 `✻ …` 折叠行。
+- **reason**：利用已有的忙碌行，不改转录与布局；首行标题复用 `thinking_title`，最长 48 字节。
+- **scope**：`par_code_ui` 的 thinking hook 与 `report_thinking`、`par_code_screen.set_activity`、`par_code_repl` 钩子接线；不动推理内容的存储与最终折叠行。
+- **rollback**：去掉 hook 与 `report_thinking` 调用即可。
+
+## 2026-12-02 · TUI：复制确认改为标题行 toast（未发布）
+
+- **tag**：tui-toast-copy-confirmation
+- **before**：拖选复制后向转录区追加 `  ✓ copied N characters`，一次临时操作污染长会话；滚动位置也随之变化。
+- **after**：确认改为标题行右侧的绿色 toast，3 秒后自动消失（`toast_message` 按时间判断，帧签名包含它所以过期时会重绘）；剪贴板失败仍在转录区报错。
+- **reason**：复制是瞬时动作，不产生对话内容，不应占一行历史；opencode 同样用 toast。
+- **scope**：`par_code_screen.toast`/`show_toast`/`toast_message`、标题行渲染与 `frame_sig`、`copy_selection`；不改选择与剪贴板实现。
+- **rollback**：把 `copy_selection` 恢复为 `append` 即可，toast 字段可保留不用。
+
+## 2026-12-02 · TUI：Ctrl-P 命令面板（未发布）
+
+- **tag**：tui-command-palette
+- **before**：只有输入以 `/` 开头时才会弹出命令菜单；想查找一个命令得先敲斜杠并记住前缀。
+- **after**：空闲时按 `Ctrl-P` 打开可过滤的命令列表（命令 + 描述，复用 `pick` 的键入过滤），Enter 把 `/cmd ` 插入输入框（留一个空格好接参数），Esc 关闭；回合进行中不响应，避免与轮询抢输入。
+- **reason**：发现入口从“记得命令名”变成“搜索描述”，与 `/model`、`/sessions` 同一套过滤交互；插入而非直接执行，让需要参数的命令可以直接编辑。
+- **scope**：`palette_requested` 标志、`handle_key` 的 Ctrl-P、`read_line` 中的 `pick` 调用；`pick` 定义提前到 `read_line` 之前。不改命令语义与菜单。
+- **rollback**：删掉 Ctrl-P 分支与 `read_line` 的面板块即可。
+
+## 2026-12-02 · TUI：Ctrl-Home/End 跳转转录首尾（未发布）
+
+- **tag**：tui-transcript-jump-keys
+- **before**：长转录只能 PgUp/PgDn 逐页翻或滚动轮滑；回到底部要按很多次（End 只移动输入光标）。
+- **after**：`Ctrl-Home` 滚到转录顶部（`line_count - body_h`），`Ctrl-End` 回到底部；普通 Home/End 仍只移动输入光标；`/help` 的 Transcript 段写明。
+- **reason**：终端用户对 Ctrl-Home/End 的预期就是跳到首尾；不改普通键位，不影响输入编辑。
+- **scope**：`handle_key` 的 Home/End 分支与帮助文案；无持久化。
+- **rollback**：删掉带 `when ctrl` 的两条分支。
+
+## 2026-12-02 · TUI：会话列表显示任务摘要（未发布）
+
+- **tag**：tui-session-task-snippet
+- **before**：`/sessions` 只有 `id8 · 时间 · N events`，上百个会话里无法分辨哪个是要续的那次。
+- **after**：用宿主自己的 `checkpoints` 表按 `project_id` 分组取每个会话最新一条的 `task`，附在列表项后面（`· <首行 28 字节>`）；一次分组查询，不加载任何会话内容，无检查点的项目与以前一样。task 为空时回退到首个 open_thread / decision / changed file（`summarize`）。
+- **reason**：会话标题需要内容，而 checkpoints 已经是宿主持有的摘要；不去读 SDK 内部 `conversation_messages`，保持边界。
+- **scope**：`par_code_checkpoint.latest_tasks`、`/sessions` 的 items 拼装；无新存储、无迁移。
+- **rollback**：删掉 `snippet` 拼接与 `latest_tasks` 调用。

@@ -65,6 +65,10 @@ type config = {
   skill_sources : string list;
   (* v0.13.0: whole-workspace snapshots before each user turn. *)
   snapshot_enabled : bool;
+  (* v0.18.2: how much of a tool block the transcript shows — "minimal"
+     folds every block to one line, "normal" keeps the head/tail fold, and
+     "high" shows every row. *)
+  verbosity : string;
 }
 
 let default_system_prompt = {|
@@ -177,6 +181,7 @@ let default = {
   mcp_servers = [];
   skill_sources = [];
   snapshot_enabled = true;
+  verbosity = "normal";
 }
 
 let config_dir () =
@@ -239,6 +244,7 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ( "mcp_servers"
     , `List (List.map Par.Mcp_types.server_config_to_yojson cfg.mcp_servers) );
     ("snapshot_enabled", `Bool cfg.snapshot_enabled);
+    ("verbosity", `String cfg.verbosity);
     ("skill_sources", `List (List.map (fun s -> `String s) cfg.skill_sources));
   ]
 
@@ -342,6 +348,10 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
              items
          | _ -> []);
       snapshot_enabled = get_b "snapshot_enabled" default.snapshot_enabled;
+      verbosity =
+        (let v = get_s "verbosity" in
+         if v = "minimal" || v = "high" || v = "normal" then v
+         else default.verbosity);
       skill_sources =
         (match json |> member "skill_sources" with
          | `List items -> List.filter_map Yojson.Safe.Util.to_string_option items
@@ -467,6 +477,7 @@ let merge
     mcp_servers = cfg.mcp_servers;
     skill_sources = cfg.skill_sources;
     snapshot_enabled = cfg.snapshot_enabled;
+    verbosity = cfg.verbosity;
   }
 
 let require_config () =
@@ -714,7 +725,18 @@ let update_field ~field ~value =
          Printf.eprintf "Invalid value for tool_output_retention_days: expected float, got '%s'\n" value;
          exit 1)
     | "max_mode" -> { cfg with max_mode = parse_bool value }
-    | "snapshot_enabled" -> { cfg with snapshot_enabled = parse_bool value }    | "max_candidates" ->
+    | "snapshot_enabled" -> { cfg with snapshot_enabled = parse_bool value }
+    | "verbosity" ->
+      (match String.lowercase_ascii (String.trim value) with
+       | "minimal" -> { cfg with verbosity = "minimal" }
+       | "normal" -> { cfg with verbosity = "normal" }
+       | "high" -> { cfg with verbosity = "high" }
+       | other ->
+         Printf.eprintf
+           "Invalid value for verbosity: expected minimal|normal|high, got '%s'\n"
+           other;
+         exit 1)
+    | "max_candidates" ->
       (match int_of_string_opt (String.trim value) with
        | Some n when n >= 2 && n <= 5 -> { cfg with max_candidates = n }
        | Some _ ->
@@ -746,7 +768,7 @@ let update_field ~field ~value =
           "judge_enabled"; "judge_model"; "judge_provider";
           "max_iterations"; "max_tokens"; "model";
           "parallel_tool_execution"; "persistence"; "planner_max_iterations";
-          "provider"; "snapshot_enabled";
+          "provider"; "snapshot_enabled"; "verbosity";
           "system_prompt"; "temperature"; "top_p" ];
       exit 1
   in
@@ -801,5 +823,6 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "max_mode:" (string_of_bool cfg.max_mode);
     line "max_candidates:" (string_of_int cfg.max_candidates);
     line "snapshot_enabled:" (string_of_bool cfg.snapshot_enabled);
+    line "verbosity:" cfg.verbosity;
   ] in
   render_line ui image

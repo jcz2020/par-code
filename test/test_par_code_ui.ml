@@ -73,6 +73,47 @@ let streamed_text_reaches_the_sink () =
   Alcotest.(check bool) "marks are stripped, words kept" true
     (contains text "world" && not (contains text "**"))
 
+(* v0.18: a reasoning stream becomes one title line instead of being dropped. *)
+let thinking_title_takes_the_first_meaningful_line () =
+  Alcotest.(check string) "markers stripped" "Fix the parser"
+    (thinking_title "**Fix the parser**\nsecond line");
+  Alcotest.(check string) "blank lines skipped" "Plan the work"
+    (thinking_title "\n\n# Plan the work\nmore");
+  Alcotest.(check string) "empty stays empty" "" (thinking_title "\n  \n");
+  Alcotest.(check string) "cjk cut on a boundary" "中文…"
+    (thinking_title ~max_bytes:6 "中文标题很长")
+
+(* v0.18.6: the reasoning stream feeds the busy line. *)
+let thinking_updates_busy_activity () =
+  let seen = ref [] in
+  set_thinking_hook (Some (fun s -> seen := !seen @ [ s ]));
+  let b = create_screen_backend ~sink:(fun _ -> ()) in
+  render_llm_chunk b
+    (Par.Types.Reasoning_delta { text = "We need to check the config" });
+  Alcotest.(check (list string)) "activity while thinking"
+    [ "thinking \xc2\xb7 We need to check the config" ] !seen;
+  render_llm_chunk b (Par.Types.Text_delta { text = "done\n" });
+  Alcotest.(check (option string)) "cleared when text starts" (Some "")
+    (List.nth_opt !seen (List.length !seen - 1));
+  set_thinking_hook None
+
+let reasoning_renders_one_title_line () =
+  let got = ref [] in
+  let b = create_screen_backend ~sink:(fun img -> got := !got @ [ img ]) in
+  render_llm_chunk b
+    (Par.Types.Reasoning_delta { text = "We need to check the config\nand then" });
+  flush_markdown b;
+  let flat =
+    !got
+    |> List.concat_map (fun img ->
+        lines img |> List.map (fun l -> l |> List.map fst |> String.concat ""))
+    |> String.concat ""
+  in
+  Alcotest.(check bool) "title shown" true (contains flat "✻ We need to check the config");
+  Alcotest.(check bool) "only the first line" false (contains flat "and then");
+  Alcotest.(check bool) "bare thinking label gone" false (contains flat "✻ thinking")
+
+
 (* ── Composition laws ──────────────────────────────────────────────── *)
 
 let left_id_hcat () =
@@ -379,11 +420,49 @@ let with_backend_output f =
 
 let help_lists_each_command_once () =
   let out = with_backend_output (fun b -> render_help b) in
-  Alcotest.(check bool) "no blank lines between rows" false
-    (String.contains out '\n'
-     && (let rec scan i = i + 1 < String.length out &&
-                          ((out.[i] = '\n' && out.[i + 1] = '\n')
-                           || scan (i + 1)) in scan 0));
+  let lines = String.split_on_char '\n' out in
+  let starts_with p s =
+    String.length s >= String.length p
+    && String.sub s 0 (String.length p) = p
+  in
+  let command_line cmd =
+    List.filter
+      (fun l ->
+         let t = String.trim l in
+         t = cmd
+         || (starts_with cmd t
+             && String.length t > String.length cmd
+             && t.[String.length cmd] = ' '))
+      lines
+  in
+  let names = List.concat_map snd command_groups in
+  List.iter
+    (fun cmd ->
+       Alcotest.(check int) ("listed once: " ^ cmd) 1
+         (List.length (command_line cmd)))
+    names;
+  (* No command is lost from the flat table, and none is listed twice. *)
+  Alcotest.(check int) "no duplicate group entries" (List.length names)
+    (List.length (List.sort_uniq compare names));
+  List.iter
+    (fun header ->
+       Alcotest.(check bool) ("section " ^ header) true
+         (starts_with header
+            (List.find_opt (fun l -> String.trim l = header) lines
+             |> Option.value ~default:"")))
+    [ "Session"; "Work"; "Continuity"; "Skills & tools"; "Workspace";
+      "Help"; "Input"; "While a turn runs"; "Transcript" ];
+  Alcotest.(check bool) "sections are separated by blank lines" true
+    (let rows = List.map String.trim lines in
+     let blanks = List.length (List.filter (( = ) "") rows) in
+     blanks >= 8);
+  Alcotest.(check bool) "never two blank lines in a row" true
+    (let rec scan = function
+       | a :: b :: rest ->
+         not (a = "" && b = "") && scan (b :: rest)
+       | _ -> true
+     in
+     scan (List.map String.trim lines));
   Alcotest.(check bool) "mentions keys" true
     (let h = "Alt+Enter" in
      let rec find i = i + String.length h <= String.length out
@@ -408,12 +487,15 @@ let tool_call_starts_on_a_fresh_line () =
 
 let tool_call_draws_one_row () =
   let drawn = ref 0 and replaced = ref [] in
+  let details = ref [] in
   let id1 = Par.Types.Task_id.create () in
   let id2 = Par.Types.Task_id.create () in
   ignore (with_backend_output (fun b ->
     set_tool_hooks
       ~line:(fun _ _ _ -> incr drawn)
-      ~replace:(fun key _ -> replaced := key :: !replaced)
+      ~replace:(fun key _ detail ->
+        replaced := key :: !replaced;
+        details := detail :: !details)
       ~flush:(fun () -> ());
     render_llm_chunk b
       (Par.Types.Tool_call_start { tool_call_id = "call-1"; name = "web_search" });
@@ -428,11 +510,14 @@ let tool_call_draws_one_row () =
          { task_id = id1; tool_name = "web_search";
            duration_ms = 12.0; result_preview = Some "ok" });
     (* Leave no hooks behind: the suite runs in one process. *)
-    set_tool_hooks ~line:(fun _ _ _ -> ()) ~replace:(fun _ _ -> ())
+    set_tool_hooks ~line:(fun _ _ _ -> ()) ~replace:(fun _ _ _ -> ())
       ~flush:(fun () -> ())));
   Alcotest.(check int) "each call draws one start row" 2 !drawn;
   Alcotest.(check (list string)) "the result replaces its own row"
-    [ Par.Types.Task_id.to_string id1 ] !replaced
+    [ Par.Types.Task_id.to_string id1 ] !replaced;
+  (* v0.18.1: the row carries the decoded excerpt for the expanded block. *)
+  Alcotest.(check (list (option string))) "result excerpt passed to the row"
+    [ Some "ok" ] !details
 
 (* ── Test runner ─────────────────────────────────────────────────────── *)
 
@@ -533,5 +618,13 @@ let () =
         Alcotest.test_case "styles_map_to_runs" `Quick ansi_styles_map_to_runs;
         Alcotest.test_case "streamed_text_reaches_sink" `Quick
           streamed_text_reaches_the_sink;
+      ];
+      "thinking", [
+        Alcotest.test_case "first_meaningful_line" `Quick
+          thinking_title_takes_the_first_meaningful_line;
+        Alcotest.test_case "reasoning_renders_one_line" `Quick
+          reasoning_renders_one_title_line;
+        Alcotest.test_case "updates_busy_activity" `Quick
+          thinking_updates_busy_activity;
       ];
     ]

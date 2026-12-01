@@ -18,6 +18,9 @@ test_help_command() {
   tmux_wait_for '›' 8
   tmux_send '/help'
   tmux_wait_for '/quit' 5
+  # v0.18.1: /help is grouped and taller than one 50-row pane; page to the top
+  # before asserting the first sections.
+  tmux_key PPage
   tmux_assert_contains '/cost'
   tmux_assert_contains '/plan'
   tmux_assert_contains '/session'

@@ -25,6 +25,9 @@ type backend = {
   mutable markdown_state : Par_code_ui_markdown.state;
   think_buf : Buffer.t;
   mutable thinking_start : float option;
+  (* v0.18: the reasoning stream, kept only to build the one-line title the
+     transcript shows. Bounded; it never reaches the conversation. *)
+  think_text : Buffer.t;
   (* v0.14.0 S1b: when set, rendered images go here instead of [out]. The
      screen owns the terminal, so the existing render_* call sites can stay
      untouched while their output lands inside the frame. *)
@@ -270,6 +273,7 @@ let create_backend_out oc =
     markdown_state = Par_code_ui_markdown.initial;
     think_buf = Buffer.create 256;
     thinking_start = None;
+    think_text = Buffer.create 256;
     sink = None;
     partial = None }
 
@@ -280,6 +284,7 @@ let create_screen_backend ~sink =
     markdown_state = Par_code_ui_markdown.initial;
     think_buf = Buffer.create 256;
     thinking_start = None;
+    think_text = Buffer.create 256;
     sink = Some sink;
     partial = None }
 
@@ -634,12 +639,18 @@ let tool_flush_hook : (unit -> unit) option ref = ref None
    (one batch, several invocations) used to all append, and each result then
    overwrote the *last* row — leaving stale "→ name" rows and check marks on
    the wrong call — so every row carries the task id that produced it. *)
-let tool_replace_hook : (string -> image -> unit) option ref = ref None
+(* v0.18.1: [detail] is the result excerpt shown under a row when the block
+   is expanded ([Ctrl-O]); [None] keeps the row one line. *)
+let tool_replace_hook : (string -> image -> string option -> unit) option ref = ref None
 
 let set_tool_hooks ~line ~replace ~flush =
   tool_line_hook := Some line;
   tool_replace_hook := Some replace;
   tool_flush_hook := Some flush
+
+(* v0.18.6: the reasoning stream reports a short title to the busy line. *)
+let thinking_hook : (string -> unit) option ref = ref None
+let set_thinking_hook f = thinking_hook := f
 
 let flush_tool_block () =
   match !tool_flush_hook with Some f -> f () | None -> ()
@@ -681,6 +692,70 @@ let register_call ~(key : string) ~(name : string) =
     Hashtbl.replace call_args key json
   | _ -> queue_push awaiting k key
 
+(* v0.18: reasoning used to be dropped entirely, leaving a bare
+   "✻ thinking · 12s". The first meaningful line becomes a one-line title,
+   the way other agent TUIs summarise a thought. *)
+let thinking_title ?(max_bytes = 72) (s : string) : string =
+  let strip_markers (line : string) =
+    let len = String.length line in
+    let rec left i =
+      if i >= len then len
+      else match line.[i] with
+        | ' ' | '\t' | '\r' | '#' | '*' | '-' | '>' | '`' -> left (i + 1)
+        | _ -> i
+    in
+    let rec right i =
+      if i <= 0 then 0
+      else match line.[i - 1] with
+        | ' ' | '\t' | '\r' | '*' | '#' | '`' -> right (i - 1)
+        | _ -> i
+    in
+    let a = left 0 and b = right len in
+    if b <= a then "" else String.sub line a (b - a)
+  in
+  let rec first = function
+    | [] -> ""
+    | l :: rest -> let t = strip_markers l in if t <> "" then t else first rest
+  in
+  let title = first (String.split_on_char '\n' s) in
+  if String.length title <= max_bytes then title
+  else begin
+    (* Cut on a UTF-8 boundary so the terminal never sees a broken sequence. *)
+    let cut = ref max_bytes in
+    while !cut > 0 && Char.code title.[!cut] land 0xC0 = 0x80 do
+      decr cut
+    done;
+    String.sub title 0 !cut ^ "\xe2\x80\xa6"
+  end
+
+(* The reasoning stream ends here: one dim line naming what was thought about,
+   with the elapsed seconds. Called from [render_llm_chunk] when text starts
+   and from [flush_markdown] so a reasoning-only turn still shows it. *)
+let report_thinking backend =
+  match !thinking_hook with
+  | None -> ()
+  | Some f ->
+    (try
+       let title = thinking_title ~max_bytes:48 (Buffer.contents backend.think_text) in
+       f (if title = "" then "thinking" else "thinking \xc2\xb7 " ^ title)
+     with _ -> ())
+
+let close_thinking_window backend =
+  match backend.thinking_start with
+  | None -> ()
+  | Some t0 ->
+    let elapsed = int_of_float (Unix.gettimeofday () -. t0) in
+    backend.thinking_start <- None;
+    let title = thinking_title (Buffer.contents backend.think_text) in
+    Buffer.clear backend.think_text;
+    let line =
+      if title = "" then textf "✻ thinking · %ds" elapsed ~style:(style ~dim:true ())
+      else textf "✻ %s · %ds" title elapsed ~style:(style ~dim:true ())
+    in
+    render backend line;
+    render backend (text "\n");
+    (match !thinking_hook with Some f -> (try f "" with _ -> ()) | None -> ())
+
 let emit_markdown backend s =
   (* Only real answer text ends a tool block. A flushed half line emits "\n",
      which used to end the block on every tool line, so nothing ever folded. *)
@@ -693,9 +768,7 @@ let emit_markdown backend s =
   publish_partial backend
 
 let flush_markdown backend =
-  (match backend.thinking_start with
-   | Some _ -> backend.thinking_start <- None
-   | None -> ());
+  close_thinking_window backend;
   let leftover = Buffer.contents backend.think_buf in
   Buffer.clear backend.think_buf;
   if leftover <> "" then begin
@@ -753,30 +826,28 @@ let render_tool_line ?(key = "") backend ~name img =
     | None -> render_line backend img
   with _ -> ()
 
-let replace_tool_line ?(key = "") backend img =
+let replace_tool_line ?(key = "") ?(detail = None) backend img =
   try
     flush_pending_line backend;
     match !tool_replace_hook with
-    | Some f -> f key img
+    | Some f -> f key img detail
     | None -> render_line backend img
   with _ -> ()
 
 
 let render_llm_chunk backend (chunk : Par.Types.llm_response_chunk) =
-  let close_thinking_window () =
-    match backend.thinking_start with
-    | Some t0 ->
-      let elapsed = int_of_float (Unix.gettimeofday () -. t0) in
-      backend.thinking_start <- None;
-      render backend (textf "✻ thinking · %ds" elapsed ~style:(style ~dim:true ()));
-      render backend (text "\n");
-      flush backend.out
-    | None -> ()
-  in
+  let close_thinking_window () = close_thinking_window backend in
   match chunk with
-  | Reasoning_delta _ ->
-    if backend.thinking_start = None then
-      backend.thinking_start <- Some (Unix.gettimeofday ())
+  | Reasoning_delta { text } ->
+    if backend.thinking_start = None then begin
+      backend.thinking_start <- Some (Unix.gettimeofday ());
+      Buffer.clear backend.think_text
+    end;
+    (* Only the head is needed for the title; bound it so a long reasoning
+       stream cannot grow memory. *)
+    if Buffer.length backend.think_text < 4096 then
+      Buffer.add_string backend.think_text text;
+    report_thinking backend
   | Reasoning_signature _ ->
     (* Anthropic sends the thinking signature as its own delta; nothing to
        render, and the caller's conversation keeps it verbatim. *)
@@ -832,7 +903,8 @@ let render_tool_event backend (evt : Par.Types.event) =
       Par_code_tool_summary.line ~name:tool_name ~args
         ~preview:result_preview ~duration_ms:(Some duration_ms) ~failed:false
     in
-    replace_tool_line ~key backend
+    let detail = Par_code_tool_summary.detail ~name:tool_name result_preview in
+    replace_tool_line ~key ~detail backend
       (textf "  ✓ %s" line ~style:(style ~fg:Green ~dim:true ()))
   | Tool_failed { task_id; tool_name; error; _ } ->
     let key = Par.Types.Task_id.to_string task_id in
@@ -1042,6 +1114,7 @@ let commands : (string * string) list =
   [ ("/help", "Show this help");
     ("/session", "Show session info");
     ("/health", "Show runtime health");
+    ("/verbosity", "Transcript density: minimal|normal|high (no arg cycles)");
     ("/model", "Switch the model for this session");
     ("/sessions", "Pick a saved session to continue");
     ("/cost", "Show session token usage");
@@ -1064,27 +1137,70 @@ let commands : (string * string) list =
 let command_description cmd =
   match List.assoc_opt cmd commands with Some d -> Some d | None -> None
 
+(* v0.18.1: /help reads as sections instead of one flat 20-line list. Every
+   command belongs to exactly one group (a unit test checks coverage). *)
+let command_groups : (string * string list) list =
+  [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/sessions";
+                   "/cost"; "/reset" ]);
+    ("Work", [ "/plan"; "/build"; "/goal"; "/max" ]);
+    ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume" ]);
+    ("Skills & tools", [ "/skills"; "/distill"; "/flow"; "/mcp" ]);
+    ("Workspace", [ "/undo"; "/snapshots" ]);
+    ("Help", [ "/help"; "/quit" ]) ]
+
 let render_help backend =
   let item cmd desc = textf "  %-14s %s" cmd desc in
+  let section title rows =
+    [ text title ~style:(style ~bold:true ()) ] @ rows
+  in
+  let command_section (header, names) =
+    section header
+      (List.filter_map
+         (fun cmd ->
+            match List.assoc_opt cmd commands with
+            | Some d -> Some (item cmd d)
+            | None -> None)
+         names)
+  in
+  let key_groups =
+    [ ("Input",
+       [ ("Enter", "send the message");
+         ("Alt+Enter", "add a line (or finish a line with \\)");
+         ("Tab", "complete a command or flow id");
+         ("Ctrl-Left/Right", "move by word (Alt+Backspace deletes one)");
+         ("Home/End", "start or end of the line");
+         ("Esc", "clear the line");
+         ("Ctrl-R", "search the prompt history backwards");
+         ("Ctrl-P", "command palette: type to filter, Enter inserts the command");
+         ("Paste", "a large paste folds into [paste #N · lines] and travels with the message");
+         ("Type in a picker", "filter /model, /sessions and other lists (Backspace edits)");
+         ("!command", "run a command directly (no model round-trip)") ]);
+      ("While a turn runs",
+       [ ("Enter", "queue the line; it is sent at the next step or as the next turn");
+         ("Ctrl-U", "withdraw the newest queued message (on an empty line)");
+         ("Esc / Ctrl-C", "stop the turn") ]);
+      ("Transcript",
+       [ ("PgUp/PgDn, wheel", "scroll the transcript");
+         ("Ctrl-Home/End", "jump to the start or end of the transcript");
+         ("Ctrl-O", "expand or fold the last block of tool calls (shows the tool output)");
+         ("Tap a tool row", "show only that call's output (tap again to hide; Ctrl-O all)");
+         ("Ctrl-X", "select mode: drag over the transcript to copy (Shift+drag also works)");
+         ("Ctrl-C twice", "exit when idle") ]) ]
+  in
+  let key_section (header, rows) =
+    section header (List.map (fun (k, d) -> item k d) rows)
+  in
+  let with_blank_between sections =
+    List.concat
+      (List.mapi
+         (fun i sec -> if i = 0 then sec else text " " :: sec)
+         sections)
+  in
   let image =
     vcat
-      ((text "Commands:" ~style:(style ~bold:true ()))
-       :: List.map (fun (cmd, desc) -> item cmd desc) commands
-       @ [ empty;
-           text "Keys:" ~style:(style ~bold:true ());
-           item "Enter" "send the message";
-           item "Alt+Enter" "add a line (or finish a line with \\)";
-           item "Tab" "complete a command or flow id";
-           item "Esc" "clear the line";
-           item "Ctrl-C" "clear the line; press twice to exit";
-           item "Ctrl-Left/Right" "move by word (Alt+Backspace deletes one)";
-           item "Ctrl-R" "search the prompt history backwards";
-           item "Ctrl-X" "select mode: drag over the transcript to copy (Shift+drag also works)";
-           item "Enter (while a turn runs)" "queue the line; it is sent at the next step or as the next turn";
-           item "Ctrl-U (empty line, turn running)" "withdraw the newest queued message";
-           item "!command" "run a command directly (no model round-trip)";
-           item "Ctrl-O" "expand or fold the last block of tool calls";
-           item "PgUp/PgDn" "scroll the transcript (wheel works too)" ])
+      (with_blank_between
+         (List.map command_section command_groups
+          @ List.map key_section key_groups))
   in
   render_line backend image
 

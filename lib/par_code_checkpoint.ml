@@ -44,6 +44,25 @@ type checkpoint_entry = {
   timestamp : float;
 }
 
+(* v0.18.11: a checkpoint's task is normally the summary, but the model can
+   return it empty; fall back to the first thread/decision/file so the session
+   picker still has something to show. *)
+let summarize (e : checkpoint_entry) : string =
+  let first_nonempty xs =
+    List.find_map
+      (fun s -> let s = String.trim s in if s = "" then None else Some s)
+      xs
+    |> Option.value ~default:""
+  in
+  let t = String.trim e.task in
+  if t <> "" then t
+  else
+    let o = first_nonempty e.open_threads in
+    if o <> "" then o
+    else
+      let d = first_nonempty e.decisions in
+      if d <> "" then d else first_nonempty e.files_changed
+
 let wrap_sqlite_error f =
   try Ok (f ())
   with
@@ -278,6 +297,40 @@ let most_recent_checkpoint mem_db ~session_id =
     | _ ->
       let _ = Sqlite3.finalize stmt in
       None)
+
+(* v0.18.10: the session picker wants a one-line reminder of what each session
+   was about. The latest checkpoint's task is host-owned data already in the DB,
+   so this costs one grouped query instead of loading every conversation. *)
+let latest_tasks mem_db ~(project_id : string) : (string * string) list =
+  let db = Par_code_memory.raw_db mem_db in
+  let query () =
+    let stmt = Sqlite3.prepare db
+      "SELECT c.session_id, c.checkpoint_json FROM checkpoints c \
+       JOIN (SELECT session_id, MAX(turn_number) AS latest FROM checkpoints \
+             WHERE project_id = ? GROUP BY session_id) m \
+       ON m.session_id = c.session_id AND m.latest = c.turn_number \
+       WHERE c.project_id = ?" in
+    let _ = Sqlite3.bind_text stmt 1 project_id in
+    let _ = Sqlite3.bind_text stmt 2 project_id in
+    let results = ref [] in
+    let rec collect () =
+      match Sqlite3.step stmt with
+      | Sqlite3.Rc.ROW ->
+        let sid = Sqlite3.column_text stmt 0 in
+        let json_str = Sqlite3.column_text stmt 1 in
+        (match checkpoint_of_json json_str with
+         | Some entry ->
+           let summary = summarize entry in
+           if summary <> "" then results := (sid, summary) :: !results
+         | None -> ());
+        collect ()
+      | _ -> ()
+    in
+    collect ();
+    ignore (Sqlite3.finalize stmt);
+    List.rev !results
+  in
+  match wrap_sqlite_error query with Ok tasks -> tasks | Error _ -> []
 
 let load_recent_n mem_db ~session_id n =
   let db = Par_code_memory.raw_db mem_db in

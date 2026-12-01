@@ -19,6 +19,15 @@ val append_truncated : t -> Par_code_ui.image -> unit
 
 val append_text : t -> string -> unit
 
+val filter_items : query:string -> string list -> string list
+(** v0.18.4: the picker's typed filter — case-insensitive substring, empty
+    query returns the list unchanged. *)
+
+val expand_paste_chips : pastes:(int * string) list -> string -> string * bool
+(** v0.18.3: replace [[paste #id · N lines]] chips with their text; the flag
+    says whether anything was replaced (such a message skips the prompt
+    history). *)
+
 val drop_mouse_tail : string -> string
 (** Remove a trailing mouse-report fragment (["<35;12;4M"]) that arrived
     without its escape sequence; such a tail used to be typed into the input
@@ -31,12 +40,37 @@ val append_tool_line : t -> name:string -> key:string -> Par_code_ui.image -> un
 val fold_plan : int -> int * int * int
 (** How a block of [n] tool lines is folded: (head, hidden, tail). *)
 
+val fold_plan_for :
+  verbosity:[ `Minimal | `Normal | `High ] -> int -> int * int * int
+(** v0.18.2: the fold for a density level. [Minimal] hides every row behind
+    one summary line; [High] never folds. *)
+
+val verbosity_of_string : string -> [ `Minimal | `Normal | `High ]
+(** Map the config value (["minimal"], ["high"], anything else) to a level. *)
+
+val set_verbosity : t -> [ `Minimal | `Normal | `High ] -> unit
+(** Change the transcript density live; existing blocks re-render on the next
+    frame. *)
+
+val summarize_tool_names : string list -> string
+(** v0.18: the breakdown shown on the folded-block line, e.g.
+    ["5 reads, 3 commands"]. Unknown tool names are counted by their own name. *)
+
 val activity : t -> string
 (** Name of the tool running right now ("" when none). *)
 
-val replace_tool_line : t -> key:string -> Par_code_ui.image -> unit
+val set_activity : t -> string -> unit
+(** v0.18.6: let the reasoning stream say what is being thought about in the
+    busy line. *)
+
+val verbosity : t -> [ `Minimal | `Normal | `High ]
+(** v0.18.11: current transcript density, for the status bar. *)
+
+val replace_tool_line :
+  t -> key:string -> ?detail:string option -> Par_code_ui.image -> unit
 (** Swap the start row of that call for its result (falls back to the last row
-    when no row carries the key). *)
+    when no row carries the key). v0.18.1: [detail] is the result excerpt
+    [Ctrl-O] shows under that row when the block is expanded. *)
 
 val flush_tools : t -> unit
 (** Commit the collected tool lines to the transcript, folding long runs. *)

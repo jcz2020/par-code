@@ -148,6 +148,30 @@ let test_no_resume_flag () =
   | Par_code_repl_io.No_prior -> ()
   | _ -> Alcotest.fail "no flag must start fresh"
 
+(* v0.18: one line closes a turn; its shape must not drift. *)
+let test_turn_footer () =
+  Alcotest.(check string) "success with tokens"
+    "  └ MiniMax-M3.1-flash · 12.4s · 2341 tok"
+    (Par_code_repl_io.format_turn_footer ~model:"MiniMax-M3.1-flash"
+       ~elapsed:12.4 ~tokens:2341 ~outcome:`Ok);
+  Alcotest.(check string) "no token segment when unknown"
+    "  └ m · 0.5s"
+    (Par_code_repl_io.format_turn_footer ~model:"m" ~elapsed:0.5 ~tokens:0
+       ~outcome:`Ok);
+  Alcotest.(check string) "cancelled"
+    "  └ m · 3.0s · cancelled"
+    (Par_code_repl_io.format_turn_footer ~model:"m" ~elapsed:3.0 ~tokens:99
+       ~outcome:`Cancelled);
+  Alcotest.(check string) "failed"
+    "  └ m · 1.0s · failed"
+    (Par_code_repl_io.format_turn_footer ~model:"m" ~elapsed:1.0 ~tokens:0
+       ~outcome:`Failed);
+  let long = String.make 40 'x' in
+  Alcotest.(check string) "long model truncated"
+    ("  └ " ^ String.make 29 'x' ^ "… · 1.0s")
+    (Par_code_repl_io.format_turn_footer ~model:long ~elapsed:1.0 ~tokens:0
+       ~outcome:`Ok)
+
 let () =
   Alcotest.run "par_repl"
     [ "cost_state", [
@@ -171,5 +195,8 @@ let () =
         Alcotest.test_case "continue_id" `Quick test_continue_id_is_that_session;
         Alcotest.test_case "resume_wins" `Quick test_resume_flag_wins_over_continue;
         Alcotest.test_case "no_flag" `Quick test_no_resume_flag;
+      ];
+      "turn_footer", [
+        Alcotest.test_case "format" `Quick test_turn_footer;
       ];
     ]

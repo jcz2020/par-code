@@ -45,6 +45,11 @@ val lines : image -> (string * style) list list
     into an image. Escapes outside the SGR subset are dropped. *)
 val of_ansi : string -> image
 
+(** v0.18: the one-line title shown for a reasoning stream. The first
+    non-empty line survives, leading markdown markers are stripped, and the
+    result is cut on a UTF-8 boundary at [max_bytes]. *)
+val thinking_title : ?max_bytes:int -> string -> string
+
 (** {1 Styles} *)
 
 (** No style — default terminal rendering. *)
@@ -127,14 +132,19 @@ val create_screen_backend : sink:(image -> unit) -> backend
 
 val set_tool_hooks :
   line:(string -> string -> image -> unit) ->
-  replace:(string -> image -> unit) ->
+  replace:(string -> image -> string option -> unit) ->
   flush:(unit -> unit) ->
   unit
-
 (** v0.15.1: route tool lines to the screen so one turn's calls fold into a
     block; [replace] swaps a start line for its result and [flush] commits the
     block. v0.15.4: [line] carries the tool name and the task id, [replace] the
-    task id, so parallel calls replace their own row instead of the last one. *)
+    task id, so parallel calls replace their own row instead of the last one.
+    v0.18.1: [replace] also passes the result excerpt the expanded block shows
+    under that row. *)
+
+val set_thinking_hook : (string -> unit) option -> unit
+(** v0.18.6: the reasoning stream reports a short "thinking · …" title here so
+    the busy line is not a bare spinner; an empty string clears it. *)
 
 val note_tool_arguments : string -> Yojson.Safe.t -> unit
 (** Remember a call's arguments so the transcript can say what was asked for. *)
@@ -265,6 +275,10 @@ val commands : (string * string) list
     Tab completion and the hint under the prompt. *)
 
 val command_description : string -> string option
+
+val command_groups : (string * string list) list
+(** v0.18.1: [\/help] renders commands in these sections. Every command in
+    {!commands} appears in exactly one group. *)
 
 val render_help : backend -> unit
 

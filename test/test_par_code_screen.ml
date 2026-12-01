@@ -113,6 +113,70 @@ let fold_adds_up () =
        Alcotest.(check int) (Printf.sprintf "sum for %d" n) n (h + hidden + t))
     [ 9; 10; 17; 40; 200 ]
 
+(* v0.18: the folded line says what is inside the block. *)
+(* v0.18.2: density levels decide how much of a tool block is shown. *)
+let verbosity_fold_plan () =
+  Alcotest.(check (triple int int int)) "minimal hides every row" (0, 3, 0)
+    (Par_code_screen.fold_plan_for ~verbosity:`Minimal 3);
+  Alcotest.(check (triple int int int)) "minimal on a long block" (0, 12, 0)
+    (Par_code_screen.fold_plan_for ~verbosity:`Minimal 12);
+  Alcotest.(check (triple int int int)) "normal keeps the head/tail fold" (4, 5, 3)
+    (Par_code_screen.fold_plan_for ~verbosity:`Normal 12);
+  Alcotest.(check (triple int int int)) "high never folds" (12, 0, 0)
+    (Par_code_screen.fold_plan_for ~verbosity:`High 12);
+  Alcotest.(check (triple int int int)) "empty block" (0, 0, 0)
+    (Par_code_screen.fold_plan_for ~verbosity:`Minimal 0)
+
+(* v0.18.3: large pastes fold into a chip and unfold on send. *)
+let paste_chips_expand () =
+  let pastes = [ (1, "line1\nline2"); (2, "x") ] in
+  let out, used =
+    Par_code_screen.expand_paste_chips ~pastes
+      "before [paste #1 \xc2\xb7 2 lines] after [paste #2 \xc2\xb7 1 lines]"
+  in
+  Alcotest.(check string) "chips replaced" "before line1\nline2 after x" out;
+  Alcotest.(check bool) "used flag" true used;
+  let out, used =
+    Par_code_screen.expand_paste_chips ~pastes "keep [paste #9 \xc2\xb7 1 lines]"
+  in
+  Alcotest.(check string) "unknown chip stays literal" "keep [paste #9 \xc2\xb7 1 lines]" out;
+  Alcotest.(check bool) "unknown is not used" false used;
+  let out, used = Par_code_screen.expand_paste_chips ~pastes "plain text" in
+  Alcotest.(check string) "plain untouched" "plain text" out;
+  Alcotest.(check bool) "plain not used" false used;
+  (* A chip-looking token with an oversized id must not raise. *)
+  let out, used =
+    Par_code_screen.expand_paste_chips ~pastes
+      "keep [paste #999999999999999999999] here"
+  in
+  Alcotest.(check string) "oversized id kept literal"
+    "keep [paste #999999999999999999999] here" out;
+  Alcotest.(check bool) "oversized id not used" false used
+
+(* v0.18.4: the picker filters as you type. *)
+let picker_filter_matches () =
+  let items = [ "MiniMax-M3"; "MiniMax-M2.5"; "gemini-3-flash" ] in
+  Alcotest.(check (list string)) "case-insensitive substring"
+    [ "MiniMax-M3"; "MiniMax-M2.5" ]
+    (Par_code_screen.filter_items ~query:"minimax" items);
+  Alcotest.(check (list string)) "narrow to one" [ "gemini-3-flash" ]
+    (Par_code_screen.filter_items ~query:"GEMINI" items);
+  Alcotest.(check (list string)) "empty query keeps all" items
+    (Par_code_screen.filter_items ~query:"" items);
+  Alcotest.(check (list string)) "no match" []
+    (Par_code_screen.filter_items ~query:"zzz" items)
+
+let tool_summary_counts_by_kind () =
+  Alcotest.(check string) "mixed" "1 command, 1 edit, 2 reads"
+    (Par_code_screen.summarize_tool_names [ "read"; "read"; "bash"; "write" ]);
+  Alcotest.(check string) "search family" "2 searches"
+    (Par_code_screen.summarize_tool_names [ "web_search"; "grep" ]);
+  Alcotest.(check string) "unknown keeps its name" "2 calculators"
+    (Par_code_screen.summarize_tool_names [ "calculator"; "calculator" ]);
+  Alcotest.(check string) "singular" "1 command"
+    (Par_code_screen.summarize_tool_names [ "bash" ]);
+  Alcotest.(check string) "empty" "" (Par_code_screen.summarize_tool_names [])
+
 (* v0.15.4: the tail of a split mouse report must never become typed text. *)
 let mouse_tail_is_dropped () =
   let check name expected input =
@@ -189,6 +253,12 @@ let () =
         ; Alcotest.test_case "long_block_keeps_head_and_tail" `Quick
             long_block_keeps_head_and_tail
         ; Alcotest.test_case "fold_adds_up" `Quick fold_adds_up
+        ; Alcotest.test_case "tool_summary_counts_by_kind" `Quick
+            tool_summary_counts_by_kind
+        ; Alcotest.test_case "verbosity_fold_plan" `Quick verbosity_fold_plan
+        ; Alcotest.test_case "paste_chips_expand" `Quick paste_chips_expand
+        ; Alcotest.test_case "picker_filter_matches" `Quick
+            picker_filter_matches
         ] )
     ; ( "wrap",
         [ Alcotest.test_case "wide_chars_break_at_the_column_limit" `Quick

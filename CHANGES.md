@@ -1,5 +1,39 @@
 # CHANGES
 
+## v0.18.0 — A TUI that explains itself (released 2026-12-02)
+
+- **Every turn reads as one unit**: the reasoning stream collapses into one dim
+  `✻ <first line> · Ns` line (4 KiB buffer, never stored in the conversation),
+  folded tool blocks say what is inside (`… 5 more tool lines · 5 reads, 3
+  commands`), and each model turn ends with `  └ <model> · <seconds> · <tokens>
+  tok` (`cancelled` / `failed` replace the token count).
+- **Tool output on demand**: `Ctrl-O` expands the last block and shows each
+  call's decoded result excerpt (the SDK's 500-byte preview, with `exit N` /
+  `stdout` / `stderr:` for bash), capped at 30 lines per call and 40 per block.
+  Tapping the block expands everything; tapping a single row shows only that
+  call; tapping the folded summary expands all. Drag still scrolls, Shift/Ctrl-X
+  still selects, and clicks outside the transcript or on the scroll bar do
+  nothing.
+- **Density levels**: `verbosity` (`minimal` / `normal` / `high`) and
+  `/verbosity` switch how much of a tool block is shown; the running block folds
+  too, `Ctrl-O` during a turn toggles that pending block, and the status bar
+  spells out a non-default level (`build·min`, `build·high`).
+- **Paste works**: the screen used to drop every paste event. Large pastes now
+  fold into `[paste #1 · 42 lines]` and expand when the message is sent (such a
+  message skips the prompt history); the turn-time reader forwards bracketed
+  paste markers too, so a multi-line paste during a turn is one chip instead of
+  one queued message per line.
+- **Find things faster**: `/model` and `/sessions` filter as you type;
+  `Ctrl-P` opens a filterable command palette that inserts the chosen command;
+  `Ctrl-Home` / `Ctrl-End` jump to the transcript's start and end; `/sessions`
+  appends the latest checkpoint task (with a fallback to the first open thread,
+  decision or changed file) so resuming is a choice rather than a guess.
+- **Less noise, more state**: copy confirmations and withdrawn queued messages
+  appear as a three-second title-line toast; a long think shows `thinking · …`
+  in the busy line; blank rows render again (Notty used to drop zero-height
+  images while the scroll count still included them); `/help` is grouped into
+  sections and documents the new keys.
+
 ## v0.17.0 — Conversation search moves into the SDK (released 2026-12-01)
 
 - **`par memory search-history` uses the SDK index**: PAR 0.18.1 stores one row

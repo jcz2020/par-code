@@ -48,6 +48,7 @@ let test_json_roundtrip () =
     context_window_tokens = 64000;
     planner_max_iterations = 30;
     goal_auto_chain = false;
+    verbosity = "minimal";
   } in
   let json = to_json cfg in
   match of_json json with
@@ -67,7 +68,8 @@ let test_json_roundtrip () =
     Alcotest.(check int) "context_budget_tokens roundtrip" 50000 loaded.context_budget_tokens;
     Alcotest.(check int) "context_window_tokens roundtrip" 64000 loaded.context_window_tokens;
     Alcotest.(check int) "planner_max_iterations roundtrip" 30 loaded.planner_max_iterations;
-    Alcotest.(check bool) "goal_auto_chain roundtrip" false loaded.goal_auto_chain
+    Alcotest.(check bool) "goal_auto_chain roundtrip" false loaded.goal_auto_chain;
+    Alcotest.(check string) "verbosity roundtrip" "minimal" loaded.verbosity
 
 let test_json_optional_fields_missing () =
   let json_str = {|{"provider":"anthropic","api_key":"sk-xyz","model":"claude-3","persistence":"sqlite","temperature":0.8,"system_prompt":"hello","max_iterations":30,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":true,"embedding_dimension":1536,"checkpoint_enabled":true,"checkpoint_interval":10,"context_budget_tokens":100000}|} in
@@ -80,7 +82,8 @@ let test_json_optional_fields_missing () =
      | None -> ()
      | Some _ -> Alcotest.fail "top_p should be None");
     Alcotest.(check (option string)) "api_base missing → None" None loaded.api_base;
-    Alcotest.(check (option string)) "db_uri missing → None" None loaded.db_uri
+    Alcotest.(check (option string)) "db_uri missing → None" None loaded.db_uri;
+    Alcotest.(check string) "verbosity missing → normal" "normal" loaded.verbosity
 
 let test_json_defaults_fallback () =
   let json_str = {|{"provider":"openai","api_key":"","model":"gpt-4o","persistence":"sqlite","temperature":0.7,"system_prompt":"","max_iterations":0,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":true,"embedding_dimension":1536,"checkpoint_enabled":true,"checkpoint_interval":10,"context_budget_tokens":100000}|} in

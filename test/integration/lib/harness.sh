@@ -56,6 +56,13 @@ tmux_send() {
   tmux send-keys -t "$SESSION_ID" "$1" Enter
 }
 
+# A bare key (no Enter): PPage, End, C-o, ... — used when a test has to move
+# through output that no longer fits one pane.
+tmux_key() {
+  tmux send-keys -t "$SESSION_ID" "$1"
+  sleep 0.3
+}
+
 tmux_capture() {
   tmux capture-pane -t "$SESSION_ID" -p 2>/dev/null
 }

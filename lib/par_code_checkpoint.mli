@@ -41,6 +41,14 @@ val most_recent_checkpoint : Par_code_memory.t ->
 val render_session_brief : Par_code_memory.t -> session_id:string -> string
 (** Render recent checkpoints into a compact markdown summary for session resume. *)
 
+val latest_tasks : Par_code_memory.t -> project_id:string -> (string * string) list
+(** v0.18.10: session id → the latest checkpoint summary, for the session
+    picker's one-line reminder. One grouped query; failures yield [[]]. *)
+
+val summarize : checkpoint_entry -> string
+(** v0.18.11: task, or the first open thread / decision / file when the task
+    is empty. *)
+
 val format_checkpoints : checkpoint_entry list -> string
 (** v0.4.1 Pillar C: render a list of checkpoints as multi-line text for the
     /checkpoints REPL command. Empty list → "". Each entry: index + turn + task

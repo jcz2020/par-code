@@ -72,6 +72,15 @@ par -c 3f2a91c4
 multi-line editing, word-wise motion (`Ctrl/Alt+←/→`, `Alt+Backspace`),
 command completion, and history that survives restarts (`~/.par/history`).
 
+Each answer closes with a dim footer (`model · seconds · tokens`) so turns stay
+readable, and a running turn shows `thinking · …` while the model reasons. Tool
+calls fold into one block with a per-type summary (`… 5 more tool lines ·
+5 reads, 3 commands`); `Ctrl-O` or a tap on the block reveals the result
+under each row, and `/verbosity` switches between `minimal`, `normal`, and
+`high` density. A large paste becomes `[paste #1 · 42 lines]` and is expanded
+when the message is sent; `/model` and `/sessions` lists filter as you type, and
+a copy confirmation appears briefly at the right of the title line.
+
 Approvals for shell commands and plan submissions appear as in-frame modals, so
 the interface never jumps to a second screen. `Ctrl+C` clears the line; pressed
 twice it exits. When stdin is not a terminal (`echo "…" | par`), the same binary
@@ -230,6 +239,7 @@ one. Typical fields:
 | `tool_output_chars` | One tool result's preview cap (default 32768); the full output goes to `.par/tool-results/` |
 | `tool_output_retention_days` | How long spilled tool output is kept (default 7; `0` keeps forever) |
 | `max_candidates` | Default Best-of-N width |
+| `verbosity` | Transcript density: `minimal` (one line per tool block), `normal`, or `high` (never fold); `/verbosity` changes it live |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |
 | `skill_sources` | URLs to pull remote skills from |
 
@@ -254,6 +264,7 @@ Inside the interface:
 | `/flow run\|status\|cancel\|resume` | Run file-defined workflows |
 | `/mcp`, `/mcp reload` | List MCP servers and tools · reload them |
 | `/cost`, `/health` | Token usage · runtime health |
+| `/verbosity` | Transcript density: `minimal` / `normal` / `high` (cycles with no argument) |
 | `/reset`, `/quit` | Reset conversation · exit |
 
 From the shell: `par`, `par ask "…"`, `par config …`, `par memory …`,

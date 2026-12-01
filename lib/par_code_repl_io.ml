@@ -95,6 +95,32 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
 let print_help (ui : Par_code_ui.backend) () =
   Par_code_ui.render_help ui
 
+(* v0.18: one line closes every model turn: which model answered, how long it
+   took, and how many tokens it spent. Without it a long transcript has no
+   visible boundary between turns. *)
+type turn_outcome = [ `Ok | `Cancelled | `Failed ]
+
+let format_turn_footer ~(model : string) ~(elapsed : float) ~(tokens : int)
+    ~(outcome : turn_outcome) : string =
+  let model =
+    if String.length model > 30 then String.sub model 0 29 ^ "\xe2\x80\xa6"
+    else model
+  in
+  let parts =
+    [ model; Printf.sprintf "%.1fs" elapsed ]
+    @ (match outcome with
+       | `Ok -> if tokens > 0 then [ Printf.sprintf "%d tok" tokens ] else []
+       | `Cancelled -> [ "cancelled" ]
+       | `Failed -> [ "failed" ])
+  in
+  "  \xe2\x94\x94 " ^ String.concat " \xc2\xb7 " parts
+
+let render_turn_footer (ui : Par_code_ui.backend) ~model ~elapsed ~tokens
+    ~outcome =
+  Par_code_ui.render_line ui
+    (Par_code_ui.text (format_turn_footer ~model ~elapsed ~tokens ~outcome)
+       ~style:(Par_code_ui.style ~dim:true ()))
+
 let format_health (ui : Par_code_ui.backend) (h : Types.health_status) =
   let runtime_label = if h.Types.runtime_alive then "alive" else "DEAD" in
   let persistence_label = if h.Types.persistence_ok then "ok" else "FAILING" in

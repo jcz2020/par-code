@@ -410,6 +410,24 @@ let compact_too_few () =
 
 (* ── Test runner ──────────────────────────────────────────────────────── *)
 
+(* v0.18.11: the session picker's one-line summary. *)
+let summary_prefers_task () =
+  Alcotest.(check string) "task trimmed" "do X"
+    (Par_code_checkpoint.summarize (make_entry ~task:"  do X  " ()))
+
+let summary_falls_back () =
+  Alcotest.(check string) "open thread" "finish Y"
+    (Par_code_checkpoint.summarize
+       (make_entry ~task:" " ~open_threads:[ ""; "  finish Y " ] ()));
+  Alcotest.(check string) "decision" "use sqlite"
+    (Par_code_checkpoint.summarize
+       (make_entry ~task:"" ~decisions:[ "use sqlite" ] ()));
+  Alcotest.(check string) "file" "lib/dune"
+    (Par_code_checkpoint.summarize
+       (make_entry ~task:"" ~files_changed:[ "lib/dune" ] ()));
+  Alcotest.(check string) "all empty" ""
+    (Par_code_checkpoint.summarize (make_entry ~task:"" ()))
+
 let () =
   Alcotest.run "par_checkpoint"
     [ "schema", [
@@ -433,6 +451,10 @@ let () =
       "brief", [
         Alcotest.test_case "empty"           `Quick brief_empty;
         Alcotest.test_case "with_data"       `Quick brief_with_data;
+      ];
+      "summary", [
+        Alcotest.test_case "prefers_task"    `Quick summary_prefers_task;
+        Alcotest.test_case "falls_back"      `Quick summary_falls_back;
       ];
       "serialize", [
         Alcotest.test_case "basic"           `Quick serialize_basic;

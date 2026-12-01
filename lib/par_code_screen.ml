@@ -85,9 +85,29 @@ type modal = {
 type picker = {
   p_title : string;
   p_items : string list;
+  mutable p_query : string;   (* v0.18.4: typed filter, case-insensitive substring *)
   mutable p_index : int;
   mutable p_answer : string option;
 }
+
+(* v0.18.4: a list with a hundred entries needs a filter, not just arrows.
+   Case-insensitive substring keeps it predictable on a phone keyboard.
+   Defined next to the type because the frame renders through it. *)
+let contains_ci (hay : string) (needle : string) : bool =
+  let hay = String.lowercase_ascii hay and needle = String.lowercase_ascii needle in
+  let n = String.length needle in
+  if n = 0 then true
+  else
+    let h = String.length hay in
+    let rec go i = i + n <= h && (String.sub hay i n = needle || go (i + 1)) in
+    go 0
+
+let filter_items ~(query : string) (items : string list) : string list =
+  if query = "" then items
+  else List.filter (fun item -> contains_ci item query) items
+
+let picker_items (p : picker) : string list =
+  filter_items ~query:p.p_query p.p_items
 
 type search = {
   mutable s_query : string;
@@ -113,8 +133,20 @@ type entry =
   | Tools of tool_block
 
 and tool_block = {
-  bx_imgs : Par_code_ui.image list;
+  (* v0.18: the tool name travels with its line so the folded summary can say
+     what is inside ("5 reads, 3 commands") instead of just how many rows.
+     v0.18.1: a row also carries the result excerpt [Ctrl-O] reveals. *)
+  bx_rows : tool_row list;
   mutable bx_expanded : bool;
+}
+
+and tool_row = {
+  tr_key : string;
+  tr_name : string;
+  tr_img : Par_code_ui.image;
+  tr_detail : string option;
+  (* v0.18.13: a tap on this row shows only its result excerpt. *)
+  mutable tr_open : bool;
 }
 
 type t = {
@@ -126,8 +158,16 @@ type t = {
   (* v0.15.1: tool lines of the current turn, folded into one block when the
      answer arrives so a long tool sequence does not bury it. Each row carries
      the task id of the call that produced it (v0.15.4), so a parallel batch
-     can replace its own row instead of the last one. *)
-  mutable tool_block : (string * Par_code_ui.image) list;
+     can replace its own row instead of the last one. v0.18 adds the tool name
+     for the folded summary; v0.18.1 adds the result excerpt. *)
+  mutable tool_block : tool_row list;
+  (* v0.18.2: whether the not-yet-committed tool block is expanded; Ctrl-O
+     toggles this while a turn runs instead of the previous finished block. *)
+  mutable pending_expanded : bool;
+  (* v0.18.2: how much of a tool block to show. Minimal folds every block to
+     one line, high never folds; normal is the head/tail fold. Changed live by
+     [/verbosity]. *)
+  mutable verbosity : [ `Minimal | `Normal | `High ];
   (* Name of the tool currently running, for the activity line. *)
   mutable activity : string;
 
@@ -135,6 +175,11 @@ type t = {
      it is in. Both are set by the REPL; an empty string keeps the row out, so a
      tiny terminal loses no space. *)
   mutable header : string;
+  (* v0.18.7: a transient message shown at the right of the title line; copy
+     confirmations use it so a long transcript is not pushed by them. *)
+  mutable toast : (string * float) option;
+  (* v0.18.8: Ctrl-P asks the idle input loop to open the command palette. *)
+  mutable palette_requested : bool;
   mutable composer_label : string;
   mutable status : string;
   mutable scroll : int;                   (* lines up from the bottom *)
@@ -142,11 +187,25 @@ type t = {
      Termux reports a touch drag as a mouse drag once motion tracking is on,
      which notty enables with 1002/1006 in its mouse mode. *)
   mutable drag_y : int option;
+  (* v0.18.5: a left click that did not move toggles the tool block under the
+     pointer, which is the natural gesture on a phone (Ctrl-O stays). *)
+  mutable press_at : (int * int) option;
+  mutable press_moved : bool;
   mutable running : bool;
   mutable last_key : string;
   (* v0.14.0 S2: the input line. *)
   mutable input : string;
   mutable cursor : int;                   (* byte offset into [input] *)
+  (* v0.18.3: a large paste is folded into a chip such as
+     [[paste #1 · 42 lines]]; the text lives here until the line is sent. *)
+  mutable pastes : (int * string) list;
+  mutable next_paste_id : int;
+  mutable skip_history_once : bool;
+  (* v0.18.3: notty reports bracketed paste as Start/End with the text
+     arriving as ordinary key events in between; [pasting] routes those keys
+     to the input line and a final pass folds a large pasted block. *)
+  mutable pasting : bool;
+  mutable paste_anchor : int;
   mutable prompt : string;
   mutable history : string list;          (* newest first *)
   (* v0.15.1: where the history is persisted (set by [load_history]). *)
@@ -219,18 +278,29 @@ let create () : t =
     transcript = [];
     partial = "";
     tool_block = [];
+    verbosity = `Normal;
+    pending_expanded = false;
     activity = "";
     header = "";
+    toast = None;
+    palette_requested = false;
     composer_label = "";
     status = "";
     scroll = 0;
     drag_y = None;
+    press_at = None;
+    press_moved = false;
     running = true;
     last_key = "";
     escape_at = None;
     csi_drop = false;
     input = "";
     cursor = 0;
+    pastes = [];
+    next_paste_id = 1;
+    skip_history_once = false;
+    pasting = false;
+    paste_anchor = 0;
     prompt = "> ";
     history = [];
     history_path = None;
@@ -581,7 +651,11 @@ let to_notty_runs ~(cols : int) (img : Par_code_ui.image) :
 let runs_to_image (runs : (string * Par_code_ui.style) list) : Notty.image =
   let open Notty in
   match runs with
-  | [] -> I.empty
+  (* A blank line must still take a row: [I.empty] has height 0, so Notty's
+     vcat swallowed it and every empty line (turn gaps, /help section breaks)
+     disappeared from the frame while [line_count] still counted it. A single
+     space keeps the row without changing the text. *)
+  | [] -> I.string A.empty " "
   | _ ->
     I.hcat
       (List.map
@@ -622,13 +696,20 @@ let fresh_cache () : render_cache = { rc_cols = -1; rc_runs = [] }
 let append_raw (t : t) (img : Par_code_ui.image) =
   t.transcript <- t.transcript @ [ Line (img, fresh_cache ()) ]
 
+(* v0.18.2: while a turn is still running the pending tool rows were drawn
+   un-folded, so a 20-call turn flooded the screen until the answer started.
+   Render the pending block through the same fold as a committed one. *)
+let pending_block (t : t) : tool_block =
+  { bx_rows = t.tool_block; bx_expanded = t.pending_expanded }
+
 let commit_tools (t : t) =
   if t.tool_block <> [] then begin
-    let imgs = List.map snd t.tool_block in
+    let rows = t.tool_block in
     t.tool_block <- [];
+    t.pending_expanded <- false;
     t.activity <- "";
     t.transcript <-
-      t.transcript @ [ Tools { bx_imgs = imgs; bx_expanded = false } ]
+      t.transcript @ [ Tools { bx_rows = rows; bx_expanded = false } ]
   end
 
 (* v0.15.4: anything appended to the transcript (a notice, a warning, an
@@ -667,20 +748,27 @@ let append_text (t : t) (s : string) =
 let append_tool_line (t : t) ~(name : string) ~(key : string)
     (img : Par_code_ui.image) =
   t.activity <- name;
-  t.tool_block <- t.tool_block @ [ (key, img) ]
+  t.tool_block <-
+    t.tool_block
+    @ [ { tr_key = key; tr_name = name; tr_img = img; tr_detail = None;
+          tr_open = false } ]
 
 (* The result of a tool call replaces the row of that same call. Without the
    key a parallel batch (four invocations, four results) overwrote the last row
    each time and left stale start lines behind. *)
-let replace_tool_line (t : t) ~(key : string) (img : Par_code_ui.image) =
-  if key <> "" && List.exists (fun (k, _) -> k = key) t.tool_block then
+let replace_tool_line (t : t) ~(key : string) ?(detail = None)
+    (img : Par_code_ui.image) =
+  let update r = { r with tr_img = img; tr_detail = detail } in
+  if key <> "" && List.exists (fun r -> r.tr_key = key) t.tool_block then
     t.tool_block <-
-      List.map (fun (k, old) -> if k = key then (k, img) else (k, old))
-        t.tool_block
+      List.map (fun r -> if r.tr_key = key then update r else r) t.tool_block
   else
     match List.rev t.tool_block with
-    | [] -> t.tool_block <- [ (key, img) ]
-    | (k, _) :: rest -> t.tool_block <- List.rev ((k, img) :: rest)
+    | [] ->
+      t.tool_block <-
+        [ { tr_key = key; tr_name = ""; tr_img = img; tr_detail = detail;
+            tr_open = false } ]
+    | r :: rest -> t.tool_block <- List.rev (update r :: rest)
 
 let flush_tools (t : t) = commit_tools t
 
@@ -694,35 +782,208 @@ let max_block_lines = 8
 let fold_plan (n : int) : int * int * int =
   if n <= max_block_lines then (n, 0, 0) else (4, n - 7, 3)
 
-let block_runs ~cols (b : tool_block) :
-    (string * Par_code_ui.style) list list =
-  let lines = List.concat_map (fun img -> to_notty_runs ~cols img) b.bx_imgs in
-  let n = List.length lines in
-  if b.bx_expanded then lines
+(* v0.18.2: the fold depends on how dense the reader wants the transcript.
+   [Minimal] keeps only the summary line, [High] never folds. *)
+let fold_plan_for ~(verbosity : [ `Minimal | `Normal | `High ]) (n : int) :
+    int * int * int =
+  match verbosity with
+  | `High -> (n, 0, 0)
+  | `Normal -> fold_plan n
+  | `Minimal -> if n <= 0 then (0, 0, 0) else (0, n, 0)
+
+let verbosity_of_string (s : string) : [ `Minimal | `Normal | `High ] =
+  match String.lowercase_ascii (String.trim s) with
+  | "minimal" -> `Minimal
+  | "high" -> `High
+  | _ -> `Normal
+
+let set_verbosity (t : t) (v : [ `Minimal | `Normal | `High ]) =
+  t.verbosity <- v
+
+(* v0.18: a folded block says what is inside it, not only how many rows are
+   hidden. Tools are bucketed the way a reader thinks about them; a tool whose
+   name does not match any bucket keeps its own name. Pure so the wording is
+   testable without a terminal. *)
+let summarize_tool_names (names : string list) : string =
+  let has n sub =
+    let ln = String.length n and ls = String.length sub in
+    let rec go i =
+      if ls = 0 then true
+      else if i + ls > ln then false
+      else if String.sub n i ls = sub then true
+      else go (i + 1)
+    in
+    go 0
+  in
+  let category raw =
+    let n = String.lowercase_ascii raw in
+    match n with
+    | "bash" | "shell" | "command" | "terminal" -> "command"
+    | "read" | "view" | "cat" -> "read"
+    | "write" | "edit" | "apply_patch" | "patch" | "create" -> "edit"
+    | "ls" | "list" | "glob" | "find" | "grep" | "search" -> "search"
+    | "delegate" | "delegate_batch" | "task" | "agent" -> "agent"
+    | _ ->
+      if has n "search" || has n "fetch" || has n "browse" || has n "lookup"
+         || has n "query"
+      then "search"
+      else if has n "read" then "read"
+      else if has n "write" || has n "edit" then "edit"
+      else if has n "bash" || has n "shell" then "command"
+      else n
+  in
+  let counts =
+    List.fold_left
+      (fun acc name ->
+         let c = category name in
+         let prev = match List.assoc_opt c acc with Some k -> k | None -> 0 in
+         (c, prev + 1) :: List.remove_assoc c acc)
+      [] names
+  in
+  let label (c, k) =
+    let noun =
+      match c with
+      | "command" -> if k = 1 then "command" else "commands"
+      | "edit" -> if k = 1 then "edit" else "edits"
+      | "read" -> if k = 1 then "read" else "reads"
+      | "search" -> if k = 1 then "search" else "searches"
+      | "agent" -> if k = 1 then "agent" else "agents"
+      | other -> if k = 1 then other else other ^ "s"
+    in
+    Printf.sprintf "%d %s" k noun
+  in
+  let order = [ "command"; "edit"; "read"; "search"; "agent" ] in
+  let ranked =
+    List.filter_map
+      (fun c -> match List.assoc_opt c counts with
+        | Some k -> Some (c, k)
+        | None -> None)
+      order
+  in
+  let others =
+    List.filter (fun (c, _) -> not (List.mem c order)) counts
+    |> List.sort (fun (a, _) (b, _) -> compare a b)
+  in
+  String.concat ", " (List.map label (ranked @ others))
+
+(* v0.18.13: every rendered line remembers which row (or the summary) produced
+   it, so a click can target one call's output instead of the whole block. *)
+let detail_runs ~cols ~(budget : int ref) (r : tool_row) =
+  match r.tr_detail with
+  | Some d when String.trim d <> "" && !budget > 0 ->
+    let lines = String.split_on_char '\n' d in
+    let total = List.length lines in
+    let take_n = Stdlib.min !budget total in
+    budget := !budget - take_n;
+    let rec take k = function
+      | [] -> []
+      | _ when k <= 0 -> []
+      | x :: xs -> x :: take (k - 1) xs
+    in
+    let shown = take take_n lines in
+    let more =
+      if total > take_n then [ "    … (more output hidden)" ] else []
+    in
+    List.concat_map
+      (fun line ->
+         to_notty_runs ~cols
+           (Par_code_ui.textf "    %s" line
+              ~style:(Par_code_ui.style ~dim:true ())))
+      (shown @ more)
+  | _ -> []
+
+let block_layout ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
+    (b : tool_block) :
+    ((string * Par_code_ui.style) list
+     * [ `Row of int | `Detail of int | `Summary ]) list =
+  let base_of r = to_notty_runs ~cols r.tr_img in
+  let rows = b.bx_rows in
+  if b.bx_expanded then begin
+    (* Expanded: every row, every excerpt, one 40-line budget for the block. *)
+    let budget = ref 40 in
+    List.concat
+      (List.mapi
+         (fun i r ->
+            List.map (fun runs -> (runs, `Row i)) (base_of r)
+            @ List.map (fun runs -> (runs, `Detail i))
+                (detail_runs ~cols ~budget r))
+         rows)
+  end
+  else if List.exists (fun r -> r.tr_open) rows then begin
+    (* One or more rows were tapped open: show all rows so the tapped one is
+       reachable, details only where the reader asked for them. *)
+    let budget = ref 40 in
+    List.concat
+      (List.mapi
+         (fun i r ->
+            List.map (fun runs -> (runs, `Row i)) (base_of r)
+            @ (if r.tr_open then
+                 List.map (fun runs -> (runs, `Detail i))
+                   (detail_runs ~cols ~budget r)
+               else []))
+         rows)
+  end
   else begin
-    let head, hidden, tail = fold_plan n in
+    let flat =
+      List.concat
+        (List.mapi
+           (fun i r -> List.map (fun runs -> (runs, `Row i)) (base_of r))
+           rows)
+    in
+    let n = List.length flat in
+    let head, hidden, tail = fold_plan_for ~verbosity n in
     let rec take k l =
       if k <= 0 then [] else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
     in
     let rec drop k l =
       if k <= 0 then l else match l with [] -> [] | _ :: tl -> drop (k - 1) tl
     in
-    let head_lines = take head lines in
+    let head_lines = take head flat in
     if hidden <= 0 then head_lines
-    else
+    else begin
+      let names =
+        List.filteri (fun i _ -> i >= head && i < head + hidden)
+          (List.concat
+             (List.map
+                (fun r ->
+                   List.init (List.length (base_of r)) (fun _ -> r.tr_name))
+                rows))
+      in
+      let summary = summarize_tool_names names in
+      let base =
+        match verbosity with
+        | `Minimal ->
+          Printf.sprintf "  ⋯ %d %s" n (if n = 1 then "tool" else "tools")
+        | `Normal | `High -> Printf.sprintf "  … %d more tool lines" hidden
+      in
+      let hint = " (Ctrl-O)" in
+      let full = base ^ (if summary = "" then "" else " · " ^ summary) ^ hint in
+      let with_hint = base ^ hint in
+      let text =
+        if text_width full <= cols then full
+        else if text_width with_hint <= cols then with_hint
+        else base
+      in
       head_lines
-      @ to_notty_runs ~cols
-          (Par_code_ui.textf "  … %d more tool lines (Ctrl-O)" hidden)
-      @ drop (n - tail) lines
+      @ List.map
+          (fun runs -> (runs, `Summary))
+          (to_notty_runs ~cols (Par_code_ui.text text))
+      @ drop (n - tail) flat
+    end
   end
 
+let block_runs ~cols ~verbosity b = List.map fst (block_layout ~cols ~verbosity b)
+
+
 let toggle_last_block (t : t) =
-  match
-    List.find_opt (function Tools _ -> true | Line _ | Capped _ -> false)
-      (List.rev t.transcript)
-  with
-  | Some (Tools b) -> b.bx_expanded <- not b.bx_expanded
-  | _ -> ()
+  if t.tool_block <> [] then t.pending_expanded <- not t.pending_expanded
+  else
+    match
+      List.find_opt (function Tools _ -> true | Line _ | Capped _ -> false)
+        (List.rev t.transcript)
+    with
+    | Some (Tools b) -> b.bx_expanded <- not b.bx_expanded
+    | _ -> ()
 
 (* v0.15.1: the streamed half line, replaced wholesale by the REPL on every
    chunk so the frame shows text as it arrives. *)
@@ -765,6 +1026,15 @@ let withdraw_queued (t : t) : string option =
 let queued_count (t : t) = List.length t.queued
 
 let set_header (t : t) (s : string) = t.header <- s
+
+(* v0.18.7: transient title-line notice, three seconds. *)
+let show_toast (t : t) (msg : string) =
+  t.toast <- Some (msg, Unix.gettimeofday () +. 3.0)
+
+let toast_message (t : t) : string option =
+  match t.toast with
+  | Some (msg, until) when Unix.gettimeofday () < until -> Some msg
+  | _ -> None
 let set_composer_label (t : t) (s : string) = t.composer_label <- s
 
 (** A transient line shown before the status text while a turn runs. *)
@@ -781,8 +1051,14 @@ let clear_cancel_request (t : t) = t.cancel_requested <- false
 
 let activity (t : t) = t.activity
 
-let entry_runs ~cols (e : entry) :
-    (string * Par_code_ui.style) list list =
+let verbosity (t : t) = t.verbosity
+
+(* v0.18.6: the reasoning stream updates the busy line ("thinking · …") so a
+   long silent think is not just a spinner. *)
+let set_activity (t : t) (s : string) = t.activity <- s
+
+let entry_runs ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
+    (e : entry) : (string * Par_code_ui.style) list list =
   let rec take k l =
     if k <= 0 then [] else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
   in
@@ -809,7 +1085,7 @@ let entry_runs ~cols (e : entry) :
       cache.rc_cols <- cols
     end;
     cache.rc_runs
-  | Tools b -> block_runs ~cols b
+  | Tools b -> block_runs ~cols ~verbosity b
 
 (* v0.15.7: the streamed half line is part of what the viewport draws.
    Leaving it out of [line_count] made the scroll ceiling too small whenever a
@@ -822,11 +1098,13 @@ let partial_runs (t : t) ~(cols : int) :
 
 let line_count (t : t) =
   let cols = content_cols t in
-  List.fold_left (fun acc e -> acc + List.length (entry_runs ~cols e)) 0
-    t.transcript
-  + List.fold_left
-      (fun acc (_, img) -> acc + List.length (to_notty_runs ~cols img))
-      0 t.tool_block
+  List.fold_left
+    (fun acc e -> acc + List.length (entry_runs ~cols ~verbosity:t.verbosity e))
+    0 t.transcript
+  + (if t.tool_block = [] then 0
+     else
+       List.length
+         (block_runs ~cols ~verbosity:t.verbosity (pending_block t)))
   + List.length (partial_runs t ~cols)
 
 (* v0.15.7: when the frame gains or loses lines, a viewport that is scrolled
@@ -877,6 +1155,140 @@ let put_back (t : t) (s : string) =
   let removed = String.length merged - String.length cleaned in
   t.input <- cleaned;
   t.cursor <- t.cursor + String.length s - removed
+
+(* v0.18.3: a large paste becomes a chip in the composer instead of flooding
+   it with hundreds of lines; the text travels with the message. Windows\n   line endings and NUL bytes are normalized away first. *)
+let normalize_paste (s : string) : string =
+  let b = Buffer.create (String.length s) in
+  let n = String.length s in
+  let i = ref 0 in
+  while !i < n do
+    (match s.[!i] with
+     | '\r' when !i + 1 < n && s.[!i + 1] = '\n' -> Buffer.add_char b '\n'; incr i
+     | '\r' -> Buffer.add_char b '\n'
+     | '\000' -> ()
+     | c -> Buffer.add_char b c);
+    incr i
+  done;
+  Buffer.contents b
+
+let paste_line_count (s : string) : int =
+  let n = ref 1 in
+  String.iter (fun c -> if c = '\n' then incr n) s;
+  !n
+
+(* Replace every [[paste #id · N lines]] chip with the text it stands for.
+   Returns the line and whether anything was replaced (the caller then keeps
+   the message out of the prompt history). Pure so the rewrite is testable. *)
+let expand_paste_chips ~(pastes : (int * string) list) (line : string) :
+    string * bool =
+  let n = String.length line in
+  let b = Buffer.create (String.length line) in
+  let used = ref false in
+  let i = ref 0 in
+  let prefix = "[paste #" in
+  let plen = String.length prefix in
+  while !i < n do
+    if !i + plen <= n && String.sub line !i plen = prefix then begin
+      let j = ref (!i + plen) in
+      let start = !j in
+      while !j < n && line.[!j] >= '0' && line.[!j] <= '9' do incr j done;
+      if !j > start then begin
+        let id_opt =
+          try Some (int_of_string (String.sub line start (!j - start)))
+          with _ -> None
+        in
+        match id_opt with
+        | None ->
+          Buffer.add_char b line.[!i];
+          incr i
+        | Some id ->
+          let close = ref !j in
+          while !close < n && line.[!close] <> ']' do incr close done;
+          if !close < n then
+            match List.assoc_opt id pastes with
+            | Some text ->
+              Buffer.add_string b text;
+              used := true;
+              i := !close + 1
+            | None ->
+              Buffer.add_char b line.[!i];
+              incr i
+          else begin
+            Buffer.add_char b line.[!i];
+            incr i
+          end
+      end else begin
+        Buffer.add_char b line.[!i];
+        incr i
+      end
+    end else begin
+      Buffer.add_char b line.[!i];
+      incr i
+    end
+  done;
+  (Buffer.contents b, !used)
+
+let paste_fold_lines = 4
+let paste_fold_bytes = 300
+
+let expand_pastes (t : t) (line : string) : string =
+  let expanded, used = expand_paste_chips ~pastes:t.pastes line in
+  if used then begin
+    t.pastes <- [];
+    t.skip_history_once <- true
+  end;
+  expanded
+
+let handle_paste (t : t) (text : string) =
+  let text = normalize_paste text in
+  let lines = paste_line_count text in
+  if String.trim text <> "" then
+    if lines <= paste_fold_lines && String.length text <= paste_fold_bytes then
+      put_back t text
+    else begin
+      let id = t.next_paste_id in
+      t.next_paste_id <- id + 1;
+      let pastes = t.pastes @ [ (id, text) ] in
+      (* Bound the table: a chip deleted without sending should not keep the
+         text alive forever. *)
+      let pastes =
+        let excess = List.length pastes - 20 in
+        if excess > 0 then List.filteri (fun k _ -> k >= excess) pastes
+        else pastes
+      in
+      t.pastes <- pastes;
+      put_back t (Printf.sprintf "[paste #%d \xc2\xb7 %d lines]" id lines)
+    end
+
+let begin_paste (t : t) =
+  (* During a turn [t.editing] is false (read_line returned), but typing still
+     goes to the composer; paste must be protected there too, or each newline
+     in a multi-line paste would queue a separate message. *)
+  if (t.editing || t.turn_active) && t.modal = None && t.picker = None
+     && t.search = None then begin
+    t.pasting <- true;
+    t.paste_anchor <- t.cursor
+  end
+
+(* The text between Start and End has already been typed into the input; take
+   it back out and either keep it as-is or replace it with a chip. *)
+let finish_paste (t : t) =
+  if t.pasting then begin
+    t.pasting <- false;
+    let anchor = t.paste_anchor in
+    let cursor = t.cursor in
+    if cursor > anchor && anchor >= 0 && cursor <= String.length t.input then begin
+      let inserted = String.sub t.input anchor (cursor - anchor) in
+      let before = String.sub t.input 0 anchor in
+      let after =
+        String.sub t.input cursor (String.length t.input - cursor)
+      in
+      t.input <- before ^ after;
+      t.cursor <- anchor;
+      handle_paste t inserted
+    end
+  end
 
 let delete_back (t : t) =
   if t.cursor > 0 then begin
@@ -1268,8 +1680,9 @@ let history_move (t : t) (delta : int) =
 
 let all_runs (t : t) ~(cols : int) :
     (string * Par_code_ui.style) list list =
-  List.concat_map (entry_runs ~cols) t.transcript
-  @ List.concat_map (fun (_, img) -> to_notty_runs ~cols img) t.tool_block
+  List.concat_map (entry_runs ~cols ~verbosity:t.verbosity) t.transcript
+  @ (if t.tool_block = [] then []
+     else block_runs ~cols ~verbosity:t.verbosity (pending_block t))
   @ partial_runs t ~cols
 
 let visible_runs (t : t) ~(height : int) :
@@ -1572,21 +1985,29 @@ let frame (t : t) : Notty.image =
     match t.modal, t.picker with
     | None, None -> body
     | None, Some p ->
-      let total = List.length p.p_items in
+      let all = picker_items p in
+      let total = List.length all in
       let visible = min 12 total in
       let first = max 0 (min (p.p_index - visible + 1) (total - visible)) in
       let items =
-        List.filteri (fun i _ -> i >= first && i < first + visible) p.p_items
-        |> List.mapi (fun j s ->
-               let i = first + j in
-               ( (if i = p.p_index then " ▸ " else "   ") ^ s,
-                 Par_code_ui.style ~bold:true () ))
+        if total = 0 then
+          [ ("   (no match)", Par_code_ui.style ~dim:true ()) ]
+        else
+          List.filteri (fun i _ -> i >= first && i < first + visible) all
+          |> List.mapi (fun j s ->
+                 let i = first + j in
+                 ( (if i = p.p_index then " ▸ " else "   ") ^ s,
+                   Par_code_ui.style ~bold:true () ))
+      in
+      let title =
+        if p.p_query = "" then " " ^ p.p_title
+        else Printf.sprintf " %s · filter: %s" p.p_title p.p_query
       in
       box
-        ~title:[ (" " ^ p.p_title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ()) ]
+        ~title:[ (title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ()) ]
         ~rows:items
         ~footer:
-          [ ("  ↑/↓ move · Enter select · Esc close",
+          [ ("  type to filter · ↑/↓ move · Enter select · Esc close",
              Par_code_ui.style ~dim:true ()) ]
     | Some m, _ ->
       let inner_w = min (max 32 (w - 12)) 84 in
@@ -1615,10 +2036,19 @@ let frame (t : t) : Notty.image =
   let header =
     if header_h = 0 then I.empty
     else
-      I.vcat
-        [ I.hsnap ~align:`Left w
-            (I.string A.(fg lightblack) (sanitize_text (" " ^ t.header)))
-        ; rule ]
+      let base = " " ^ t.header in
+      let line =
+        match toast_message t with
+        | None -> I.string A.(fg lightblack) (sanitize_text base)
+        | Some msg ->
+          let label = sanitize_text msg in
+          let pad = Stdlib.max 1 (w - text_width base - text_width label - 1) in
+          I.hcat
+            [ I.string A.(fg lightblack) base
+            ; I.string A.empty (String.make pad ' ')
+            ; I.string A.(fg green) label ]
+      in
+      I.vcat [ I.hsnap ~align:`Left w line; rule ]
   in
   let composer =
     if composer_h = 0 then I.empty
@@ -1696,6 +2126,15 @@ let echo_user_line (t : t) (line : string) =
 
 let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
   let ctrl = List.mem `Ctrl mods in
+  if t.pasting then begin
+    (* Inside bracketed paste every byte is text: Enter must insert a newline,
+       not submit the line. *)
+    (match k with
+     | `ASCII c -> put_back t (String.make 1 c)
+     | `Enter -> put_back t "\n"
+     | `Tab -> put_back t "\t"
+     | _ -> ())
+  end else
   match t.modal, t.search with
   | Some modal, _ ->
     (* A modal owns the keyboard: only its keys, Esc, and Ctrl-C matter. *)
@@ -1786,9 +2225,11 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
       let line = t.input in
       if String.trim line <> "" then begin
         echo_user_line t line;
+        let expanded = expand_pastes t line in
         t.input <- "";
         t.cursor <- 0;
-        history_push t line;
+        if not t.skip_history_once then history_push t line;
+        t.skip_history_once <- false;
         (* (unreleased): /exit and /quit are commands, not model input. Queuing
            them made quitting wait for a turn the provider can keep open long
            after its text has arrived. Treat them like the second Ctrl-C:
@@ -1798,7 +2239,7 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
           t.running <- false;
           t.submitted <- None;
           note_turn_interrupt t
-        end else queue_prompt t line
+        end else queue_prompt t expanded
       end
     | `Enter when List.mem `Meta mods ->
       (* Alt+Enter: compose a multi-line message; Enter still submits. *)
@@ -1812,7 +2253,7 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
         t.cursor <- String.length t.input
       end else begin
         let line = t.input in
-        t.submitted <- Some line;
+        t.submitted <- Some (expand_pastes t line);
         t.input <- "";
         t.cursor <- 0;
         t.editing <- false;
@@ -1850,6 +2291,13 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
     | `Arrow `Down when List.mem `Shift mods -> t.scroll <- max 0 (t.scroll - 1)
     | `Arrow `Up -> history_move t 1
     | `Arrow `Down -> history_move t (-1)
+    | `Home when ctrl ->
+      (* v0.18.9: jump the transcript, not the line, with Ctrl-Home. *)
+      (match t.view with
+       | Some (_, _, height) ->
+         t.scroll <- max 0 (line_count t - height)
+       | None -> t.scroll <- max 0 (line_count t - 1))
+    | `End when ctrl -> t.scroll <- 0
     | `Home -> t.cursor <- 0
     | `End -> t.cursor <- String.length t.input
     | `Tab -> complete t
@@ -1871,10 +2319,10 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
          if t.turn_active && t.input = "" && t.queued <> [] then begin
            match withdraw_queued t with
            | Some line ->
-             append t
-               (Par_code_ui.textf "  \xe2\x8f\xb3 withdrawn: %s"
-                  (preview_text line)
-                  ~style:(Par_code_ui.style ~dim:true ()))
+             (* v0.18.12: withdrawing is a transient action; a toast keeps the
+                transcript free of it, like the copy confirmation. *)
+             show_toast t
+               (Printf.sprintf "withdrawn: %s" (preview_text line))
            | None -> ()
          end else kill_to_start t
        | 'k' -> kill_to_end t
@@ -1882,6 +2330,9 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
        | 'r' -> search_begin t
        | 'o' -> toggle_last_block t
        | 'x' -> toggle_select_mode t
+       | 'p' ->
+         (* v0.18.8: the palette opens from the idle reader, not mid-turn. *)
+         if not t.turn_active then t.palette_requested <- true
        | _ -> ())
     | `ASCII c ->
       (* Control keys arrive as bare ASCII codes (Tab = 0x09, Ctrl-C = 0x03),
@@ -1950,10 +2401,11 @@ let frame_sig (t : t) : string =
     | None -> ""
     | Some ((a, b), (c, d)) -> Printf.sprintf "%d,%d:%d,%d" a b c d
   in
-  Printf.sprintf "%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%b|%b|%s|%b|%d|%b"
+  Printf.sprintf "%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b"
     (List.length t.transcript) (String.length t.partial) t.scroll
     (List.length t.tool_block) t.status t.menu_index (List.length t.menu)
     t.activity t.header t.composer_label (t.picker <> None)
+    (Option.value (toast_message t) ~default:"")
     (t.modal <> None) t.editing sel t.select_mode
     (List.length t.queued) t.turn_active
 
@@ -1997,16 +2449,72 @@ let copy_selection (t : t) =
     else begin
       (match Par_code_clipboard.copy_any text with
        | Ok () ->
-         append t
-           (Par_code_ui.textf "  \xe2\x9c\x93 copied %d characters"
-              (Par_code_selection.char_count text)
-              ~style:(Par_code_ui.style ~fg:Par_code_ui.Green ~dim:true ()))
+         show_toast t
+           (Printf.sprintf "copied %d characters"
+              (Par_code_selection.char_count text))
        | Error e ->
          append t
            (Par_code_ui.textf "  \xe2\x9a\xa0 clipboard unavailable: %s" e
               ~style:(Par_code_ui.style ~fg:Par_code_ui.Yellow ())));
       t.sel <- Some (a, b)
     end
+
+(* v0.18.5: a tap on a tool block toggles its details. v0.18.13: a tap on one
+   row opens only that call's excerpt; the line offset is kept so the caller
+   can tell a row from the folded summary. *)
+let click_target (t : t) (line : int) :
+    [ `Tools of tool_block * int | `Pending of int | `None ] =
+  let cols = content_cols t in
+  let rec scan off = function
+    | [] ->
+      if t.tool_block = [] then `None
+      else
+        let n =
+          List.length
+            (block_runs ~cols ~verbosity:t.verbosity (pending_block t))
+        in
+        if line >= off && line < off + n then `Pending (line - off) else `None
+    | e :: rest ->
+      let n = List.length (entry_runs ~cols ~verbosity:t.verbosity e) in
+      if line < off + n then
+        (match e with
+         | Tools b -> `Tools (b, line - off)
+         | Line _ | Capped _ -> `None)
+      else scan (off + n) rest
+  in
+  scan 0 t.transcript
+
+let click_block (t : t) ~(set_expanded : bool -> unit) (b : tool_block)
+    (off : int) =
+  if b.bx_expanded then set_expanded false
+  else
+    match
+      List.nth_opt
+        (block_layout ~cols:(content_cols t) ~verbosity:t.verbosity b)
+        off
+    with
+    | Some (_, `Row i) | Some (_, `Detail i) ->
+      (match List.nth_opt b.bx_rows i with
+       | Some r -> r.tr_open <- not r.tr_open
+       | None -> ())
+    | Some (_, `Summary) -> set_expanded true
+    | None -> set_expanded true
+
+let handle_click (t : t) ((x, y) : int * int) =
+  match t.view with
+  | Some (_, top, height) when y >= top && y < top + height ->
+    (match body_point t (x, y) with
+     (* The rightmost column is the scroll bar, not content. *)
+     | Some (line, col) when col < content_cols t ->
+       (match click_target t line with
+        | `Tools (b, off) ->
+          click_block t ~set_expanded:(fun v -> b.bx_expanded <- v) b off
+        | `Pending off ->
+          let pb = pending_block t in
+          click_block t ~set_expanded:(fun v -> t.pending_expanded <- v) pb off
+        | `None -> ())
+     | _ -> ())
+  | _ -> ()
 
 let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
   match m with
@@ -2021,6 +2529,8 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
          t.drag_y <- None
        | None -> ())
     end else begin
+      t.press_at <- Some pos;
+      t.press_moved <- false;
       (match t.drag_y with
        | Some last ->
          let delta = snd pos - last in
@@ -2034,6 +2544,7 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
        | Some (a, _), Some p -> t.sel <- Some (a, p)
        | _ -> ())
     end else begin
+      t.press_moved <- true;
       (match t.drag_y with
        | Some last ->
          let delta = snd pos - last in
@@ -2045,7 +2556,14 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
     if t.selecting then begin
       t.selecting <- false;
       copy_selection t
-    end else t.drag_y <- None
+    end else begin
+      (match t.press_at with
+       | Some pos when not t.press_moved -> handle_click t pos
+       | _ -> ());
+      t.press_at <- None;
+      t.press_moved <- false;
+      t.drag_y <- None
+    end
   | _ -> ()
 
 (* v0.15.4: a font-size change makes the terminal send SIGWINCH, and an
@@ -2090,6 +2608,11 @@ let poll_interrupt ?(handle_keys = true) (t : t) : bool =
                swallowed into a submit nobody reads. *)
             if handle_keys then handle_key t ~page k
           | `Mouse m -> if handle_keys then handle_mouse t m
+          (* v0.18.3 follow-up: bracketed paste markers must reach the same
+             state machine during a turn, or every pasted newline is queued as
+             a separate message. *)
+          | `Paste `Start -> begin_paste t
+          | `Paste `End -> finish_paste t
           | _ -> ())
        with exn ->
          failed := true;
@@ -2098,23 +2621,44 @@ let poll_interrupt ?(handle_keys = true) (t : t) : bool =
     !hit
   end
 
-(* One pass of the UI loop: drain input, let [tick] update state, render.
-   Waiting goes through [Unix.select] with a real timeout: a keystroke wakes the
-   loop immediately, and an idle prompt costs one wakeup every 50ms instead of
-   a spin. *)
+let picker_append (p : picker) (c : char) =
+  if c >= ' ' && c <> '\127' then begin
+    p.p_query <- p.p_query ^ String.make 1 c;
+    p.p_index <- 0
+  end
+
+let picker_backspace (p : picker) =
+  let q = p.p_query in
+  let n = String.length q in
+  if n > 0 then begin
+    (* Back off a UTF-8 continuation byte so an IME-composed query survives. *)
+    let cut = ref (n - 1) in
+    while !cut > 0 && Char.code q.[!cut] land 0xC0 = 0x80 do decr cut done;
+    p.p_query <- String.sub q 0 !cut;
+    p.p_index <- 0
+  end
+
 let picker_key (p : picker) (k : Notty.Unescape.special)
     (set_answer : string option -> unit) =
-  let n = List.length p.p_items in
+  let items = picker_items p in
+  let n = List.length items in
   match k with
   | `Arrow `Up -> p.p_index <- max 0 (p.p_index - 1)
   | `Arrow `Down -> p.p_index <- min (max 0 (n - 1)) (p.p_index + 1)
   | `Page `Up -> p.p_index <- max 0 (p.p_index - 10)
   | `Page `Down -> p.p_index <- min (max 0 (n - 1)) (p.p_index + 10)
-  | `Enter -> (match List.nth_opt p.p_items p.p_index with Some v -> set_answer (Some v) | None -> ())
+  | `Backspace ->
+    if p.p_query <> "" then picker_backspace p else set_answer None
+  | `Enter ->
+    (match List.nth_opt items p.p_index with Some v -> set_answer (Some v) | None -> ())
   | `Escape -> set_answer None
   | _ -> ()
 
 let pump (t : t) ~(tick : t -> unit) =
+  (* One pass of the UI loop: drain input, let [tick] update state, render.
+     Waiting goes through [Unix.select] with a real timeout: a keystroke wakes
+     the loop immediately, and an idle prompt costs one wakeup every 50ms
+     instead of a spin. *)
   let read_fd, _ = Notty_unix.Term.fds t.term in
   let changed = ref false in
   let ready =
@@ -2150,13 +2694,15 @@ let pump (t : t) ~(tick : t -> unit) =
             picker_key p sp (fun answer ->
                 p.p_answer <- answer;
                 if answer = None then t.picker <- None)
+          | `ASCII c -> picker_append p c
           | _ -> ())
        | None ->
          let _, h = Notty_unix.Term.size t.term in
          handle_key t ~page:(max 1 (h / 2)) (k, mods);
          refresh_menu t)
     | `Mouse m -> handle_mouse t m
-    | `Paste _ -> ()
+    | `Paste `Start -> begin_paste t
+    | `Paste `End -> finish_paste t
      with Unix.Unix_error (Unix.EINTR, _, _) -> ())
   done;
   if t.running then begin
@@ -2173,10 +2719,43 @@ let run (t : t) ~(tick : t -> unit) : unit =
     (fun () -> while t.running do pump t ~tick done)
 
 (* Read one line through the frame. Returns [None] when the screen is closing. *)
+(** A scrollable list picker: [Some item] on Enter, [None] on Esc. *)
+let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int) :
+    string option =
+  if items = [] then None
+  else begin
+    let p =
+      { p_title = title;
+        p_items = items;
+        p_query = "";
+        p_index = max 0 (min initial (List.length items - 1));
+        p_answer = None }
+    in
+    t.picker <- Some p;
+    let rec loop () =
+      if not t.running then None
+      else
+        match p.p_answer, t.picker with
+        | Some v, _ ->
+          t.picker <- None;
+          Some v
+        | None, None -> None
+        | None, Some _ ->
+          pump t ~tick:(fun _ -> ());
+          loop ()
+    in
+    loop ()
+  end
+
 let read_line (t : t) ~(prompt : string) : string option =
   set_prompt t prompt;
   t.input <- "";
   t.cursor <- 0;
+  t.pastes <- [];
+  t.skip_history_once <- false;
+  t.pasting <- false;
+  t.pending_expanded <- false;
+  t.palette_requested <- false;
   t.menu <- [];
   t.menu_index <- 0;
   t.submitted <- None;
@@ -2189,10 +2768,28 @@ let read_line (t : t) ~(prompt : string) : string option =
       | Some line ->
         t.editing <- false;
         t.submitted <- None;
-        history_push t line;
+        if t.skip_history_once then t.skip_history_once <- false
+        else history_push t line;
         Some line
       | None ->
         pump t ~tick:(fun _ -> ());
+        if t.palette_requested then begin
+          t.palette_requested <- false;
+          let items =
+            List.map
+              (fun (cmd, desc) -> Printf.sprintf "%-14s %s" cmd desc)
+              Par_code_ui.commands
+          in
+          (match pick t ~title:"Command" ~items ~initial:0 with
+           | Some line ->
+             let cmd =
+               match String.index_opt line ' ' with
+               | Some i -> String.sub line 0 i
+               | None -> line
+             in
+             put_back t (cmd ^ " ")
+           | None -> ())
+        end;
         loop ()
   in
   loop ()
@@ -2228,32 +2825,6 @@ and ask_styled (t : t) ~(title : string)
   in
   loop ()
 
-(** A scrollable list picker: [Some item] on Enter, [None] on Esc. *)
-let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int) :
-    string option =
-  if items = [] then None
-  else begin
-    let p =
-      { p_title = title;
-        p_items = items;
-        p_index = max 0 (min initial (List.length items - 1));
-        p_answer = None }
-    in
-    t.picker <- Some p;
-    let rec loop () =
-      if not t.running then None
-      else
-        match p.p_answer, t.picker with
-        | Some v, _ ->
-          t.picker <- None;
-          Some v
-        | None, None -> None
-        | None, Some _ ->
-          pump t ~tick:(fun _ -> ());
-          loop ()
-    in
-    loop ()
-  end
 
 (* Kill signals do not run [at_exit], so a SIGTERM used to leave the shell in
    raw mode with the alt screen still owned. The handler touches nothing but

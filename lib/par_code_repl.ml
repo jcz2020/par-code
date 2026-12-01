@@ -63,6 +63,14 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       | Par_code_mode.Build -> "build"
       | Par_code_mode.Plan -> "plan"
     in
+    (* v0.18.11: non-default density is visible, so a folded transcript has an
+       explanation on screen. *)
+    let mode =
+      match Par_code_screen.verbosity s with
+      | `Minimal -> mode ^ "\xc2\xb7min"
+      | `High -> mode ^ "\xc2\xb7high"
+      | `Normal -> mode
+    in
     (* v0.15.1: fit the bar to the terminal instead of letting it clip
        mid-word. Lower-value fields drop first — branch, then context, then
        tokens — and the model name is truncated only as a last resort. *)
@@ -156,8 +164,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      answer starts, so a long tool sequence cannot bury the reply. *)
   Par_code_ui.set_tool_hooks
     ~line:(fun name key img -> Par_code_screen.append_tool_line screen ~name ~key img)
-    ~replace:(fun key img -> Par_code_screen.replace_tool_line screen ~key img)
+    ~replace:(fun key img detail ->
+      Par_code_screen.replace_tool_line screen ~key ~detail img)
     ~flush:(fun () -> Par_code_screen.flush_tools screen);
+  (* v0.18.6: a long think says what it is about in the busy line. *)
+  Par_code_ui.set_thinking_hook
+    (Some (fun s -> Par_code_screen.set_activity screen s));
   (* v0.7.3 W5: per-invoke cancellation state. turn_token_ref holds the
      current turn's token while Runtime.invoke is in flight (cleared in a
      Fun.protect finally, Oracle R3(b)); in_invoke/cancel_pending drive the
@@ -295,6 +307,14 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      untouched on Cancelled, blocks the goal at 2. *)
   let consecutive_invoke_errors = ref 0 in
   let loaded_cfg = Par_code_config.load () in
+  (* v0.18.2: transcript density from the config; /verbosity changes it live. *)
+  let verbosity =
+    ref
+      (match loaded_cfg with
+       | Some c -> Par_code_screen.verbosity_of_string c.Par_code_config.verbosity
+       | None -> `Normal)
+  in
+  Par_code_screen.set_verbosity screen !verbosity;
   let ckpt_enabled = match loaded_cfg with Some c -> c.Par_code_config.checkpoint_enabled | None -> true in
   let ckpt_interval = match loaded_cfg with Some c -> c.Par_code_config.checkpoint_interval | None -> 10 in
   let ctx_budget = match loaded_cfg with Some c -> c.Par_code_config.context_budget_tokens | None -> 100000 in
@@ -509,6 +529,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              in_invoke := true;
              let turn_cancelled = ref false and turn_errored = ref false and turn_exn = ref false in
              let stream_cancelled = ref false in
+             (* v0.18: token baseline for the per-turn footer. Taken before the
+                invoke so a max-mode batch or a retry inside the turn counts. *)
+             let cost_before_turn = !cost.total_tokens in
             (try
               (match !conv with
               | Some c ->
@@ -917,6 +940,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                              | None -> ()))
                        | None -> ())
                      end);
+                (* v0.18: close the turn visually before the chain/goal
+                   machinery decides what comes next. The footer says which
+                   model answered, how long it took, and what it spent. *)
+                let footer_outcome =
+                  if !turn_cancelled then `Cancelled
+                  else if !turn_errored || !turn_exn then `Failed
+                  else `Ok
+                in
+                Par_code_repl_io.render_turn_footer ui
+                  ~model:!model_name
+                  ~elapsed:(Unix.gettimeofday () -. !invoke_start_time)
+                  ~tokens:(!cost.total_tokens - cost_before_turn)
+                  ~outcome:footer_outcome;
                 (* v0.7.3 W6: chaining decision — AFTER goal evaluation +
                    plan fallback so verdicts/blocks/switches are applied.
                    should_continue covers goal/mode/auto_chain/doom/cancel/
@@ -1114,13 +1150,28 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               Par_code_ui.render_error ui (Printf.sprintf "[sessions] %s" e)
             | Ok [] -> Par_code_ui.render_notice ui "[sessions] none saved yet"
             | Ok sessions ->
+              (* v0.18.10: show what each session was about, from its latest
+                 checkpoint, so resume is a choice rather than a guess. *)
+              let tasks =
+                match mem_db with
+                | Some db ->
+                  Par_code_checkpoint.latest_tasks db
+                    ~project_id:(Par_code_memory.resolve_project_id ())
+                | None -> []
+              in
+              let snippet sid =
+                match List.assoc_opt sid tasks with
+                | Some task when String.trim task <> "" ->
+                  " \xc2\xb7 " ^ Par_code_ui.thinking_title ~max_bytes:28 task
+                | _ -> ""
+              in
               let items =
                 List.map
                   (fun (s : Par_code_session.session_info) ->
                      let id = String.sub s.id 0 (min 8 (String.length s.id)) in
-                     Printf.sprintf "%s  %s  %d events" id
+                     Printf.sprintf "%s  %s  %d events%s" id
                        (Par_code_session.format_age s.last_event_at)
-                       s.event_count)
+                       s.event_count (snippet s.id))
                   sessions
               in
               (match
@@ -1164,6 +1215,44 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              ~session_id:(match !session_id with Some s -> s | None -> "none")
              ~turn_count:!turn_count
              ~message_count:msg_count
+         | "/verbosity" ->
+           let arg =
+             let n = String.length "/verbosity" in
+             String.trim (String.sub trimmed n (String.length trimmed - n))
+           in
+           let label = function
+             | `Minimal -> "minimal"
+             | `Normal -> "normal"
+             | `High -> "high"
+           in
+           let next =
+             match String.lowercase_ascii arg with
+             | "minimal" -> Some `Minimal
+             | "normal" -> Some `Normal
+             | "high" -> Some `High
+             | "" ->
+               Some
+                 (match !verbosity with
+                  | `Minimal -> `Normal
+                  | `Normal -> `High
+                  | `High -> `Minimal)
+             | _ -> None
+           in
+           (match next with
+            | None ->
+              Par_code_ui.render_warning ui
+                "[verbosity] usage: /verbosity [minimal|normal|high]"
+            | Some v ->
+              verbosity := v;
+              Par_code_screen.set_verbosity screen v;
+              (match Par_code_config.load () with
+               | Some c ->
+                 Par_code_config.save
+                   { c with Par_code_config.verbosity = label v }
+               | None -> ());
+              Par_code_ui.render_success ui
+                (Printf.sprintf "verbosity \xe2\x86\x92 %s" (label v)));
+           loop ()
          | "/health" -> format_health ui (Runtime.health rt)
          | "/reset" -> conv := None; Par_code_ui.render_notice ui "[conversation reset]"
            | "/checkpoint" ->

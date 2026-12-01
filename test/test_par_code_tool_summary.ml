@@ -110,6 +110,67 @@ let line_marks_seconds () =
        ~args:(Some (json {|{"command":"make"}|})) ~preview:(Some "ok")
        ~duration_ms:(Some 2500.0) ~failed:false)
 
+(* v0.18.1: the excerpt shown under a tool row when the block is expanded. *)
+let detail_read_text () =
+  let preview = Yojson.Safe.to_string (`String "alpha\nbeta\n") in
+  Alcotest.(check (option string)) "decoded text" (Some "alpha\nbeta")
+    (Par_code_tool_summary.detail ~name:"read" (Some preview));
+  Alcotest.(check (option string)) "no preview" None
+    (Par_code_tool_summary.detail ~name:"read" None);
+  Alcotest.(check (option string)) "blank preview" None
+    (Par_code_tool_summary.detail ~name:"read" (Some "  "))
+
+let contains needle hay =
+  let n = String.length needle and h = String.length hay in
+  let rec go i =
+    i + n <= h && (String.sub hay i n = needle || go (i + 1))
+  in
+  n = 0 || go 0
+
+let detail_bash_groups_streams () =
+  let preview =
+    Yojson.Safe.to_string
+      (`Assoc [ "stdout", `String "ok\n"; "stderr", `String "boom";
+                "exit_code", `Int 2 ])
+  in
+  match Par_code_tool_summary.detail ~name:"bash" (Some preview) with
+  | None -> Alcotest.fail "bash detail missing"
+  | Some d ->
+    Alcotest.(check bool) "exit code first" true
+      (String.length d > 0 && d.[0] = 'e');
+    Alcotest.(check bool) "stdout" true (contains "ok" d);
+    Alcotest.(check bool) "stderr labelled" true (contains "stderr:" d)
+
+let detail_caps_long_output () =
+  let many = String.concat "\n" (List.init 50 string_of_int) in
+  let preview = Yojson.Safe.to_string (`String many) in
+  match Par_code_tool_summary.detail ~name:"read" (Some preview) with
+  | None -> Alcotest.fail "detail missing"
+  | Some d ->
+    Alcotest.(check bool) "capped with a marker" true
+      (contains "more output hidden" d)
+
+(* A cut preview is no longer valid JSON: a bare string literal must still
+   decode, and the engine marker must not leak into the text. *)
+let detail_truncated_bare_string () =
+  let preview = "\"line1\\nline2 ... (999 bytes total)" in
+  match Par_code_tool_summary.detail ~name:"read" (Some preview) with
+  | None -> Alcotest.fail "detail missing"
+  | Some d ->
+    Alcotest.(check bool) "escapes decoded" true (contains "line1" d);
+    Alcotest.(check bool) "second line present" true (contains "line2" d);
+    Alcotest.(check bool) "no literal backslash-n" false (contains "\\n" d);
+    Alcotest.(check bool) "marker replaced" true
+      (contains "preview truncated" d)
+
+(* A result that merely mentions "... (" is not an engine cut; it must be
+   shown whole. *)
+let detail_keeps_literal_parenthesis () =
+  let preview = Yojson.Safe.to_string (`String "see ... (the docs) for more") in
+  match Par_code_tool_summary.detail ~name:"read" (Some preview) with
+  | None -> Alcotest.fail "detail missing"
+  | Some d -> Alcotest.(check string) "kept whole" "see ... (the docs) for more" d
+
 let () =
   Alcotest.run "par_tool_summary"
     [ ( "arguments",
@@ -135,5 +196,14 @@ let () =
     ; ( "line",
         [ Alcotest.test_case "composition" `Quick line_shows_what_and_how_long
         ; Alcotest.test_case "seconds" `Quick line_marks_seconds
+        ] )
+    ; ( "detail",
+        [ Alcotest.test_case "read_text" `Quick detail_read_text
+        ; Alcotest.test_case "bash_streams" `Quick detail_bash_groups_streams
+        ; Alcotest.test_case "long_output_capped" `Quick detail_caps_long_output
+        ; Alcotest.test_case "truncated_bare_string" `Quick
+            detail_truncated_bare_string
+        ; Alcotest.test_case "literal_parenthesis" `Quick
+            detail_keeps_literal_parenthesis
         ] )
     ]

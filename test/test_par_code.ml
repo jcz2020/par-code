@@ -1,5 +1,5 @@
 let test_version () =
-  Alcotest.(check string) "version is 0.17.0" "0.17.0" Par_code_version.version
+  Alcotest.(check string) "version is 0.18.0" "0.18.0" Par_code_version.version
 
 let test_version_info_prefix () =
   Alcotest.(check bool) "version_info starts with 'par '"
