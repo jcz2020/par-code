@@ -10,7 +10,7 @@
 | Flag definitions | `cli_args.ml` (214) — 36 args, one `let` each; `main.ml` is the single consumer |
 | Build stanza | `dune` — `(executable (name main) (public_name par) (package par_code) (modules main cli_args))` |
 
-Subcommand tree: `par` (REPL, default; piped stdin = one-shot), `ask`, `config show|set` (bare `config` = wizard), `upgrade` (`update` alias; `--check/--to/--uninstall/--purge`), `memory list|add|forget|show|export|prune|search|search-history`, `plan list|show|prune`, `session list|show|fork`.
+Subcommand tree: `par` (REPL, default; piped stdin = one-shot), `ask`, `config show|set` (bare `config` = wizard), `upgrade` (`update` alias; `--check/--to/--uninstall/--purge`), `memory list|add|forget|show|export|prune|search|search-history|reindex|vacuum`, `plan list|show|prune`, `session list|show|fork`.
 
 ## CONVENTIONS
 

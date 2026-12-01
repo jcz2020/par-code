@@ -1,5 +1,21 @@
 # CHANGES
 
+## Unreleased — Conversation search moves into the SDK
+
+- **`par memory search-history` uses the SDK index**: PAR 0.18.1 stores one row
+  per message and maintains the full-text index inside the save transaction
+  (`Runtime.search_conversation_history`). The command prints session, sequence,
+  role and snippet, and works for conversations stored in the new layout; older
+  single-blob sessions are indexed by `par memory reindex`.
+- **`par memory reindex`** migrates sessions still in the single-blob layout
+  into the search index (idempotent; already-migrated sessions are skipped).
+- **Removed**: the host `search_history` tool (the SDK registers its own) and
+  the legacy `conversations_fts` table plus its three triggers, which are
+  dropped on the first open of an old database.
+- Pinned PAR to `0.18.1-beta.20261201`. Appending a turn now writes only the new
+  messages: measured 4-12 ms per save on a 6.6 MB session, down from 47-60 ms
+  before the storage change.
+
 ## v0.16.0 — Give deleted sessions back their disk space (released 2026-12-01)
 
 - **`par memory vacuum`** releases pages that deleted sessions and memories

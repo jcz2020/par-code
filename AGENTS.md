@@ -66,7 +66,8 @@ par-code/
 - v0.8.2 交互约定：工具/状态行前先 flush pending markdown；`/cost` 只展示真实计数器；手动 `/checkpoint` 不触发提取；doom-loop action-streak 排除 bash/编辑（细节在 `lib/AGENTS.md`）
 - v0.9.0 W0/W1/W2（进行中）：用户 skill 放在 `./.par/skills/<id>/skill.md` 或 `~/.par/skills/`；只有 Manual trigger 会被注册为 `/<id>`；SDK 不读 `body_path`，par-code 自己读正文；`/distill` 生成提案、确认后原子写盘，`--force` 先备份（细节在 `lib/AGENTS.md`）
 - bash approval 三类：`ask` / `auto_project` / `always`；goal 活跃时 `ask` 自动升级 `auto_project`；持久化在 `.par/approvals.json`
-- PAR SDK 依赖 `0.18.0-beta.20261122`；tag 固定 6 处：`dune-project:34` 地板 + `ci.yml:45` + `release.yml:139` + `docker/linux-bundle.Dockerfile:99` + 两个读取方（`install.sh:409` / `build-macos.sh:134` 从 dune-project 解析）；linenoise ≥ 1.3 为 bundled-C 依赖（UTF-8 REPL 输入）
+- 会话检索归 PAR SDK：`Runtime.search_conversation_history` + `Runtime.reindex_conversation_search`（消息按 `conversation_messages` 行存储，索引在保存事务里维护）；宿主侧不要再建 `conversations` 上的 FTS 或自己注册 `search_history` 工具
+- PAR SDK 依赖 `0.18.1-beta.20261201`；tag 固定 6 处：`dune-project:34` 地板 + `ci.yml:45` + `release.yml:139` + `docker/linux-bundle.Dockerfile:99` + 两个读取方（`install.sh:409` / `build-macos.sh:134` 从 dune-project 解析）；linenoise ≥ 1.3 为 bundled-C 依赖（UTF-8 REPL 输入）
 - 缩进：OCaml 2 空格、dune 1 空格（`.editorconfig`）
 - 历史记录 append-only：`CHANGES.md` 记"做了什么"、`DECISIONS.md` 记"为什么"，条目只追加不改写
 
@@ -84,7 +85,7 @@ par-code/
 2. **版本号不可自动 bump**：`dune-project` 的 `(version …)` 只在用户明确说"发布"时改；同步改 `test/test_par_code.ml:2` 断言；commit `dune build` 重新生成的 `par_code.opam`。
 3. **FTS5 必须从 amalgamation 编译**（`-DSQLITE_ENABLE_FTS5`），OS 包 sqlite3 不进 release binary。版本锁 `scripts/sqlite-amalgamation.version`（Linux Dockerfile 与 macOS 脚本共用同一版本号）；Dockerfile 提取版本只用 `grep -E '^[0-9]+'`，绝不用 `cat | tr -d`（注释行会被拼进去）。
 4. **并行 agent 禁止 git 写操作**（`stash` / `checkout -- .` / `revert` / `reset` / `clean`）；build 失败只修自己的文件，不动别人的；隔离验证用 `dune build` 的 `_build/`。违反会互相覆盖丢工作（v0.3.1 Wave 1 踩过）。
-5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project:34` 的 `(par (>= 0.18.0-beta.20261122))`；硬编码在 3 处安装点（`.github/workflows/ci.yml:45` / `.github/workflows/release.yml:139` / `scripts/docker/linux-bundle.Dockerfile:99`）。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）；`release.yml` / Dockerfile 里的旧版本注释只是 cosmetic，不参与 pin。
+5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project:34` 的 `(par (>= 0.18.1-beta.20261201))`；硬编码在 3 处安装点（`.github/workflows/ci.yml:45` / `.github/workflows/release.yml:139` / `scripts/docker/linux-bundle.Dockerfile:99`）。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）；`release.yml` / Dockerfile 里的旧版本注释只是 cosmetic，不参与 pin。
 6. **披露规则**：committed 产物不得出现外部项目 / 公司名。
 7. `lib/par_code_version.ml` 由 dune 生成（gitignored），不可手编。
 

@@ -281,6 +281,26 @@ let with_memory_db f =
   | Ok mem_db ->
     Fun.protect ~finally:(fun () -> Par_code_memory.close mem_db) (fun () -> f mem_db)
 
+(* Conversation search lives in the SDK store now; commands that only read
+   sessions open the persistence service directly, like the session group. *)
+let with_persistence_db f =
+  let path = Par_code_config.db_path () in
+  let retention = 30.0 *. 24.0 *. 60.0 *. 60.0 in
+  match Sqlite_persistence.create ~retention_ttl:retention path with
+  | Error e ->
+    Par_code_ui.render_error ui
+      (Printf.sprintf "Error opening database: %s" (Par_code_setup.error_to_string e));
+    exit 1
+  | Ok db ->
+    Par_code_memory.drop_legacy_conversation_fts (Sqlite_persistence.raw_sqlite3_db db);
+    Fun.protect ~finally:(fun () -> Sqlite_persistence.close db) (fun () -> f db)
+
+let role_string = function
+  | Types.System -> "system"
+  | Types.User -> "user"
+  | Types.Assistant -> "assistant"
+  | Types.Tool -> "tool"
+
 let format_kind = function
   | Par_code_memory.Preference -> "preference"
   | Par_code_memory.Convention -> "convention"
@@ -544,25 +564,49 @@ let cmd_memory_search_term =
 let info_memory_search = Cmd.info "search" ~doc:"Full-text search memories"
 
 let cmd_memory_search_history query =
-  with_memory_db (fun mem_db ->
-    match Par_code_memory.search_history mem_db ~query ~limit:10 () with
-    | Error (`Db_error msg) ->
-      Par_code_ui.render_error ui (Printf.sprintf "Error searching history: %s" msg);
+  with_persistence_db (fun db ->
+    match Sqlite_persistence.search_conversation_history ~limit:10 db query with
+    | Error e ->
+      Par_code_ui.render_error ui
+        (Printf.sprintf "Error searching history: %s"
+           (Par_code_setup.error_to_string e));
       exit 1
     | Ok [] ->
       Par_code_ui.render_notice ui "No history matched your query."
     | Ok hits ->
       let rows =
-        List.map (fun (h : Par_code_memory.history_hit) ->
+        List.map (fun (h : Types.conversation_search_hit) ->
           [ h.session_id;
-            truncate_summary h.snippet;
-            format_timestamp h.updated_at;
-            string_of_int h.turn_count ]
+            string_of_int h.seq;
+            role_string h.message_role;
+            truncate_summary h.snippet ]
         ) hits
       in
       Par_code_ui.render_table ui
-        ~headers:["SESSION_ID"; "SNIPPET"; "UPDATED"; "TURNS"]
+        ~headers:["SESSION_ID"; "SEQ"; "ROLE"; "SNIPPET"]
         ~rows)
+
+let cmd_memory_reindex () =
+  with_persistence_db (fun db ->
+    match Sqlite_persistence.reindex_conversation_search db with
+    | Error e ->
+      Par_code_ui.render_error ui
+        (Printf.sprintf "Error reindexing history: %s"
+           (Par_code_setup.error_to_string e));
+      exit 1
+    | Ok 0 ->
+      Par_code_ui.render_notice ui "Conversation index is already up to date."
+    | Ok n ->
+      Par_code_ui.render_notice ui
+        (Printf.sprintf "Indexed %d session(s) still in the single-blob layout." n))
+
+let cmd_memory_reindex_term =
+  let open Term in
+  const cmd_memory_reindex $ const ()
+
+let info_memory_reindex =
+  Cmd.info "reindex"
+    ~doc:"Rebuild the conversation search index for older sessions"
 
 let cmd_memory_search_history_term =
   let open Term in
@@ -581,6 +625,7 @@ let cmd_memory =
       Cmd.v info_memory_prune cmd_memory_prune_term;
       Cmd.v info_memory_search cmd_memory_search_term;
       Cmd.v info_memory_search_history cmd_memory_search_history_term;
+      Cmd.v info_memory_reindex cmd_memory_reindex_term;
       Cmd.v info_memory_vacuum cmd_memory_vacuum_term; ]
 
 let cmd_plan_list limit =

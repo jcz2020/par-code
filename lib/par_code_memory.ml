@@ -37,13 +37,6 @@ type memory = {
   source : [`Manual | `Agent | `Import];
 }
 
-type history_hit = {
-  session_id : string;
-  snippet : string;
-  updated_at : float;
-  turn_count : int;
-}
-
 let ( let* ) = Result.bind
 
 let kind_to_string = function
@@ -89,16 +82,6 @@ let citations_of_json (s : string) : string list =
   match Yojson.Safe.from_string s with
   | `List items -> List.filter_map (function `String s -> Some s | _ -> None) items
   | _ -> []
-
-let sanitize_fts_query (query : string) : string =
-  let buf = Buffer.create (String.length query + 2) in
-  Buffer.add_char buf '"';
-  String.iter (fun c ->
-    if c = '"' then Buffer.add_string buf "\"\""
-    else Buffer.add_char buf c
-  ) query;
-  Buffer.add_char buf '"';
-  Buffer.contents buf
 
 (* -- Migration from v0.3.0–v0.3.2 schema --------------------------------- *)
 
@@ -210,44 +193,21 @@ let reinsert_migrated db memories =
     ()
   ) memories
 
-(* -- conversations_fts (par-code specific, not in Sqlite_memory) --------- *)
+(* -- legacy conversations_fts cleanup (v0.17.0) ------------------------- *)
 
-let create_conversations_fts db =
-  (* (unreleased): [rebuild] walks and re-tokenizes every conversation. It is only
-     needed once, when the FTS table is created over rows that already exist;
-     the triggers below keep it current afterwards. Running it on every start
-     cost ~10 s on a 620 MB conversation (measured on a phone). *)
-  let existed =
-    let stmt =
-      Sqlite3.prepare db
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations_fts'"
-    in
-    let found = Sqlite3.step stmt = Sqlite3.Rc.ROW in
-    ignore (Sqlite3.finalize stmt);
-    found
-  in
+(* Earlier releases kept their own FTS index over [conversations.messages_json].
+   The SDK now owns conversation search (and stores messages in
+   [conversation_messages]), so the old index and its triggers are dead weight:
+   drop them once, when still present. *)
+
+let drop_legacy_conversation_fts db =
   let stmts = [
-    "CREATE VIRTUAL TABLE IF NOT EXISTS conversations_fts USING fts5(messages_json, content='conversations')";
-    {|CREATE TRIGGER IF NOT EXISTS conv_ai AFTER INSERT ON conversations BEGIN
-        INSERT INTO conversations_fts(rowid, messages_json)
-        VALUES (new.rowid, new.messages_json);
-    END|};
-    {|CREATE TRIGGER IF NOT EXISTS conv_ad AFTER DELETE ON conversations BEGIN
-        INSERT INTO conversations_fts(conversations_fts, rowid, messages_json)
-        VALUES ('delete', old.rowid, old.messages_json);
-    END|};
-    {|CREATE TRIGGER IF NOT EXISTS conv_au AFTER UPDATE ON conversations BEGIN
-        INSERT INTO conversations_fts(conversations_fts, rowid, messages_json)
-        VALUES ('delete', old.rowid, old.messages_json);
-        INSERT INTO conversations_fts(rowid, messages_json)
-        VALUES (new.rowid, new.messages_json);
-    END|};
+    "DROP TRIGGER IF EXISTS conv_ai";
+    "DROP TRIGGER IF EXISTS conv_ad";
+    "DROP TRIGGER IF EXISTS conv_au";
+    "DROP TABLE IF EXISTS conversations_fts";
   ] in
-  List.iter (fun s -> ignore (Sqlite3.exec db s)) stmts;
-  if not existed then
-    ignore
-      (Sqlite3.exec db
-         "INSERT INTO conversations_fts(conversations_fts) VALUES('rebuild')")
+  List.iter (fun s -> ignore (Sqlite3.exec db s)) stmts
 
 (* -- storage reclaim (v0.16.0) -------------------------------------------- *)
 
@@ -330,7 +290,7 @@ let open_db ?embedding_fn ?(dimension = 1536) () =
   | Ok mem ->
     let db = mem.Sqlite_memory.db in
     let t = { mem; db } in
-    create_conversations_fts db;
+    drop_legacy_conversation_fts db;
     if needs_drop then begin
       reinsert_migrated db old_memories;
       ui_notice (Printf.sprintf "[migration] %d memories migrated successfully"
@@ -656,36 +616,3 @@ let resolve_memory_id t ~project_id (prefix : string) =
         Error (Printf.sprintf "Prefix '%s' matches %d memories — be more specific"
                  prefix count)
 
-(* -- search_history (par-code specific, uses conversations_fts) ---------- *)
-
-let search_history t ~query ?(limit = 10) () =
-  let fts_query = sanitize_fts_query query in
-  let sql =
-    "SELECT c.session_id, \
-     snippet(conversations_fts, 0, '<<', '>>', '...', 20), \
-     c.updated_at, c.turn_count \
-     FROM conversations_fts \
-     JOIN conversations c ON c.rowid = conversations_fts.rowid \
-     WHERE conversations_fts MATCH ? \
-     ORDER BY rank LIMIT ?" in
-  wrap_sqlite_error (fun () ->
-    let stmt = Sqlite3.prepare t.db sql in
-    let _ = Sqlite3.bind_text stmt 1 fts_query in
-    let _ = Sqlite3.bind_int stmt 2 limit in
-    let results = ref [] in
-    let rec collect () =
-      match Sqlite3.step stmt with
-      | Sqlite3.Rc.ROW ->
-        let hit = {
-          session_id = Sqlite3.column_text stmt 0;
-          snippet = Sqlite3.column_text stmt 1;
-          updated_at = Sqlite3.column_double stmt 2;
-          turn_count = Sqlite3.column_int stmt 3;
-        } in
-        results := hit :: !results;
-        collect ()
-      | _ -> ()
-    in
-    collect ();
-    ignore (Sqlite3.finalize stmt);
-    List.rev !results)

@@ -217,110 +217,6 @@ let render_index_line_cap () =
     let non_empty = List.filter (fun s -> s <> "") lines in
     Alcotest.(check bool) "line cap ≤ 201" true (List.length non_empty <= 201))
 
-let conversations_fts_insert_and_search () =
-  with_history_db (fun ~tmpdir db ->
-    let raw = open_raw_db tmpdir in
-    insert_raw_conversation raw
-      ~session_id:"test-1"
-      ~messages_json:{|{"role":"user","content":"authentication bug in auth module"}|}
-      ~updated_at:1000.0
-      ~turn_count:1;
-    ignore (Sqlite3.db_close raw);
-    match Par_code_memory.search_history db ~query:"authentication" () with
-    | Ok [h] ->
-      Alcotest.(check string) "session_id" "test-1" h.Par_code_memory.session_id
-    | Ok [] -> Alcotest.fail "search_history returned empty"
-    | Ok _  -> Alcotest.fail "search_history returned too many results"
-    | Error (`Db_error msg) -> failf "search_history: %s" msg)
-
-let search_history_snippet_highlighting () =
-  with_history_db (fun ~tmpdir db ->
-    let raw = open_raw_db tmpdir in
-    insert_raw_conversation raw
-      ~session_id:"test-snippet"
-      ~messages_json:{|{"role":"user","content":"The auth module has a race condition"}|}
-      ~updated_at:2000.0
-      ~turn_count:1;
-    ignore (Sqlite3.db_close raw);
-    match Par_code_memory.search_history db ~query:"auth" () with
-    | Ok [h] ->
-      Alcotest.(check bool) "snippet contains <<auth" true
-        (string_contains h.Par_code_memory.snippet "<<auth")
-    | Ok [] -> Alcotest.fail "search_history returned empty"
-    | Ok _  -> Alcotest.fail "search_history returned too many results"
-    | Error (`Db_error msg) -> failf "search_history: %s" msg)
-
-let search_history_respects_limit () =
-  with_history_db (fun ~tmpdir db ->
-    let raw = open_raw_db tmpdir in
-    for i = 1 to 10 do
-      insert_raw_conversation raw
-        ~session_id:(Printf.sprintf "test-limit-%d" i)
-        ~messages_json:(Printf.sprintf
-                          {|{"role":"user","content":"test conversation number %d"}|} i)
-        ~updated_at:(float_of_int (1000 + i))
-        ~turn_count:i
-    done;
-    ignore (Sqlite3.db_close raw);
-    match Par_code_memory.search_history db ~query:"test" ~limit:3 () with
-    | Ok hits ->
-      Alcotest.(check int) "search_history limit" 3 (List.length hits)
-    | Error (`Db_error msg) -> failf "search_history: %s" msg)
-
-let conversations_fts_backfill () =
-  let tmpdir = Filename.temp_file "par_test_" "" in
-  Sys.remove tmpdir;
-  Unix.mkdir tmpdir 0o755;
-  let old_home = (try Sys.getenv "HOME" with Not_found -> "") in
-  Unix.putenv "HOME" tmpdir;
-  Fun.protect
-    ~finally:(fun () ->
-      Unix.putenv "HOME" old_home;
-      let rec rm_rf p =
-        if Sys.file_exists p then
-          if Sys.is_directory p then begin
-            Array.iter (fun e -> rm_rf (Filename.concat p e)) (Sys.readdir p);
-            Unix.rmdir p
-          end else Sys.remove p
-      in
-      rm_rf tmpdir)
-    (fun () ->
-      let par_dir = Filename.concat tmpdir ".par" in
-      Unix.mkdir par_dir 0o755;
-      let db_path = Filename.concat par_dir "par.db" in
-      let raw = Sqlite3.db_open db_path in
-      ignore (Sqlite3.exec raw
-        "CREATE TABLE IF NOT EXISTS conversations (\
-           session_id TEXT, messages_json TEXT, metadata_json TEXT, \
-           updated_at REAL, turn_count INTEGER)");
-      for i = 1 to 3 do
-        insert_raw_conversation raw
-          ~session_id:(Printf.sprintf "backfill-%d" i)
-          ~messages_json:(Printf.sprintf
-                            {|{"role":"user","content":"test backfill conversation %d"}|} i)
-          ~updated_at:(float_of_int (1000 + i))
-          ~turn_count:1
-      done;
-      ignore (Sqlite3.db_close raw);
-      match Par_code_memory.open_db () with
-      | Ok db ->
-        (match Par_code_memory.search_history db ~query:"backfill" () with
-         | Ok hits ->
-           Alcotest.(check int) "backfill count" 3 (List.length hits);
-           Par_code_memory.close db
-         | Error (`Db_error msg) ->
-           Par_code_memory.close db;
-           failf "search_history: %s" msg)
-      | Error (`Db_error msg) ->
-        failf "open_db failed: %s" msg)
-
-let search_history_empty_db () =
-  with_history_db (fun ~tmpdir:_ db ->
-    match Par_code_memory.search_history db ~query:"anything" () with
-    | Ok [] -> ()
-    | Ok _  -> Alcotest.fail "search_history returned results on empty db"
-    | Error (`Db_error msg) -> failf "search_history: %s" msg)
-
 let test_recall_returns_usage_fields () =
   with_temp_db (fun ~tmpdir:_ db ->
     let project_id = "test-project" in
@@ -544,6 +440,51 @@ let prune_reclaims_when_incremental () =
       | Ok stats -> Alcotest.(check int) "no free pages" 0 stats.Par_code_memory.freelist_count
       | Error (`Db_error msg) -> failf "storage_stats: %s" msg)
 
+let open_db_drops_legacy_conversation_fts () =
+  let tmpdir = Filename.temp_file "par_test_" "" in
+  Sys.remove tmpdir;
+  Unix.mkdir tmpdir 0o755;
+  let old_home = (try Sys.getenv "HOME" with Not_found -> "") in
+  Unix.putenv "HOME" tmpdir;
+  Fun.protect
+    ~finally:(fun () ->
+      Unix.putenv "HOME" old_home;
+      let rec rm_rf p =
+        if Sys.file_exists p then
+          if Sys.is_directory p then begin
+            Array.iter (fun e -> rm_rf (Filename.concat p e)) (Sys.readdir p);
+            Unix.rmdir p
+          end else Sys.remove p
+      in
+      rm_rf tmpdir)
+    (fun () ->
+      let par_dir = Filename.concat tmpdir ".par" in
+      Unix.mkdir par_dir 0o755;
+      let db_path = Filename.concat par_dir "par.db" in
+      let raw = Sqlite3.db_open db_path in
+      ignore (Sqlite3.exec raw
+        "CREATE TABLE conversations (session_id TEXT, messages_json TEXT, \
+         metadata_json TEXT, updated_at REAL, turn_count INTEGER)");
+      ignore (Sqlite3.exec raw
+        "CREATE VIRTUAL TABLE conversations_fts USING fts5(messages_json, content='conversations')");
+      ignore (Sqlite3.exec raw
+        "CREATE TRIGGER conv_ai AFTER INSERT ON conversations BEGIN \
+         INSERT INTO conversations_fts(rowid, messages_json) \
+         VALUES (new.rowid, new.messages_json); END");
+      ignore (Sqlite3.db_close raw);
+      match Par_code_memory.open_db () with
+      | Error (`Db_error msg) -> failf "open_db: %s" msg
+      | Ok db ->
+        let raw = Par_code_memory.raw_db db in
+        let stmt = Sqlite3.prepare raw
+          "SELECT COUNT(*) FROM sqlite_master WHERE name IN \
+           ('conversations_fts', 'conv_ai', 'conv_ad', 'conv_au')" in
+        let _ = Sqlite3.step stmt in
+        let left = Sqlite3.column_int stmt 0 in
+        ignore (Sqlite3.finalize stmt);
+        Alcotest.(check int) "legacy fts objects dropped" 0 left;
+        Par_code_memory.close db)
+
 let () =
   Alcotest.run "par_memory"
     [ "schema", [ Alcotest.test_case "idempotent" `Quick schema_idempotent ];
@@ -565,20 +506,14 @@ let () =
       ];
       "render",    [ Alcotest.test_case "line_cap" `Quick render_index_line_cap ];
       "raw_db",    [ Alcotest.test_case "accessor" `Quick test_raw_db ];
-      "history", [
-        Alcotest.test_case "fts_insert_and_search"  `Quick conversations_fts_insert_and_search;
-        Alcotest.test_case "snippet_highlighting"    `Quick search_history_snippet_highlighting;
-        Alcotest.test_case "respects_limit"          `Quick search_history_respects_limit;
-        Alcotest.test_case "fts_backfill"            `Quick conversations_fts_backfill;
-        Alcotest.test_case "empty_db"                `Quick search_history_empty_db;
-      ];
-      "recall_usage", [
-        Alcotest.test_case "returns_usage_fields"    `Quick test_recall_returns_usage_fields;
-        Alcotest.test_case "safe_with_metachar_ids"  `Quick test_recall_safe_with_sql_metachar_ids;
-      ];
       "storage", [
         Alcotest.test_case "reclaim_full"            `Quick reclaim_full_shrinks_file;
         Alcotest.test_case "reclaim_incremental"     `Quick reclaim_incremental_converts_and_shrinks;
         Alcotest.test_case "prune_reclaims"          `Quick prune_reclaims_when_incremental;
+        Alcotest.test_case "drop_legacy_fts"         `Quick open_db_drops_legacy_conversation_fts;
+      ];
+      "recall_usage", [
+        Alcotest.test_case "returns_usage_fields"    `Quick test_recall_returns_usage_fields;
+        Alcotest.test_case "safe_with_metachar_ids"  `Quick test_recall_safe_with_sql_metachar_ids;
       ];
     ]

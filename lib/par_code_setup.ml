@@ -92,6 +92,9 @@ let make_persistence_service (cfg : Par_code_config.config) =
     ui_render_error (Printf.sprintf "Error opening SQLite database (%s): %s" path (error_to_string e));
     exit 1
   | Ok t ->
+    (* The pre-SDK conversation FTS is dead weight now that the store owns
+       search; drop it on every open so any entry point cleans it up. *)
+    Par_code_memory.drop_legacy_conversation_fts (Sqlite_persistence.raw_sqlite3_db t);
     { Types.
       save_events_fn = (fun ?scope events -> Sqlite_persistence.save_events ?scope t events);
       load_events_fn = (fun task_id -> Sqlite_persistence.load_events t task_id);
@@ -107,6 +110,10 @@ let make_persistence_service (cfg : Par_code_config.config) =
       save_conversation_fn = (fun ?scope sid conv -> Sqlite_persistence.save_conversation ?scope t sid conv);
       load_conversation_fn = (fun sid -> Sqlite_persistence.load_conversation t sid);
       load_conversations_fn = (fun ?scope limit -> Sqlite_persistence.load_conversations ?scope t limit);
+      search_conversation_history_fn = (fun ?scope ?session_id ?limit query ->
+        Sqlite_persistence.search_conversation_history ?scope ?session_id ?limit t query);
+      reindex_conversation_search_fn = (fun ?scope () ->
+        Sqlite_persistence.reindex_conversation_search ?scope t);
        load_most_recent_conversation_fn = (fun ?scope () -> Sqlite_persistence.load_most_recent_conversation ?scope t);
       save_pending_approval_fn = (fun ~run_id ~agent_id ~payload ~expires_at ->
         Sqlite_persistence.save_pending_approval t ~run_id ~agent_id ~payload ~expires_at);

@@ -3474,3 +3474,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：检索从「宿主自己索引」变成 SDK 能力；继续维护私有索引会与上游重复，且再次被存储布局变化打穿。
 - **scope**：计划与验证；未改 par-code 代码（当前 tag 下无法编译），未改 PAR 仓库。
 - **rollback**：不适用（无代码变更）。
+
+## 2026-12-01 · 会话检索交给 SDK（v0.17.0 未发布）
+
+- **tag**：sdk-owned-conversation-search
+- **before**：par-code 自建 `conversations_fts`（external content over `conversations.messages_json` + 三个触发器）并注册自己的 `search_history` 工具；PAR 0.18.1 起消息按行存储、`messages_json` 为空，这套索引对新会话失效。
+- **after**：pin 到 `v0.18.1-beta.20261201`；`make_persistence_service` 补 `search_conversation_history_fn` / `reindex_conversation_search_fn`；删除自建 FTS、三个触发器、`Par_code_memory.search_history` 与宿主 `search_history` 工具；`par memory search-history` 改走 `Sqlite_persistence.search_conversation_history`；新增 `par memory reindex` 调 `reindex_conversation_search`；`open_db` 时 DROP 旧的 `conversations_fts` 对象。
+- **reason**：上游把检索做成 SDK 能力（索引在保存事务内维护），宿主自建索引既重复又会被存储布局变化打穿；上游明确 `conversation_messages` 是内部实现、应走 API。
+- **scope**：记忆库自己的 FTS5/vec0（`Par_memory`）不动；只删会话检索的宿主扩展。旧库首次打开会 DROP `conversations_fts`，那是我们自己的对象。
+- **rollback**：pin 与代码绑定，单独回退不可行；要回退就同时恢复 `0.18.0` pin 与旧的 FTS/工具代码。

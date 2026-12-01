@@ -18,18 +18,15 @@ type memory = {
   source : [`Manual | `Agent | `Import];
 }
 
-type history_hit = {
-  session_id : string;
-  snippet : string;
-  updated_at : float;
-  turn_count : int;
-}
-
 val open_db : ?embedding_fn:Par_memory.Memory_service.embedding_fn ->
   ?dimension:int ->
   unit -> (t, [> `Db_error of string]) result
 
 val close : t -> unit
+
+val drop_legacy_conversation_fts : Sqlite3.db -> unit
+(** v0.17.0: drop the pre-SDK conversation FTS table and its triggers. Safe to
+    call on every open; objects absent from a fresh database. *)
 
 val raw_db : t -> Sqlite3.db
 
@@ -79,6 +76,3 @@ val reclaim :
 
 val resolve_memory_id : t -> project_id:string -> string ->
                         (string, string) result
-
-val search_history : t -> query:string -> ?limit:int -> unit ->
-                     (history_hit list, [> `Db_error of string]) result
