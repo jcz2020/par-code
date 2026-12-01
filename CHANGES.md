@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased — Give deleted sessions back their disk space
+## v0.16.0 — Give deleted sessions back their disk space (released 2026-12-01)
 
 - **`par memory vacuum`** releases pages that deleted sessions and memories
   left on the SQLite freelist: deleting rows never shrinks the file, and a
