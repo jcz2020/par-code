@@ -3465,3 +3465,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：项目定位是 PAR 验证案例，上游修复是否破坏宿主的 FTS 扩展必须实测。会话检索是 par-code 自己的扩展，适配 `conversation_messages` 属于本侧职责；但当前 tag 没有该表，不能先合入代码。
 - **scope**：只做验证与计划（`docs/v0.16.0-STORAGE.md` 的「后续」节）；未改 PAR 仓库、未改 par-code 代码，pin 已恢复。
 - **rollback**：不适用（无代码变更；pin 已回到 tag）。
+
+## 2026-12-01 · 上游把会话检索收进 SDK（等发版后适配）
+
+- **tag**：upstream-conversation-search-api
+- **before**：上游 `5b33a70` 改成每条消息一行；`f98d8d6` 又把检索做进 SDK（`Runtime.search_conversation_history`、`reindex_conversation_search`、内置 `search_history` 工具），并明确 `conversation_messages` 是内部实现、不要自行索引；`Types.persistence_service` 同时新增两个必填字段。
+- **after**：本机在 `f98d8d6` 下实测：par-code 因缺 `search_conversation_history_fn` / `reindex_conversation_search_fn` 编译失败（预期内的破坏性字段新增），已回报 #45（comment-7315720879）；pin 已恢复 tag 并重建，套件全绿。适配计划见 `docs/v0.16.0-STORAGE.md` 的「后续」节：补两字段、删私有 FTS 与触发器、CLI 改走 API、删自建 `search_history` 工具、调用一次 reindex。
+- **reason**：检索从「宿主自己索引」变成 SDK 能力；继续维护私有索引会与上游重复，且再次被存储布局变化打穿。
+- **scope**：计划与验证；未改 par-code 代码（当前 tag 下无法编译），未改 PAR 仓库。
+- **rollback**：不适用（无代码变更）。
