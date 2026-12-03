@@ -21,7 +21,7 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 | Best-of-N: candidates + selector | `par_code_max_mode.ml` (168) + `par_code_selector.ml` (133) |
 | Model sandbox: approvals, permission rules, edit preview, line diff | `par_code_approvals.ml`, `par_code_permissions.ml` (145), `par_code_edit_preview.ml` (153), `par_code_diff.ml` (127) |
 | Tool plumbing: result capping/hygiene, one-line summaries, `!cmd` passthrough | `par_code_payload.ml` (348), `par_code_tool_summary.ml` (284), `par_code_shell.ml` |
-| Sessions / subagents / upgrade / snapshot / git | `par_code_session.ml` (210), `par_code_delegate.ml` (340), `par_code_upgrade.ml` (487), `par_code_snapshot.ml`, `par_code_git_tools.ml` (218) |
+| Sessions / subagents / upgrade / snapshot / git | `par_code_session.ml` (210), `par_code_delegate.ml` (340), `par_code_upgrade.ml` (683), `par_code_snapshot.ml`, `par_code_git_tools.ml` (218) |
 | Workflows on files (v0.10.0) | `par_code_flow.ml` (185) — `.par/flows/<id>.json` → `/flow` |
 
 ## CONVENTIONS
@@ -48,11 +48,12 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 - 手动 `/checkpoint` 传 `~extract:false`；周期 `maybe_checkpoint` 仍提取记忆（v0.8.2+）。
 - doom-loop action-streak 排除 bash 与编辑类工具（各有 bash_retry / edit_repeat）；其余非 info 工具仍计数（v0.8.2+）。
 - Pure-core extraction for testability: decision logic lives in side-effect-free modules (`progress`, `chain`, `doom_loop`, `json_extract`, `plan_tools.gate_response`).
-- 启动提示（v0.15.8）：启动路径**只读缓存**（`Par_code_upgrade.cached_update_notice`），过期由 `bin/main.ml` fork 的脱离子进程刷新；`fetch_latest_tag` 的 timeout 参数至今无效，任何同步调用都会把首帧拖住。提示由 `Par_code_repl.run ?update_notice` 写进 TUI 转写区，不要再打到 stdout（会被 notty 首帧覆盖）。
+- 启动提示（v0.15.8）：启动路径**只读缓存**（`Par_code_upgrade.cached_update_notice`），过期由 `bin/main.ml` fork 的脱离子进程刷新；v0.18.2 起 `fetch_latest_tag ?timeout` 真的生效（`Eio.Time.with_timeout_exn` 包住整个请求，`http_get` 还有连接 20s / 读取空闲 60s 的兜底）。提示由 `Par_code_repl.run ?update_notice` 写进 TUI 转写区，不要再打到 stdout（会被 notty 首帧覆盖）。
 - v0.16.0 存储回收：删除只把页放进 freelist，文件不缩；`par memory vacuum` 默认走 `PRAGMA incremental_vacuum`（首次会先把库切到 `auto_vacuum=INCREMENTAL`，那一步是全量重写），`--full` 强制 `VACUUM`；`memory prune` 在增量模式下删完顺手回收，回收后做 `wal_checkpoint(TRUNCATE)`。会话仍是一行 JSON、每轮整段重写属 SDK，不在宿主侧重写。
 - 会话检索（v0.17.0）：索引归 SDK（`conversation_messages`，保存事务内维护）；`par memory search-history` 走 `Sqlite_persistence.search_conversation_history`，`par memory reindex` 一次性迁移旧单行会话；宿主的 `conversations_fts`、三个触发器与自建 `search_history` 工具已删除，旧库首次 open 时 DROP。
 - 启动/退出热路径（v0.15.9）：REPL 退出只在 `conv` 自上次保存后被替换过时 `save_conversation`（每轮已保存），且不再同步提取记忆——`auto_extract` / `PAR_NO_AUTO_EXTRACT` 已接到周期 `maybe_checkpoint ?extract`。回合进行中的 `/exit` / `/quit` 等同“取消 + 退出”，其它输入仍排队。新增「每次启动全量扫描/重建」或「退出时调 LLM」的写法都会在大会话上放大成秒级。
 - 升级可观测（v0.15.8）：`par_code_upgrade` 每个阶段向 **stderr** 打一行带 flush 的 `[info]`（current / checking / download 大小 + 每 2 MB 进度 / checksum / extract / install），stdout 只留最终结果；进度钩子是 `http_get` 的可选 `on_start` / `on_chunk`。`decide_upgrade` 是纯函数：同版本与“本地比发行版新”都返回 `Up_to_date` 不下载，只有显式 `--to` 才允许降级；`perform_upgrade` 返回 `` [`Upgraded of string | `Up_to_date of string] ``，安装（rename/smoke）失败单列 `` `Rename_failed `` 而不是混进下载错误。
+- v0.18.2 升级重做：先打印 `plan: 当前 -> 目标 (prebuilt … / source build …)`，让用户在两分钟前就知道走哪条路。没有预编译产物的平台不再下载并执行 release 的 `install.sh`：`install_from_source` 下载该 tag 的源码包、从它的 `dune-project` 解析 PAR 版本、用用户的 switch 跑 `opam pin`/`opam install --deps-only`/`dune build`，再交给同一个原子替换；缺 opam/dune 时只报缺什么并给安装器兜底命令（`PAR_UPGRADE_FORCE_SOURCE=1` 可强制走这条路）。冒烟测试升级为精确版本：`atomic_replace_core ~expected:(Some tag)` 解析 `par --version` 的 banner 并与目标 tag 逐字比较，不符即回滚；源码或网络失败归入 `` `Source_build_failed``，并明确告知“没有任何改动”。
 - Errors are polymorphic variants RETURNED across module boundaries, never raised: ``[> `Db_error of string]``, ``[> `Plan_error of string]``, upgrade's ``[> `Http of string | `Offline]``.
 - Atomic writes for ALL persisted state: temp file + `Sys.rename` (config, approvals, goal, doom-loop incidents). This fixed a ~10% config-save flake.
 - Every auxiliary LLM agent (checkpoint/extractor/distiller/judge/selector/synthesizer/delegate/candidate) runs on the user's Runtime with `~save:false ~update_current:false` — no second runtime.

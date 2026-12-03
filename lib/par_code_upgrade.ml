@@ -105,9 +105,24 @@ let make_client net = Cohttp_eio.Client.make ~https:(Some tls_wrapper) net
    can report progress instead of looking frozen. Both default to no-ops. *)
 let max_body_bytes = 100 * 1024 * 1024
 
+(* Every read and the initial request are bounded: a TCP connection that is
+   accepted but never answered used to hang [par upgrade] forever. [idle] is
+   the gap allowed between chunks, so a big download on a slow link is fine
+   while a dead one fails in seconds. *)
+let with_read_timeout ?clock ~idle f =
+  match clock with
+  | None -> f ()
+  | Some clock ->
+    (try Eio.Time.with_timeout_exn clock idle f with
+     | Eio.Time.Timeout ->
+       failwith (Printf.sprintf "no data for %.0fs (connection stalled)" idle))
+
 let http_get
     ?(on_start = fun _ -> ())
     ?(on_chunk = fun ~total:_ ~length:_ -> ())
+    ?clock
+    ?(connect_timeout = 20.0)
+    ?(idle_timeout = 60.0)
     ~net ~sw ~headers url =
   let read_body ~length resp_body =
     on_start length;
@@ -115,7 +130,8 @@ let http_get
     let chunk = Cstruct.create 65536 in
     let total = ref 0 in
     let rec loop () =
-      match Eio.Flow.single_read resp_body chunk with
+      match with_read_timeout ?clock ~idle:idle_timeout
+              (fun () -> Eio.Flow.single_read resp_body chunk) with
       | 0 -> ()
       | n ->
         total := !total + n;
@@ -134,7 +150,10 @@ let http_get
     let client = make_client net in
     let hdrs = Cohttp.Header.of_list headers in
     let resp, resp_body =
-      Cohttp_eio.Client.call ~sw ~headers:hdrs client `GET uri in
+      match with_read_timeout ?clock ~idle:connect_timeout
+              (fun () -> Cohttp_eio.Client.call ~sw ~headers:hdrs client `GET uri) with
+      | r -> r
+      | exception Failure m -> failwith ("connect: " ^ m) in
     let status = Cohttp.Code.code_of_status (Http.Response.status resp) in
     let resp_headers = Http.Response.headers resp in
     let etag = Cohttp.Header.get resp_headers "etag" in
@@ -155,8 +174,7 @@ let http_get
   in
   follow 5 url
 
-let fetch_latest_tag_core ~net ~sw ?(timeout=2.0) () =
-  let _timeout = timeout in
+let fetch_latest_tag_core ~net ~sw ~clock ?(timeout=2.0) () =
   let now = Unix.gettimeofday () in
   if Sys.getenv_opt "PAR_NO_UPDATE_CHECK" = Some "1"
   || Sys.getenv_opt "PAR_NO_UPDATE_CHECK" = Some "true" then
@@ -177,7 +195,13 @@ let fetch_latest_tag_core ~net ~sw ?(timeout=2.0) () =
       let url = Printf.sprintf "https://%s/repos/jcz2020/par-code/releases/latest"
         (github_host ()) in
       (try
-        let (status, etag, _, body) = http_get ~net ~sw ~headers url in
+        let (status, etag, _, body) =
+          try
+            Eio.Time.with_timeout_exn clock timeout (fun () ->
+                http_get ~clock ~connect_timeout:timeout ~idle_timeout:timeout
+                  ~net ~sw ~headers url)
+          with Eio.Time.Timeout ->
+            failwith (Printf.sprintf "timed out after %.0fs" timeout) in
         if status = 304 then
           match cached with
           | Some c ->
@@ -192,13 +216,15 @@ let fetch_latest_tag_core ~net ~sw ?(timeout=2.0) () =
           Error (`Http (Printf.sprintf "HTTP %d" status))
       with
       | Eio.Io _ -> Error `Offline
+      | Failure m -> Error (`Http m)
       | exn -> Error (`Http (Printexc.to_string exn)))
 
 let fetch_latest_tag ?timeout () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let net = Eio.Stdenv.net env in
-  fetch_latest_tag_core ~net ~sw ?timeout ()
+  let clock = Eio.Stdenv.clock env in
+  fetch_latest_tag_core ~net ~sw ~clock ?timeout ()
 
 let detect_platform () =
   let uname_flag =
@@ -246,7 +272,15 @@ let find_par_in dir =
   in
   walk dir; !found
 
-let atomic_replace_core ~env ~sw:_ ~src ~dst =
+let banner_version output =
+  let line = match String.split_on_char '\n' (String.trim output) with
+    | first :: _ -> String.trim first
+    | [] -> "" in
+  match String.split_on_char ' ' line with
+  | "par" :: version :: _ when version <> "" -> Some version
+  | _ -> None
+
+let atomic_replace_core ~expected ~env ~sw:_ ~src ~dst =
   let old = dst ^ ".old" in
   match Unix.rename dst old with
   | exception Unix.Unix_error (e, _, _) ->
@@ -269,9 +303,24 @@ let atomic_replace_core ~env ~sw:_ ~src ~dst =
                (fun () ->
                  match Eio.Process.await proc with
                  | `Exited 0 ->
-                   if String.starts_with ~prefix:"par " (Buffer.contents buf)
-                   then Ok ()
-                   else Error "bad version output"
+                   (match expected with
+                    | None ->
+                      if String.starts_with ~prefix:"par " (Buffer.contents buf)
+                      then Ok ()
+                      else Error "bad version output"
+                    | Some expected ->
+                      let expected =
+                        if String.length expected > 0 && expected.[0] = 'v'
+                        then String.sub expected 1 (String.length expected - 1)
+                        else expected in
+                      (match banner_version (Buffer.contents buf) with
+                       | Some v when String.equal v expected -> Ok ()
+                       | Some v ->
+                         Error
+                           (Printf.sprintf
+                              "installed binary reports par %s, expected %s"
+                              v expected)
+                       | None -> Error "bad version output"))
                  | `Exited n -> Error (Printf.sprintf "exit %d" n)
                  | `Signaled s -> Error (Printf.sprintf "signal %d" s))
                (fun () ->
@@ -287,10 +336,10 @@ let atomic_replace_core ~env ~sw:_ ~src ~dst =
          (try ignore (Unix.rename old dst) with _ -> ());
          Error (`Smoke_test_failed msg))
 
-let atomic_replace ~src ~dst =
+let atomic_replace ~expected ~src ~dst =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
-  atomic_replace_core ~env ~sw ~src ~dst
+  atomic_replace_core ~expected ~env ~sw ~src ~dst
   |> Result.map_error (function
     | `Rename_failed _ as e -> e
     | `Smoke_test_failed msg -> `Rename_failed ("smoke test: " ^ msg))
@@ -318,6 +367,176 @@ let decide_upgrade ~(current : string) ~(resolved : string) ~(explicit : bool) =
   else if explicit then Downgrade resolved
   else Current_is_ahead
 
+(* --- source upgrades ------------------------------------------------------
+
+   Platforms without a prebuilt asset (e.g. macOS Intel) used to download the
+   release's install.sh and run it. That made [par upgrade] a wrapper around a
+   remote shell script: the command could not say what it would do, could not
+   roll back by itself, and depended on the installer's flags staying stable.
+   The source path below does the same work in-process: fetch the tag's source
+   archive, read the PAR requirement from its dune-project, pin/build with the
+   user's own opam switch, then hand the binary to the same atomic replace +
+   exact-version smoke test as the prebuilt path. *)
+
+let env_flag name =
+  match Sys.getenv_opt name with
+  | Some ("1" | "true" | "yes") -> true
+  | _ -> false
+
+let command_in_path name =
+  match Sys.getenv_opt "PATH" with
+  | None -> false
+  | Some path ->
+    String.split_on_char ':' path
+    |> List.exists (fun dir ->
+        dir <> "" && Sys.file_exists (Filename.concat dir name))
+
+let mkdtemp prefix =
+  let path = Filename.temp_file prefix "" in
+  Sys.remove path;
+  Unix.mkdir path 0o700;
+  path
+
+(* [dune-project] carries `(par (>= 0.18.1-beta.20261201))`; the installer
+   reads it the same way with sed. Parsing it here keeps the source path tied
+   to the tag's own requirement instead of a version baked into par. *)
+let par_requirement text =
+  let needle = "(par (>= " in
+  let nlen = String.length needle in
+  let len = String.length text in
+  let rec scan i =
+    if i + nlen > len then None
+    else if String.sub text i nlen = needle then begin
+      let start = i + nlen in
+      match String.index_from_opt text start ')' with
+      | Some stop -> Some (String.trim (String.sub text start (stop - start)))
+      | None -> None
+    end else scan (i + 1)
+  in
+  scan 0
+
+let read_file path =
+  let ic = open_in_bin path in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+    really_input_string ic (in_channel_length ic))
+
+let par_host () =
+  Option.value ~default:(download_host ()) (Sys.getenv_opt "PAR_PAR_MIRROR")
+
+let run_in ~env ~proc_mgr ~label ~cwd cmd =
+  info "%s" label;
+  try
+    let code =
+      Eio.Switch.run (fun sw ->
+        let argv =
+          ["/bin/sh"; "-c";
+           Printf.sprintf "cd %s && %s" (Filename.quote cwd) cmd] in
+        let p =
+          Eio.Process.spawn ~sw proc_mgr
+            ~stdout:(Eio.Stdenv.stdout env)
+            ~stderr:(Eio.Stdenv.stderr env) argv in
+        match Eio.Process.await p with
+        | `Exited n -> n
+        | `Signaled s -> -s)
+    in
+    if code = 0 then Ok ()
+    else Error (Printf.sprintf "%s failed (exit %d)" label code)
+  with exn ->
+    Error (Printf.sprintf "%s failed (%s)" label (Printexc.to_string exn))
+
+let source_root dir =
+  Sys.readdir dir
+  |> Array.to_list
+  |> List.map (fun e -> Filename.concat dir e)
+  |> List.find_opt (fun p ->
+      Sys.is_directory p && Sys.file_exists (Filename.concat p "dune-project"))
+
+let install_from_source ~env ~sw ~net ~clock ~proc_mgr ~tag ~bin =
+  if not (command_in_path "opam") then
+    Error (`Source_build_failed
+      (Printf.sprintf
+         "source builds need opam on PATH (dune lives in the opam switch); install opam and retry, or run the official installer:\n  curl -fsSL https://%s/jcz2020/par-code/releases/download/%s/install.sh | bash -s -- --from-source"
+         (download_host ()) tag))
+  else
+    let tmp = mkdtemp "par-src-" in
+    Fun.protect ~finally:(fun () -> (try rm_rf tmp with _ -> ())) (fun () ->
+      let hdr = [("User-Agent", user_agent)] in
+      let url =
+        Printf.sprintf
+          "https://%s/jcz2020/par-code/archive/refs/tags/%s.tar.gz"
+          (download_host ()) tag in
+      let reported = ref 0 in
+      let on_start length =
+        match length with
+        | Some n -> info "downloading source archive for %s (%.1f MB)" tag (mb n)
+        | None -> info "downloading source archive for %s" tag in
+      let on_chunk ~total ~length =
+        if total - !reported >= 2 * 1024 * 1024 then begin
+          reported := total;
+          match length with
+          | Some n -> info "  %.1f / %.1f MB" (mb total) (mb n)
+          | None -> info "  %.1f MB" (mb total)
+        end in
+      let* archive =
+        try
+          let (s, _, _, body) =
+            http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
+          if s = 200 then Ok body
+          else Error (`Download_failed
+            (Printf.sprintf "source archive for %s: HTTP %d" tag s))
+        with exn ->
+          Error (`Download_failed
+            (Printf.sprintf
+               "network error while downloading the source archive (%s)"
+               (Printexc.to_string exn)))
+      in
+      let archive_path = Filename.concat tmp "source.tar.gz" in
+      let oc = open_out_bin archive_path in
+      output_string oc archive;
+      close_out oc;
+      let step label cmd =
+        run_in ~env ~proc_mgr ~label ~cwd:tmp cmd
+        |> Result.map_error (fun m -> `Source_build_failed m) in
+      let* () =
+        step "extracting source archive..."
+          (Printf.sprintf "tar xzf %s" (Filename.quote archive_path)) in
+      let* root =
+        match source_root tmp with
+        | Some root -> Ok root
+        | None ->
+          Error (`Source_build_failed "source archive has no dune-project") in
+      let* pin =
+        match par_requirement (read_file (Filename.concat root "dune-project")) with
+        | Some pin -> Ok pin
+        | None ->
+          Error (`Source_build_failed
+            "cannot read the PAR SDK requirement from dune-project") in
+      let par_url =
+        Printf.sprintf "https://%s/jcz2020/par.git#v%s" (par_host ()) pin in
+      let with_opam cmd =
+        "eval \"$(opam env 2>/dev/null)\" >/dev/null 2>&1 || true; " ^ cmd in
+      let step label cmd =
+        run_in ~env ~proc_mgr ~label ~cwd:root (with_opam cmd)
+        |> Result.map_error (fun m -> `Source_build_failed m) in
+      let* () =
+        step (Printf.sprintf "pinning PAR SDK v%s..." pin)
+          (Printf.sprintf "opam pin add par %s -y" (Filename.quote par_url)) in
+      let* () =
+        step "installing dependencies (first run can take several minutes)..."
+          "opam install . --deps-only -y" in
+      let* () =
+        step "building par-code (this can take 2-10 minutes)..."
+          "dune build" in
+      let built = Filename.concat root "_build/default/bin/main.exe" in
+      if not (Sys.file_exists built) then
+        Error (`Source_build_failed
+          "the build finished but _build/default/bin/main.exe is missing")
+      else begin
+        Unix.chmod built 0o755;
+        info "installing to %s (smoke test runs after)..." bin;
+        atomic_replace_core ~expected:(Some tag) ~env ~sw ~src:built ~dst:bin
+      end)
+
 let perform_upgrade_core ~env ~sw ?target () =
   let net = Eio.Stdenv.net env in
   let proc_mgr = Eio.Stdenv.process_mgr env in
@@ -329,59 +548,31 @@ let perform_upgrade_core ~env ~sw ?target () =
       Filename.concat (Sys.getcwd ()) raw else raw in
     try Unix.readlink abs with _ -> abs in
   let bin_dir = Filename.dirname bin in
-  let prefix = Filename.dirname bin_dir in
+  let clock = Eio.Stdenv.clock env in
   let* tag = (match target with
     | Some t -> info "installing requested version %s" t; Ok t
     | None ->
       info "checking latest release...";
-      fetch_latest_tag_core ~net ~sw ()
+      fetch_latest_tag_core ~net ~sw ~clock ~timeout:10.0 ()
   ) |> Result.map_error (function
     | `Http m -> `Download_failed (Printf.sprintf "could not check the latest release (%s)" m)
     | `Offline -> `Download_failed "offline: could not reach GitHub") in
+  let platform = match detect_platform () with
+    | Ok p -> Some p
+    | Error (`Download_failed _) -> None in
+  let forced_source = env_flag "PAR_UPGRADE_FORCE_SOURCE" in
+  let source_build = forced_source || platform = None in
+  let plan =
+    if source_build then
+      if forced_source then "source build (forced by PAR_UPGRADE_FORCE_SOURCE)"
+      else "source build (no prebuilt binary for this platform)"
+    else match platform with
+      | Some (p, _) -> "prebuilt " ^ p
+      | None -> "source build" in
+  info "plan: %s -> %s (%s)" current tag plan;
   let install tag =
-    match detect_platform () with
-    | Error _ ->
-      (* No prebuilt binary for this platform (e.g. macOS Intel). Fall back to
-         recompiling from source via the official installer, so [par upgrade]
-         stays consistent with the installer's behaviour instead of dead-ending
-         the user. Installer progress streams to the user's stdout/stderr; a
-         first-time source build takes 5-20 minutes. *)
-      info "no prebuilt binary for this platform; recompiling from source (this can take 5-20 minutes)";
-      let host = download_host () in
-      let url = Printf.sprintf
-        "https://%s/jcz2020/par-code/releases/download/%s/install.sh" host tag in
-      let hdr = [("User-Agent", user_agent)] in
-      info "downloading installer...";
-      let* script =
-        try
-          let (s, _, _, body) = http_get ~net ~sw ~headers:hdr url in
-          if s = 200 then Ok body
-          else Error (`Download_failed (Printf.sprintf "installer download HTTP %d" s))
-        with exn -> Error (`Download_failed (Printexc.to_string exn))
-      in
-      let tmp = Filename.temp_file "par-install" ".sh" in
-      Fun.protect
-        ~finally:(fun () -> (try Sys.remove tmp with _ -> ()))
-        (fun () ->
-          let oc = open_out tmp in output_string oc script; close_out oc;
-          Unix.chmod tmp 0o755;
-          let args = [tmp; "--from-source"; "--prefix"; prefix; "--version"; tag] in
-          info "running installer (its own build progress follows)...";
-          try
-            Eio.Switch.run (fun sw2 ->
-              let p = Eio.Process.spawn ~sw:sw2 proc_mgr
-                ~stdout:(Eio.Stdenv.stdout env)
-                ~stderr:(Eio.Stdenv.stderr env)
-                args in
-              match Eio.Process.await p with
-              | `Exited 0 -> Ok (`Upgraded tag)
-              | `Exited n ->
-                Error (`Download_failed (Printf.sprintf "installer exited %d" n))
-              | `Signaled s ->
-                Error (`Download_failed
-                  (Printf.sprintf "installer killed by signal %d" s)))
-          with exn -> Error (`Download_failed (Printexc.to_string exn)))
-    | Ok (platform, ext) ->
+    match platform with
+    | Some (platform, ext) when not source_build ->
       let temp_archive =
         Filename.concat bin_dir (Printf.sprintf "par-upgrade-%d.tmp" (Unix.getpid ())) in
       let staging =
@@ -410,7 +601,7 @@ let perform_upgrade_core ~env ~sw ?target () =
         let* archive =
           try
             let (s, _, _, body) =
-              http_get ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
+              http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
             if s = 200 then Ok body
             else Error (`Download_failed (Printf.sprintf "%s: HTTP %d" asset s))
           with exn ->
@@ -423,7 +614,7 @@ let perform_upgrade_core ~env ~sw ?target () =
         info "verifying checksum...";
         let* () =
           try
-            let (s, _, _, hash) = http_get ~net ~sw ~headers:hdr (url ^ ".sha256") in
+            let (s, _, _, hash) = http_get ~clock ~net ~sw ~headers:hdr (url ^ ".sha256") in
             if s = 200 then
               if verify_sha256 ~expected:hash archive then Ok ()
               else Error `Checksum_mismatch
@@ -461,11 +652,12 @@ let perform_upgrade_core ~env ~sw ?target () =
         else begin
           Unix.chmod new_bin 0o755;
           info "installing to %s (smoke test runs after)..." bin;
-          match atomic_replace_core ~env ~sw ~src:new_bin ~dst:bin with
-          | Ok () -> Ok (`Upgraded tag)
+          match atomic_replace_core ~expected:(Some tag) ~env ~sw ~src:new_bin ~dst:bin with
+          | Ok () -> Ok ()
           | Error (`Rename_failed m) -> Error (`Rename_failed m)
           | Error (`Smoke_test_failed m) -> Error (`Smoke_test_failed m)
         end)
+    | _ -> install_from_source ~env ~sw ~net ~clock ~proc_mgr ~tag ~bin
   in
   match decide_upgrade ~current ~resolved:tag ~explicit:(Option.is_some target) with
   | Already_current ->
@@ -476,10 +668,14 @@ let perform_upgrade_core ~env ~sw ?target () =
     Ok (`Up_to_date current)
   | Newer_available t ->
     info "updating %s -> %s" current t;
-    install t
+    let* () = install t in
+    info "installed %s at %s; run 'par --version' to verify" t bin;
+    Ok (`Upgraded t)
   | Downgrade t ->
     info "downgrading %s -> %s (explicit --to)" current t;
-    install t
+    let* () = install t in
+    info "installed %s at %s; run 'par --version' to verify" t bin;
+    Ok (`Upgraded t)
 
 let perform_upgrade ?target () =
   Eio_main.run @@ fun env ->

@@ -249,6 +249,12 @@ let cmd_upgrade check_opt to_opt uninstall_opt purge_opt =
       (Printf.sprintf
          "Upgrade failed (install): %s - check write permission on the par binary" msg);
     exit 1
+  | Error (`Source_build_failed msg) ->
+    Par_code_ui.render_error ui
+      (Printf.sprintf "Upgrade failed (source build): %s" msg);
+    Par_code_ui.render_notice ui
+      "Nothing was replaced; fix the cause above and run 'par upgrade' again.";
+    exit 1
 
 let term_upgrade =
   let open Term in

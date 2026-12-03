@@ -1,5 +1,5 @@
 let test_version () =
-  Alcotest.(check string) "version is 0.18.1" "0.18.1" Par_code_version.version
+  Alcotest.(check string) "version is 0.18.2" "0.18.2" Par_code_version.version
 
 let test_version_info_prefix () =
   Alcotest.(check bool) "version_info starts with 'par '"
@@ -81,12 +81,32 @@ let test_upgrade_decision () =
     (decide ~current:"0.16.0" ~resolved:"v0.15.7" ~explicit:false
      = Par_code_upgrade.Current_is_ahead)
 
+let test_banner_version () =
+  Alcotest.(check (option string)) "plain banner" (Some "0.18.1")
+    (Par_code_upgrade.banner_version "par 0.18.1");
+  Alcotest.(check (option string)) "first line wins" (Some "0.18.1")
+    (Par_code_upgrade.banner_version "par 0.18.1 (build abc)\nextra");
+  Alcotest.(check (option string)) "not a par banner" None
+    (Par_code_upgrade.banner_version "not par");
+  Alcotest.(check (option string)) "empty output" None
+    (Par_code_upgrade.banner_version "")
+
+let test_par_requirement () =
+  Alcotest.(check (option string)) "pinned floor"
+    (Some "0.18.1-beta.20261201")
+    (Par_code_upgrade.par_requirement
+       "(lang dune 3.17)\n(par (>= 0.18.1-beta.20261201))\n");
+  Alcotest.(check (option string)) "missing" None
+    (Par_code_upgrade.par_requirement "(lang dune 3.17)\n")
+
 let () =
   Alcotest.run "par"
     [ "version", [ Alcotest.test_case "version" `Quick test_version;
                    Alcotest.test_case "version_info prefix" `Quick test_version_info_prefix;
                    Alcotest.test_case "compare" `Quick test_version_compare;
-                   Alcotest.test_case "upgrade decision" `Quick test_upgrade_decision ];
+                   Alcotest.test_case "upgrade decision" `Quick test_upgrade_decision;
+                   Alcotest.test_case "banner version" `Quick test_banner_version;
+                   Alcotest.test_case "par requirement" `Quick test_par_requirement ];
       "identity", [ Alcotest.test_case "agent_id" `Quick test_agent_id ];
       "config", [ Alcotest.test_case "paths are ~/.par" `Quick test_config_paths;
                   Alcotest.test_case "JSON round-trip" `Quick test_config_roundtrip;

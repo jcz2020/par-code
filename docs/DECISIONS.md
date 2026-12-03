@@ -3609,3 +3609,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：会话标题需要内容，而 checkpoints 已经是宿主持有的摘要；不去读 SDK 内部 `conversation_messages`，保持边界。
 - **scope**：`par_code_checkpoint.latest_tasks`、`/sessions` 的 items 拼装；无新存储、无迁移。
 - **rollback**：删掉 `snippet` 拼接与 `latest_tasks` 调用。
+
+## 2026-12-03 · upgrade：自己完成源码升级，超时与版本核对都真实生效（未发布）
+
+- **tag**：upgrade-native-source-and-timeouts
+- **before**：没有预编译产物的平台（Intel Mac）由 `par upgrade` 下载 release 的 `install.sh` 再执行，升级命令本身说不清计划、无法自己回滚；`fetch_latest_tag ?timeout` 被 `let _timeout = timeout in` 丢弃，HTTP 读写没有时限，连接被接受后不回包会永久挂住；安装后的 smoke test 只检查输出以 `par ` 开头，不核对版本。
+- **after**：新增原生源码路径：下载 tag 源码包 → 从它的 `dune-project` 解析 PAR 版本 → 用户在用的 switch 里 `opam pin`/`opam install --deps-only`/`dune build` → 同一原子替换 + 精确版本冒烟（banner 与目标 tag 逐字比较，不符回滚）。缺 opam 时只报缺什么并给安装器兜底命令；`PAR_UPGRADE_FORCE_SOURCE=1` 可强制源码路径。`fetch_latest_tag` 用 `Eio.Time.with_timeout_exn` 包住整个请求，`http_get` 增加连接 20s 与读取空闲 60s 的超时；升级前先打印 `plan: current -> target (prebuilt/source)`，失败归入 `Source_build_failed` 并明确“没有替换任何东西”。
+- **reason**：升级是唯一会替换自身二进制的命令，必须可解释、可中止、可回滚；把工作外包给远程 shell 脚本等于把这三件事交给了别人。超时参数存在却无效比没有更危险，因为它让人以为有保护。
+- **scope**：`lib/par_code_upgrade.ml`（http_get/fetch_latest_tag_core/install_from_source/atomic_replace_core）、`lib/par_code_upgrade.mli`、`bin/main.ml` 的错误分支、`test/test_par_code.ml` 的 banner 与 par_requirement 单测；不改 `scripts/install.sh` 与版本号。
+- **rollback**：还原上述四个文件的本次 diff；源码路径与预编译路径共用 `atomic_replace_core`，删掉 `install_from_source` 分支即回到旧的下载资产逻辑。

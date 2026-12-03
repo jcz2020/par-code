@@ -40,22 +40,34 @@ val cached_update_notice : current:string -> string option
 (** True when the release cache is missing or older than its 24h TTL. *)
 val cache_needs_refresh : unit -> bool
 
+(** PAR SDK requirement declared in a [dune-project], e.g.
+    [Some "0.18.1-beta.20261201"] for [`(par (>= 0.18.1-beta.20261201))`].
+    The source-upgrade path pins exactly this version. *)
+val par_requirement : string -> string option
+
 (** Download, verify, and install a new version.
     [~target] overrides the version to install (default: latest).
     Progress lines go to stderr, one per phase.
-    Returns [\`Upgraded tag] when a new binary was installed and
-    [\`Up_to_date version] when nothing was replaced (already current, or the
-    running build is newer than the release). *)
+    Prebuilt platforms download the release asset; platforms without one
+    (or with [PAR_UPGRADE_FORCE_SOURCE=1]) build the tag's source archive
+    with the user's opam switch. Returns [\`Upgraded tag] when a new binary
+    was installed and [\`Up_to_date version] when nothing was replaced. *)
 val perform_upgrade :
   ?target:string -> unit ->
   ( [> `Upgraded of string | `Up_to_date of string ],
     [> `Download_failed of string | `Checksum_mismatch
-     | `Smoke_test_failed of string | `Rename_failed of string ] )
+     | `Smoke_test_failed of string | `Rename_failed of string
+     | `Source_build_failed of string ] )
   result
+
+(** Version reported by a [par --version] banner, e.g. ["0.18.1"] for
+    ["par 0.18.1"]. [None] when the output is not a par banner. *)
+val banner_version : string -> string option
 
 (** Atomically replace [dst] with [src] using [rename(2)].
     Post-swap smoke test: runs [{dst} --version] with 3s timeout.
+    With [~expected], the reported version must match it exactly.
     Rolls back on failure. *)
 val atomic_replace :
-  src:string -> dst:string ->
+  expected:string option -> src:string -> dst:string ->
   (unit, [> `Rename_failed of string ]) result

@@ -1,5 +1,25 @@
 # CHANGES
 
+## v0.18.2 — An upgrade that explains and checks itself (released 2026-12-03)
+
+- **The plan comes first**: `par upgrade` now prints `plan: <current> ->
+  <target> (prebuilt <platform> | source build ...)` before moving a byte, so
+  nobody waits minutes without knowing which path was chosen.
+- **Source platforms upgrade themselves**: when no prebuilt asset exists (or
+  `PAR_UPGRADE_FORCE_SOURCE=1`), `par upgrade` downloads the tag's source
+  archive, reads its PAR requirement from `dune-project`, runs `opam pin` +
+  `opam install --deps-only` + `dune build` in the user's switch, then installs
+  through the same atomic replace. It no longer downloads and executes the
+  release's `install.sh`; without opam it says what is missing (and the
+  installer command to fall back to) instead of shelling out silently.
+- **Timeouts are real**: `fetch_latest_tag ?timeout` used to drop its argument
+  (`let _timeout = timeout in`); the whole request is now bounded, and HTTP
+  reads have a connect timeout plus a per-read idle timeout, so a server that
+  accepts and then stalls fails in seconds instead of hanging.
+- **Install verifies the version**: the post-swap smoke test parses the
+  `par --version` banner and compares it with the target tag; a mismatch rolls
+  the previous binary back. Failures say that nothing was replaced.
+
 ## v0.18.1 — Stop the frame freezing after you submit (released 2026-12-03)
 
 - Submitting a message could wedge the whole screen: the streaming sink painted
