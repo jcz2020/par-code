@@ -201,6 +201,20 @@ val install_cleanup : t -> unit
 (** Release the terminal on SIGTERM/SIGHUP before exiting. [at_exit] does not run
     for those signals, so without this the shell is left in raw mode. *)
 
+(** Split a composer line at a byte cursor on UTF-8 boundaries.
+    Returns (text before the cursor, the codepoint under it or a space at the
+    end, the remainder). A cursor inside a multi-byte codepoint snaps back to
+    its start, so a CJK input method cannot make a character disappear. *)
+val cursor_split : string -> int -> string * string * string
+
+(** [scroll_before ~avail ~before ~cur] returns the tail of [before] that fits
+    in [avail] columns next to [cur], prefixed with "…" when text was dropped.
+    Keeps the composer cursor on screen for long single-line input. *)
+val scroll_before : avail:int -> before:string -> cur:string -> string * bool
+
+(** Display width of a string in terminal columns (CJK/emoji count two). *)
+val text_width : string -> int
+
 val wrap_text : cols:int -> string -> string list
 (** Wrap one string to [cols] display columns (CJK/emoji count two) and return
     the resulting lines. *)

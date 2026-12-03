@@ -1,5 +1,20 @@
 # CHANGES
 
+## v0.18.4 — CJK input no longer deforms the composer (released 2026-12-03)
+
+- Typing with a Chinese/Japanese/Korean input method made the line look broken:
+  the composer highlighted the character under the cursor by taking **one byte**.
+  For a CJK codepoint that byte is the start of a 3-byte sequence, so the
+  sanitizer dropped it together with the next two bytes and the character the
+  user had just typed disappeared. The composer now splits on UTF-8 boundaries
+  (`cursor_split`), snaps a cursor that lands inside a codepoint back to its
+  start, and the character under the cursor is highlighted whole — including
+  its two columns of width.
+- **Long input scrolls instead of losing the cursor**: a line wider than the
+  composer used to be clipped at the right edge with the cursor off-screen.
+  It now shows the tail next to the cursor with a leading `…`, and the tail is
+  cut on codepoint boundaries so a wide glyph is never split.
+
 ## v0.18.3 — A TUI that reads as typeset, not dumped (released 2026-12-03)
 
 - **Markdown tables are tables**: header/body rows arrive as a buffered block and

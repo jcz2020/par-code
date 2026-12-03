@@ -3636,3 +3636,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：终端里“看着简陋”主要不是颜色，而是结构信息缺失：表格不是表格、代码块没有边界、层级全靠同一套灰字。排版层把结构还给内容，屏幕层负责宽度相关的装饰（只有它知道终端宽）。
 - **scope**：`par_code_ui_markdown`（表格缓冲/行内样式/标题/列表/引用/display_width）、`par_code_screen`（frame_code_row(s)、标题行/状态栏/composer 着色）、`test_par_code_ui_markdown`（改为断言新样式并新增表格用例）。
 - **rollback**：还原这两个模块与测试的本次 diff；代码框仅在 `entry_runs`/`partial_runs` 追加 run，去掉 `frame_code_rows` 即回到左轨。
+
+## 2026-12-03 · TUI：输入法下 composer 不再变形（未发布）
+
+- **tag**：composer-utf8-cursor
+- **before**：输入法提交中文后，光标处字符会消失/错位，整行看起来“变形”。根因：渲染 composer 时用 `String.sub after 0 1` 取光标下字符，中文是 3 字节，只取首字节；`sanitize_text` 丢弃非法字节，后续 `String.sub after 1` 又从字符中间开始，于是该字符整体从显示上消失。
+- **after**：新增 `cursor_split input cursor`（纯函数，光标落在多字节内部时回退到字符起点），composer 按完整 codepoint 高亮（宽字符占两列）；新增 `cursor_split_keeps_cjk` 单测覆盖中文光标在中间/行尾。
+- **reason**：所有编辑操作（退格/删除/左右移）本来就按 codepoint 走，只有渲染按字节切；这是显示层与编辑层不一致，不是输入法本身的问题。
+- **scope**：`par_code_screen`（`utf8_char_len`/`cursor_split`/`scroll_before` + composer 光标行）与 `.mli`、`test_par_code_screen`。
+- **rollback**：把 composer 行改回按字节切（不建议），删掉 `cursor_split` 与测试。

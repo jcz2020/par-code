@@ -245,6 +245,48 @@ let test_scroll_anchor () =
     (Par_code_screen.scroll_after_layout ~scroll:10 ~total:90 ~body:20
        ~prev_total:100 ~prev_body:20)
 
+let cursor_split_keeps_cjk () =
+  let check name expected actual =
+    Alcotest.(check string) name expected actual
+  in
+  let before, cur, rest = Par_code_screen.cursor_split "你好ab" 3 in
+  check "before 你" "你" before;
+  check "cursor char 好" "好" cur;
+  check "rest ab" "ab" rest;
+  (* A cursor inside a codepoint snaps back to its start instead of splitting
+     bytes, so the character stays on screen. *)
+  let before, cur, rest = Par_code_screen.cursor_split "你好" 4 in
+  check "inside snaps to 好" "你" before;
+  check "whole 好 highlighted" "好" cur;
+  check "nothing after" "" rest;
+  let before, cur, rest = Par_code_screen.cursor_split "ab" 2 in
+  check "end keeps text" "ab" before;
+  check "cursor is a space" " " cur;
+  check "no rest" "" rest;
+  let before, cur, rest = Par_code_screen.cursor_split "你a" 0 in
+  check "cursor at start" "" before;
+  check "first char highlighted" "你" cur;
+  check "rest after first" "a" rest;
+  let before, cur, rest = Par_code_screen.cursor_split "😀a" 4 in
+  check "4-byte emoji kept" "😀" before;
+  check "char after emoji" "a" cur;
+  check "rest after emoji" "" rest
+
+let composer_scrolls_long_line () =
+  let long = String.concat "" (List.init 40 (fun _ -> "abcdefghij")) in
+  let shown, dropped = Par_code_screen.scroll_before ~avail:30 ~before:long ~cur:"x" in
+  Alcotest.(check bool) "dropped leading text" true dropped;
+  Alcotest.(check bool) "ellipsis shown" true (String.starts_with ~prefix:"…" shown);
+  Alcotest.(check bool) "cursor still fits" true
+    (Par_code_screen.text_width shown + 1 <= 30);
+  let short, dropped = Par_code_screen.scroll_before ~avail:50 ~before:"abc" ~cur:"d" in
+  Alcotest.(check bool) "short line untouched" false dropped;
+  Alcotest.(check string) "short line kept" "abc" short;
+  let cjk = String.concat "" (List.init 20 (fun _ -> "你")) in
+  let shown, _ = Par_code_screen.scroll_before ~avail:21 ~before:cjk ~cur:"x" in
+  Alcotest.(check bool) "CJK scroll respects double width" true
+    (Par_code_screen.text_width shown + 1 <= 21)
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -292,6 +334,11 @@ let () =
         ] )
     ; ( "mouse",
         [ Alcotest.test_case "tail_is_dropped" `Quick mouse_tail_is_dropped ] )
+    ; ( "composer",
+        [ Alcotest.test_case "cursor_split_keeps_cjk" `Quick
+            cursor_split_keeps_cjk
+        ; Alcotest.test_case "scrolls_long_line" `Quick
+            composer_scrolls_long_line ] )
     ; ( "status_hint",
         [ Alcotest.test_case "modal" `Quick test_hint_modal
         ; Alcotest.test_case "running" `Quick test_hint_running

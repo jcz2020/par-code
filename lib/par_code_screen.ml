@@ -1318,6 +1318,78 @@ let finish_paste (t : t) =
     end
   end
 
+(* v0.18.4: the composer used to split the character under the cursor by one
+   byte. With a CJK input method that byte is the first byte of a 3-byte
+   codepoint: sanitize_text dropped it and the following two bytes, so the
+   character the user just typed vanished and the line "deformed". Split on
+   UTF-8 boundaries and place the cursor only on one. *)
+let utf8_char_len (s : string) (i : int) : int =
+  let b = Char.code s.[i] in
+  if b < 0xC0 then 1
+  else if b < 0xE0 then 2
+  else if b < 0xF0 then 3
+  else 4
+
+let cursor_split (input : string) (cursor : int) : string * string * string =
+  let n = String.length input in
+  let cursor = min (max 0 cursor) n in
+  let c = ref cursor in
+  while !c > 0 && !c < n && Char.code input.[!c] land 0xC0 = 0x80 do
+    decr c
+  done;
+  let cursor = !c in
+  let after = String.sub input cursor (n - cursor) in
+  if after = "" then (String.sub input 0 cursor, " ", "")
+  else
+    let k = min (utf8_char_len after 0) (String.length after) in
+    ( String.sub input 0 cursor,
+      String.sub after 0 k,
+      String.sub after k (String.length after - k) )
+
+let utf8_prev (s : string) (i : int) : int =
+  let j = ref (i - 1) in
+  while !j > 0 && Char.code s.[!j] land 0xC0 = 0x80 do
+    decr j
+  done;
+  !j
+
+(* Keep the cursor on screen when the typed line gets longer than the
+   composer: return the tail of [before] that still leaves room for [cur],
+   prefixed with an ellipsis when something was dropped. Long single-line
+   input used to be clipped at the right edge with the cursor off-screen. *)
+let scroll_before ~(avail : int) ~(before : string) ~(cur : string) : string * bool =
+  let bw = text_width before and cw = text_width cur in
+  if bw + cw <= avail then (before, false)
+  else begin
+    let room = max 0 (avail - cw - 1) in
+    let start = ref (String.length before) and total = ref 0 in
+    let go = ref true in
+    while !go && !start > 0 do
+      let p = utf8_prev before !start in
+      let cw = text_width (String.sub before p (!start - p)) in
+      if !total + cw > room then go := false
+      else begin
+        total := !total + cw;
+        start := p
+      end
+    done;
+    (("…" ^ String.sub before !start (String.length before - !start)), !start > 0)
+  end
+
+let prefix_within (s : string) (max_w : int) : string =
+  let n = String.length s in
+  let i = ref 0 and total = ref 0 and stop = ref false in
+  while not !stop && !i < n do
+    let k = min (utf8_char_len s !i) (n - !i) in
+    let w = text_width (String.sub s !i k) in
+    if !total + w > max_w then stop := true
+    else begin
+      total := !total + w;
+      i := !i + k
+    end
+  done;
+  String.sub s 0 !i
+
 let delete_back (t : t) =
   if t.cursor > 0 then begin
     (* step back one UTF-8 codepoint, not one byte *)
@@ -1903,22 +1975,16 @@ let frame (t : t) : Notty.image =
              let i = first_line + j in
              let lead = if i = 0 then indent else cont_indent in
              if i = cursor_line then begin
-               let before = String.sub line 0 (min cursor_col (String.length line)) in
-               let after =
-                 String.sub line (min cursor_col (String.length line))
-                   (String.length line - min cursor_col (String.length line))
-               in
+               let before, cur, rest = cursor_split line cursor_col in
+               let avail = max 1 (w - text_width lead) in
+               let before, _ = scroll_before ~avail ~before ~cur in
+               let rest_w = max 0 (avail - text_width before - text_width cur) in
+               let rest = prefix_within rest rest_w in
                I.hsnap ~align:`Left w
                  (I.hcat
                     [ I.string A.(st bold) (sanitize_text (lead ^ before))
-                      ; I.string A.(st reverse)
-                          (if after = "" then " "
-                           else sanitize_text (String.sub after 0 1))
-                      ; I.string A.empty
-                          (sanitize_text
-                             (if String.length after > 1 then
-                                String.sub after 1 (String.length after - 1)
-                              else "")) ])
+                      ; I.string A.(st reverse) (sanitize_text cur)
+                      ; I.string A.empty (sanitize_text rest) ])
              end else
                I.hsnap ~align:`Left w
                  (I.string A.empty (sanitize_text (lead ^ line))))
