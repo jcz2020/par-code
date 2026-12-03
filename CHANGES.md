@@ -1,5 +1,21 @@
 # CHANGES
 
+## v0.18.3 — A TUI that reads as typeset, not dumped (released 2026-12-03)
+
+- **Markdown tables are tables**: header/body rows arrive as a buffered block and
+  are drawn as an aligned box (`┌─┬─┐` / `│ … │` / `└─┴─┘`) with a bold header,
+  instead of printing the literal `| --- |` row. Column widths account for CJK.
+- **Code blocks close**: the left rail is now turned into a full box by the
+  frame, using the width it already knows — top border carries the language,
+  body rows get a right edge, the bottom corner closes it, and the block leaves
+  one column between its border and the scrollbar.
+- **Inline code reads as code**: cyan instead of the reverse-video grey block
+  that painted every identifier; H1 gets a `▌` accent bar, lists use `•`,
+  quotes use `▏`, and nested bullets keep their indent.
+- **The chrome has hierarchy**: `par` is bold, the version dim and the project
+  cyan in the title line; the status bar bolds the model and colours
+  `build`/`plan`; the composer's mode label is coloured by mode.
+
 ## v0.18.2 — An upgrade that explains and checks itself (released 2026-12-03)
 
 - **Submitting no longer freezes when par runs in your home directory**: every

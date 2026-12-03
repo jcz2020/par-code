@@ -49,8 +49,8 @@ let italic_text () =
 let inline_code () =
   let s, out = Par_code_ui_markdown.push Par_code_ui_markdown.initial "`code`" in
   let out = out ^ Par_code_ui_markdown.flush s in
-  Alcotest.(check bool) "contains dim" true (string_contains out "\027[2m");
-  Alcotest.(check bool) "contains reverse" true (string_contains out "\027[7m");
+  Alcotest.(check bool) "contains cyan" true (string_contains out "\027[36m");
+  Alcotest.(check bool) "no reverse block" false (string_contains out "\027[7m");
   Alcotest.(check bool) "contains 'code'" true (string_contains out "code")
 
 let link_text () =
@@ -78,7 +78,7 @@ let code_block () =
   Alcotest.(check bool) "top border names the language" true
     (string_contains out "ocaml");
   Alcotest.(check bool) "code carries the left bar" true
-    (string_contains out "  │ ");
+    (string_contains out "│");
   Alcotest.(check bool) "keywords are coloured" true
     (string_contains out "\027[36mlet")
 
@@ -113,7 +113,7 @@ let enter_code_block_on_fence () =
   let s2, out2 = Par_code_ui_markdown.push s1 "code line\n" in
   let _s3, out3 = Par_code_ui_markdown.push s2 "```\n" in
   Alcotest.(check bool) "code line carries the left bar" true
-    (string_contains out2 "  │ ");
+    (string_contains out2 "│");
   Alcotest.(check bool) "closing fence has dim" true (string_contains out3 "\027[2m")
 
 let back_to_normal_after_close () =
@@ -139,7 +139,7 @@ let partial_code_block () =
   let s3, out = Par_code_ui_markdown.push s2 " = 1\n```" in
   let out = out ^ Par_code_ui_markdown.flush s3 in
   Alcotest.(check bool) "code carries the left bar" true
-    (string_contains out "  │ ");
+    (string_contains out "│");
   Alcotest.(check bool) "keywords are coloured" true
     (string_contains out "\027[36mlet")
 
@@ -224,7 +224,7 @@ let reset_is_noop () =
 let unordered_list () =
   let s, out = Par_code_ui_markdown.push Par_code_ui_markdown.initial "- item" in
   let out = out ^ Par_code_ui_markdown.flush s in
-  Alcotest.(check bool) "preserves '- '" true (string_contains out "- ");
+  Alcotest.(check bool) "bullet glyph" true (string_contains out "•");
   Alcotest.(check bool) "contains 'item'" true (string_contains out "item")
 
 let ordered_list () =
@@ -237,18 +237,18 @@ let list_inline_parsed () =
   let s, out = Par_code_ui_markdown.push Par_code_ui_markdown.initial "- **bold** item" in
   let out = out ^ Par_code_ui_markdown.flush s in
   Alcotest.(check bool) "bold inside list" true (string_contains out "\027[1m");
-  Alcotest.(check bool) "preserves '- '" true (string_contains out "- ")
+  Alcotest.(check bool) "bullet glyph" true (string_contains out "•")
 
 let asterisk_list () =
   let s, out = Par_code_ui_markdown.push Par_code_ui_markdown.initial "* item" in
   let out = out ^ Par_code_ui_markdown.flush s in
-  Alcotest.(check bool) "preserves '* '" true (string_contains out "* ");
+  Alcotest.(check bool) "bullet glyph" true (string_contains out "•");
   Alcotest.(check bool) "contains 'item'" true (string_contains out "item")
 
 let plus_list () =
   let s, out = Par_code_ui_markdown.push Par_code_ui_markdown.initial "+ item" in
   let out = out ^ Par_code_ui_markdown.flush s in
-  Alcotest.(check bool) "preserves '+ '" true (string_contains out "+ ")
+  Alcotest.(check bool) "bullet glyph" true (string_contains out "•")
 
 (* ── Headings ───────────────────────────────────────────────────────── *)
 
@@ -283,10 +283,25 @@ let heading_inline_parsed () =
 let blockquote () =
   let s, out = Par_code_ui_markdown.push Par_code_ui_markdown.initial "> quoted" in
   let out = out ^ Par_code_ui_markdown.flush s in
-  Alcotest.(check bool) "preserves '> '" true (string_contains out "> ");
+  Alcotest.(check bool) "quote bar" true (string_contains out "▏");
   Alcotest.(check bool) "contains 'quoted'" true (string_contains out "quoted")
 
 (* ── Test runner ─────────────────────────────────────────────────────── *)
+
+let table_rendered () =
+  let doc = "| 名称 | 类型 |\n| --- | --- |\n| push | 'a -> unit |\n" in
+  let out = whole_and_flush doc in
+  Alcotest.(check bool) "box top drawn" true (string_contains out "┌");
+  Alcotest.(check bool) "separator row is not literal" false
+    (string_contains out "| --- |");
+  Alcotest.(check bool) "header is bold" true (string_contains out "\027[1m");
+  Alcotest.(check bool) "cells rendered" true (string_contains out "push")
+
+let table_flushed_without_trailing_line () =
+  let doc = "| a | b |\n| --- | --- |\n| 1 | 2 |" in
+  let out = whole_and_flush doc in
+  Alcotest.(check bool) "box closed" true (string_contains out "└");
+  Alcotest.(check bool) "row present" true (string_contains out "2")
 
 let () =
   Alcotest.run "par_code_ui_markdown"
@@ -328,6 +343,8 @@ let () =
         Alcotest.test_case "unclosed_italic" `Quick unclosed_italic_literal;
         Alcotest.test_case "nested_bold_italic" `Quick nested_bold_italic;
         Alcotest.test_case "reset_noop" `Quick reset_is_noop;
+        Alcotest.test_case "table rendered" `Quick table_rendered;
+        Alcotest.test_case "table at flush" `Quick table_flushed_without_trailing_line;
       ];
       "lists", [
         Alcotest.test_case "unordered" `Quick unordered_list;

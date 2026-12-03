@@ -23,15 +23,18 @@ let ansi_bold = esc ^ "[1m"
 let ansi_dim = esc ^ "[2m"
 let ansi_italic = esc ^ "[3m"
 let ansi_underline = esc ^ "[4m"
-let ansi_reverse = esc ^ "[7m"
 let ansi_cyan = esc ^ "[36m"
+let ansi_reset = esc ^ "[0m"
 
 let wrap_bold s = ansi_bold ^ s ^ reset
 let wrap_italic s = ansi_italic ^ s ^ reset
-let wrap_inline_code s = ansi_dim ^ ansi_reverse ^ s ^ reset
+(* v0.18.3 visual pass: inline code used reverse+dim, which painted a grey
+   block around every identifier on the line. Cyan reads as code and keeps
+   the sentence flow. *)
+let wrap_inline_code s = ansi_cyan ^ s ^ reset
 (* v0.15.1 visual pass: code is grouped by a left bar instead of being dimmed
    (dim made long code hard to read on a phone and collided with tool lines). *)
-let code_bar = "  │ "
+let code_bar = "  " ^ ansi_dim ^ "│" ^ reset ^ " "
 let wrap_code_line ?(lang = "") s =
   code_bar ^ Par_code_syntax.highlight_line ~lang s
 
@@ -39,11 +42,16 @@ let wrap_code_line ?(lang = "") s =
    border and a corner on the bottom one, so it reads as one object instead of
    a run of indented lines. *)
 let wrap_code_top (lang : string) =
-  let label = if String.trim lang = "" then "" else " " ^ String.trim lang ^ " " in
+  let label =
+    if String.trim lang = "" then ""
+    else " " ^ ansi_bold ^ ansi_cyan ^ String.trim lang ^ reset ^ ansi_dim ^ " "
+  in
   ansi_dim ^ ("  ╭─" ^ label) ^ reset
 
 let wrap_code_bottom = ansi_dim ^ "  ╰─" ^ reset
-let wrap_heading s = ansi_bold ^ ansi_cyan ^ s ^ reset
+let wrap_heading ?(level = 1) s =
+  let bar = if level = 1 then ansi_cyan ^ "▌" ^ reset ^ ansi_bold ^ " " else "" in
+  bar ^ ansi_bold ^ ansi_cyan ^ s ^ reset
 let wrap_link_text s = ansi_underline ^ s ^ reset
 let wrap_link_url s = ansi_dim ^ s ^ reset
 
@@ -87,9 +95,10 @@ type ctx =
 type state = {
   ctx : ctx;
   line_buf : string;
+  table : string list;
 }
 
-let initial : state = { ctx = Normal; line_buf = "" }
+let initial : state = { ctx = Normal; line_buf = ""; table = [] }
 
 let reset () = ()
 
@@ -262,21 +271,128 @@ let try_quote line =
   else None
 
 (* -------------------------------------------------------------------------- *)
+(* Tables                                                                     *)
+(*                                                                            *)
+(* A markdown table arrives one row at a time; it can only be laid out once  *)
+(* every row is known (column widths depend on all of them). Rows are        *)
+(* buffered until a non-row line ends the table, then drawn as a box:        *)
+(*   ┌──────┬──────┐                                                          *)
+(*   │ name │ type │                                                          *)
+(*   ├──────┼──────┤                                                          *)
+(*   │ pop  │ 'a   │                                                          *)
+(*   └──────┴──────┘                                                          *)
+(* -------------------------------------------------------------------------- *)
+
+let table_row_cells line =
+  let t = String.trim line in
+  let n = String.length t in
+  if n < 2 || t.[0] <> '|' || t.[n - 1] <> '|' then None
+  else
+    Some
+      (String.sub t 1 (n - 2)
+       |> String.split_on_char '|'
+       |> List.map String.trim)
+
+let is_separator_cell c =
+  let c = String.trim c in
+  let n = String.length c in
+  let c = if n > 0 && c.[0] = ':' then String.sub c 1 (n - 1) else c in
+  let n = String.length c in
+  let c = if n > 0 && c.[n - 1] = ':' then String.sub c 0 (n - 1) else c in
+  c <> "" && String.for_all (fun ch -> ch = '-') c
+
+let is_table_separator cells =
+  cells <> [] && List.for_all is_separator_cell cells
+
+(* Display columns: CJK is two cells wide, combining marks are not handled. *)
+let display_width s =
+  let n = String.length s in
+  let rec loop i acc =
+    if i >= n then acc
+    else
+      let c = Char.code s.[i] in
+      if c < 0x80 then loop (i + 1) (acc + 1)
+      else if c < 0xE0 then loop (i + 2) (acc + 1)
+      else if c < 0xF0 then loop (i + 3) (acc + 2)
+      else loop (i + 4) (acc + 2)
+  in
+  loop 0 0
+
+let strip_inline s =
+  let b = Buffer.create (String.length s) in
+  String.iter (fun ch -> if ch <> '`' && ch <> '*' then Buffer.add_char b ch) s;
+  Buffer.contents b
+
+let render_table (lines : string list) : string list =
+  let rst = esc ^ "[0m" in
+  let rows = List.filter_map table_row_cells lines in
+  match rows with
+  | header :: sep :: body when is_table_separator sep ->
+    let ncols = List.fold_left (fun acc r -> max acc (List.length r)) 1 rows in
+    let cell r i = match List.nth_opt r i with Some c -> c | None -> "" in
+    let widths =
+      Array.init ncols (fun i ->
+          List.fold_left
+            (fun acc r -> max acc (display_width (strip_inline (cell r i))))
+            3 rows)
+    in
+    let border l mid r =
+      ansi_dim ^ l
+      ^ String.concat mid
+          (Array.to_list
+             (Array.map (fun w -> String.concat "" (List.init (w + 2) (fun _ -> "\xe2\x94\x80"))) widths))
+      ^ r ^ rst
+    in
+    let row ~header r =
+      let cells =
+        List.init ncols (fun i ->
+            let c = cell r i in
+            let shown = if header then ansi_bold ^ ansi_cyan ^ c ^ rst else parse_inline c in
+            let pad =
+              max 0 (widths.(i) - display_width (strip_inline c))
+            in
+            " " ^ shown ^ String.make pad ' ' ^ " ")
+      in
+      ansi_dim ^ "│" ^ rst ^ String.concat (ansi_dim ^ "│" ^ rst) cells
+      ^ ansi_dim ^ "│" ^ rst
+    in
+    [ border "┌" "┬" "┐"; row ~header:true header; border "├" "┼" "┤" ]
+    @ List.map (row ~header:false) body
+    @ [ border "└" "┴" "┘" ]
+  | _ -> lines
+
+(* -------------------------------------------------------------------------- *)
 (* Line rendering (returns content without trailing newline)                  *)
 (* -------------------------------------------------------------------------- *)
 
+let list_marker prefix =
+  match prefix with
+  | "- " | "* " | "+ " -> ansi_cyan ^ "•" ^ ansi_reset ^ " "
+  | p -> ansi_bold ^ p ^ ansi_reset
+
+(* Nested bullets arrive with leading spaces; [try_list_item] only matches at
+   the start, so peel the indent off and put it back after the marker. *)
+let leading_indent line =
+  let n = String.length line in
+  let rec count i =
+    if i < n && line.[i] = ' ' then count (i + 1) else i
+  in
+  let k = count 0 in
+  (String.sub line 0 k, String.sub line k (n - k))
+
 let render_normal_line line =
+  let indent, body = leading_indent line in
   match try_heading line with
-  | Some (_level, content) -> wrap_heading content
+  | Some (level, content) -> wrap_heading ~level content
   | None ->
     (match try_code_fence line with
      | Some lang -> wrap_code_top lang
      | None ->
-       (match try_list_item line with
-        | Some (prefix, content) -> prefix ^ parse_inline content
+       (match try_list_item body with
+        | Some (prefix, content) -> indent ^ list_marker prefix ^ parse_inline content
         | None ->
-          (match try_quote line with
-           | Some content -> "> " ^ parse_inline content
+          (match try_quote body with
+           | Some content -> indent ^ ansi_dim ^ "▏" ^ ansi_reset ^ " " ^ parse_inline content
            | None -> parse_inline line)))
 
 (* -------------------------------------------------------------------------- *)
@@ -309,6 +425,15 @@ let push (st : state) (chunk : string) : state * string =
   let buf_len = String.length buf_content in
   let out_buf = Buffer.create (buf_len * 2 + 16) in
   let new_ctx = ref st.ctx in
+  let table = ref st.table in
+  let emit_line s =
+    Buffer.add_string out_buf s;
+    Buffer.add_char out_buf '\n' in
+  let flush_table () =
+    if !table <> [] then begin
+      List.iter emit_line (render_table !table);
+      table := []
+    end in
   let rec loop pos =
     if pos >= buf_len then pos
     else
@@ -320,30 +445,32 @@ let push (st : state) (chunk : string) : state * string =
          | InCodeBlock { lang } ->
            if try_code_fence line <> None then begin
              (* Closing fence *)
-             Buffer.add_string out_buf wrap_code_bottom;
-             Buffer.add_char out_buf '\n';
+             emit_line wrap_code_bottom;
              new_ctx := Normal
            end else begin
              (* Code content line — highlighted, no inline parsing *)
-             Buffer.add_string out_buf (wrap_code_line ~lang line);
-             Buffer.add_char out_buf '\n'
+             emit_line (wrap_code_line ~lang line)
            end
          | Normal ->
-           (match try_code_fence line with
-            | Some lang ->
-              (* Opening fence — enter code block *)
-              new_ctx := InCodeBlock { lang };
-              Buffer.add_string out_buf (wrap_code_top lang);
-              Buffer.add_char out_buf '\n'
+           (match table_row_cells line with
+            | Some _ -> table := !table @ [ line ]
             | None ->
-              Buffer.add_string out_buf (render_normal_line line);
-              Buffer.add_char out_buf '\n'));
+              flush_table ();
+              (match try_code_fence line with
+               | Some lang ->
+                 (* Opening fence — enter code block *)
+                 new_ctx := InCodeBlock { lang };
+                 emit_line (wrap_code_top lang)
+               | None -> emit_line (render_normal_line line))));
         loop (nl_pos + 1)
   in
   let final_pos = loop 0 in
   let remainder = String.sub buf_content final_pos (buf_len - final_pos) in
-  ({ ctx = !new_ctx; line_buf = remainder }, Buffer.contents out_buf)
+  ({ ctx = !new_ctx; line_buf = remainder; table = !table }, Buffer.contents out_buf)
 
 let flush (st : state) : string =
-  if st.line_buf = "" then ""
-  else render_pending_line st st.line_buf
+  let table =
+    if st.table = [] then ""
+    else String.concat "" (List.map (fun l -> l ^ "\n") (render_table st.table))
+  in
+  table ^ if st.line_buf = "" then "" else render_pending_line st st.line_buf

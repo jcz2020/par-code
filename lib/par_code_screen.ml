@@ -640,6 +640,34 @@ let trim_trailing_spaces (runs : (string * Par_code_ui.style) list) =
   in
   go (List.rev runs) |> List.rev
 
+(* v0.18.3 visual pass: markdown emits a left rail for code; the frame turns
+   it into a full box (top label, right edge, bottom corner) using the width
+   it already knows. Lines that do not fit keep their rail but get no edge. *)
+let frame_code_row ~(cols : int)
+    (runs : (string * Par_code_ui.style) list) =
+  let plain = String.concat "" (List.map fst runs) in
+  let w = text_width plain in
+  if String.starts_with ~prefix:"  ╭─" plain then
+    runs
+    @ [ (" "
+         ^ String.concat "" (List.init (max 0 (cols - 2 - w)) (fun _ -> "─")),
+         Par_code_ui.style ~dim:true ())
+      ; ("╮", Par_code_ui.style ~dim:true ()) ]
+  else if String.starts_with ~prefix:"  ╰─" plain then
+    [ ( "  ╰"
+        ^ String.concat "" (List.init (max 0 (cols - 4)) (fun _ -> "─"))
+        ^ "╯",
+        Par_code_ui.style ~dim:true () ) ]
+  else if String.starts_with ~prefix:"  │" plain then
+    if w <= cols - 1 then
+      runs
+      @ [ (String.make (cols - 1 - w) ' ', Par_code_ui.style ~dim:true ())
+        ; ("│", Par_code_ui.style ~dim:true ()) ]
+    else runs
+  else runs
+
+let frame_code_rows ~cols rows = List.map (frame_code_row ~cols) rows
+
 let to_notty_runs ~(cols : int) (img : Par_code_ui.image) :
     (string * Par_code_ui.style) list list =
   List.concat_map
@@ -1065,13 +1093,13 @@ let entry_runs ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
   match e with
   | Line (img, cache) ->
     if cache.rc_cols <> cols then begin
-      cache.rc_runs <- to_notty_runs ~cols img;
+      cache.rc_runs <- frame_code_rows ~cols:(cols - 1) (to_notty_runs ~cols img);
       cache.rc_cols <- cols
     end;
     cache.rc_runs
   | Capped (img, cache) ->
     if cache.rc_cols <> cols then begin
-      let lines = to_notty_runs ~cols img in
+      let lines = frame_code_rows ~cols:(cols - 1) (to_notty_runs ~cols img) in
       let n = List.length lines in
       let kept =
         if n <= max_lines_per_image then lines
@@ -1094,7 +1122,7 @@ let entry_runs ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
 let partial_runs (t : t) ~(cols : int) :
     (string * Par_code_ui.style) list list =
   if t.partial = "" then []
-  else to_notty_runs ~cols (Par_code_ui.text t.partial)
+  else frame_code_rows ~cols:(cols - 1) (to_notty_runs ~cols (Par_code_ui.text t.partial))
 
 let line_count (t : t) =
   let cols = content_cols t in
@@ -1919,6 +1947,27 @@ let frame (t : t) : Notty.image =
       else text
     in
     let left = " " ^ scroll_hint ^ text ^ hint in
+    (* v0.18.3 visual pass: the bar carries hierarchy — model bold, mode in
+       its colour, the rest quiet — instead of one grey run. *)
+    let styled_status (s : string) =
+      let segs = Str.split (Str.regexp_string " │ ") s in
+      let one i seg =
+        let attr =
+          if i = 0 then A.(fg lightwhite ++ st bold)
+          else if String.starts_with ~prefix:"build" seg then A.(fg green ++ st bold)
+          else if String.starts_with ~prefix:"plan" seg then A.(fg yellow ++ st bold)
+          else A.(fg lightblack)
+        in
+        I.string attr (sanitize_text seg)
+      in
+      let rec go i = function
+        | [] -> []
+        | [ x ] -> [ one i x ]
+        | x :: tl ->
+          one i x :: I.string A.(fg lightblack) " │ " :: go (i + 1) tl
+      in
+      I.hcat (go 0 segs)
+    in
     (* v0.15.1: while a turn runs, the right edge says how to stop it. *)
     let left_w = text_width left in
     (* A long bar wins: the hint is dropped rather than clipping the facts. *)
@@ -1928,11 +1977,20 @@ let frame (t : t) : Notty.image =
         ~left_w ~width:w
     in
     let gap = max 1 (w - left_w - text_width right) in
+    let left_img =
+      I.hcat
+        [ I.string A.empty " "
+        ; (if scroll_hint = "" then I.empty
+           else I.string A.(fg yellow) (sanitize_text scroll_hint))
+        ; styled_status text
+        ; (if hint = "" then I.empty
+           else I.string A.(fg lightblack) (sanitize_text hint)) ]
+    in
     I.hsnap ~align:`Left w
       (I.hcat
-         [ I.string A.(fg lightblack) (sanitize_text left)
-           ; I.string A.empty (String.make gap ' ')
-           ; I.string A.(fg lightblack) (sanitize_text right) ])
+         [ left_img
+         ; I.string A.empty (String.make gap ' ')
+         ; I.string A.(fg lightblack) (sanitize_text right) ])
   in
   let rule =
     I.string A.(fg lightblack) (String.concat "" (List.init w (fun _ -> "─")))
@@ -2037,14 +2095,33 @@ let frame (t : t) : Notty.image =
     if header_h = 0 then I.empty
     else
       let base = " " ^ t.header in
+      (* v0.18.3 visual pass: the title line is typographic, not one grey
+         string — bold name, dim version, accent for the project. *)
+      let title_line =
+        match Str.bounded_split (Str.regexp_string " · ") t.header 2 with
+        | [ left; right ] ->
+          let left = String.trim left in
+          let right = String.trim right in
+          let name, ver =
+            match String.split_on_char ' ' left with
+            | name :: rest when rest <> [] -> (name, String.concat " " rest)
+            | _ -> (left, "")
+          in
+          I.hcat
+            [ I.string A.(fg lightwhite ++ st bold) (sanitize_text (" " ^ name))
+            ; I.string A.(fg lightblack)
+                (sanitize_text (" " ^ ver ^ " \xc2\xb7 "))
+            ; I.string A.(fg cyan) (sanitize_text right) ]
+        | _ -> I.string A.(fg lightblack) (sanitize_text base)
+      in
       let line =
         match toast_message t with
-        | None -> I.string A.(fg lightblack) (sanitize_text base)
+        | None -> title_line
         | Some msg ->
           let label = sanitize_text msg in
           let pad = Stdlib.max 1 (w - text_width base - text_width label - 1) in
           I.hcat
-            [ I.string A.(fg lightblack) base
+            [ title_line
             ; I.string A.empty (String.make pad ' ')
             ; I.string A.(fg green) label ]
       in
@@ -2053,11 +2130,21 @@ let frame (t : t) : Notty.image =
   let composer =
     if composer_h = 0 then I.empty
     else
-      let top = "╭─ " ^ t.composer_label ^ " " in
-      let pad = Stdlib.max 0 (w - text_width top) in
+      let top = "╭─ " in
+      let label = t.composer_label in
+      let label_attr =
+        if String.starts_with ~prefix:"plan" label then A.(fg yellow ++ st bold)
+        else A.(fg green ++ st bold)
+      in
+      let rest = " " in
+      let used = text_width (top ^ label ^ rest) in
+      let pad = Stdlib.max 0 (w - used) in
       I.hsnap ~align:`Left w
-        (I.string A.(fg lightblack)
-           (sanitize_text (top ^ String.concat "" (List.init pad (fun _ -> "─")))))
+        (I.hcat
+           [ I.string A.(fg lightblack) top
+           ; I.string label_attr (sanitize_text label)
+           ; I.string A.(fg lightblack)
+               (rest ^ String.concat "" (List.init pad (fun _ -> "─"))) ])
   in
   (* The composer's top border opens the box; the rule below the input closes
      it, so the input sits inside the frame instead of floating under a rule. *)

@@ -3627,3 +3627,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：快照是为了 undo，不是为了扫全盘；把可选的 undo 点变成必须等待的全盘扫描，用一个可选功能换掉了整个 UI 的响应性。
 - **scope**：`par_code_snapshot`（capture_eio/is_whole_home）、`par_code_setup.env`、`par_code_repl` 的快照调用（包在 `with_progress` 里），新增 `whole home guard` 单测；预编译/升级路径不动。
 - **rollback**：把 `par_code_repl` 的快照调用改回 `capture` 并删掉 `capture_eio`/`env_ref`。
+
+## 2026-12-03 · TUI：markdown 排版与代码框（未发布）
+
+- **tag**：tui-typeset-markdown
+- **before**：表格原样吐出 `| --- |`；行内代码用反显+灰底，像一块块脏灰块；标题只有颜色没有结构；代码块只有左侧 `│` 和上下 `╭─`/`╰─`，右边悬空；标题行、状态栏、composer 都是一色灰。
+- **after**：表格先缓冲整块、按列宽（含 CJK 双宽）对齐后画成完整边框，表头加粗；行内代码改青色；H1 带 `▌`，列表 `•`，引用 `▏`，嵌套列表保留缩进；屏幕层用已知宽度把代码左轨补成完整盒子（顶/右/底边框，与滚动条留一列）；标题行 `par` 加粗、版本灰、目录青，状态栏模型加粗、build/plan 分色，composer 模式标签分色。
+- **reason**：终端里“看着简陋”主要不是颜色，而是结构信息缺失：表格不是表格、代码块没有边界、层级全靠同一套灰字。排版层把结构还给内容，屏幕层负责宽度相关的装饰（只有它知道终端宽）。
+- **scope**：`par_code_ui_markdown`（表格缓冲/行内样式/标题/列表/引用/display_width）、`par_code_screen`（frame_code_row(s)、标题行/状态栏/composer 着色）、`test_par_code_ui_markdown`（改为断言新样式并新增表格用例）。
+- **rollback**：还原这两个模块与测试的本次 diff；代码框仅在 `entry_runs`/`partial_runs` 追加 run，去掉 `frame_code_rows` 即回到左轨。
