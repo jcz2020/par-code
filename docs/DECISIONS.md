@@ -3556,6 +3556,15 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **scope**：`tool_row.tr_open`、`block_layout`/`detail_runs`、`click_target`/`click_block`；不改 Ctrl-O 整块语义与选择/滚动。
 - **rollback**：`click_block` 恢复为整块切换，`block_layout` 可保留。
 
+## 2026-12-03 · TUI：提交后画面冻结（双 fiber 同时写终端）
+
+- **tag**：tui-single-renderer
+- **before**：`set_partial_sink` 在 provider 回调 fiber 里直接 `Par_code_screen.render`，而回合 ticker 每 150ms 也在 render；两个 Eio fiber 同时写同一个 Notty 终端。用户报告 macOS 上回车后整个 TUI 卡死。
+- **after**：partial sink 只更新 `t.partial`，回合期间由 ticker 唯一负责绘制（空闲输入仍由 read_line 自己的 pump 绘制）；流式仍以 150ms 步进。
+- **reason**：Notty 的 `Term.image` 不是并发安全的；即便不是冻结的唯一诱因，也必须消除这个真实的数据竞争。
+- **scope**：`par_code_repl` 的 partial sink 一行；不改 ticker、渲染协议与流式内容。
+- **rollback**：恢复 sink 里的 `render` 调用。
+
 ## 2026-12-02 · TUI：思考流实时提示（未发布）
 
 - **tag**：tui-live-thinking-activity

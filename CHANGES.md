@@ -1,5 +1,14 @@
 # CHANGES
 
+## v0.18.1 — Stop the frame freezing after you submit (released 2026-12-03)
+
+- Submitting a message could wedge the whole screen: the streaming sink painted
+  the Notty terminal from the provider callback at the same time as the turn
+  ticker painted it every 150 ms — two fibers writing one terminal. The sink
+  now only updates the partial line; the ticker is the single painter during a
+  turn (idle input still paints from its own loop). Streaming still advances at
+  the ticker cadence.
+
 ## v0.18.0 — A TUI that explains itself (released 2026-12-02)
 
 - **Every turn reads as one unit**: the reasoning stream collapses into one dim

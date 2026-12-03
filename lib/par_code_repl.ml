@@ -156,10 +156,13 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           tag Par_code_version.version)
    | None -> ());
   (* v0.15.1: stream the unfinished line. The markdown machine emits a line at
-     a time, so without this hook the frame only moved in whole-line bursts. *)
+     a time, so without this hook the frame only moved in whole-line bursts.
+     v0.18.1: the sink only updates state. Painting from the provider callback
+     while the turn ticker also paints means two fibers write the same Notty
+     terminal; on macOS that wedged the whole screen after submitting. The
+     ticker repaints every 150 ms during a turn, which is the streaming cadence. *)
   Par_code_ui.set_partial_sink ui (fun s ->
-      Par_code_screen.set_partial screen s;
-      Par_code_screen.render screen);
+      Par_code_screen.set_partial screen s);
   (* v0.15.1: tool lines for one turn collect in the screen and fold when the
      answer starts, so a long tool sequence cannot bury the reply. *)
   Par_code_ui.set_tool_hooks
