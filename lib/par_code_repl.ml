@@ -513,10 +513,26 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            if String.length message > 80 then String.sub message 0 80 ^ "…"
            else message
          in
-         match Par_code_snapshot.capture ~root:(Sys.getcwd ()) ~reason with
-         | Ok sha when sha <> "" ->
-           Par_code_ui.render_notice ui
-             (Printf.sprintf "[snapshot] %s" (String.sub sha 0 8))
+         (* v0.18.2: a home-directory `git add -A` used to block the whole
+            domain (frame frozen, no key reads). The cooperative capture keeps
+            the ticker alive and refuses the whole home outright. *)
+         match Par_code_setup.env (), Par_code_setup.clock () with
+         | Some env, Some clock ->
+           Par_code_screen.set_activity screen "[snapshot] saving an undo point";
+           let snap =
+             with_progress (fun () ->
+                 Par_code_snapshot.capture_eio ~env ~clock
+                   ~root:(Sys.getcwd ()) ~reason ())
+           in
+           Par_code_screen.set_activity screen "";
+           (match snap with
+            | Ok (`Captured sha) when sha <> "" ->
+              Par_code_ui.render_notice ui
+                (Printf.sprintf "[snapshot] %s" (String.sub sha 0 8))
+            | Ok (`Skipped msg) | Error msg ->
+              Par_code_ui.render_notice ui
+                (Printf.sprintf "[snapshot] skipped: %s" msg)
+            | Ok (`Captured _) -> ())
          | _ -> ());
       let max_turn_active () =
         !max_mode_on

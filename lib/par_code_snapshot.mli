@@ -12,7 +12,22 @@ val git_dir : string -> string
 
 val capture : root:string -> reason:string -> (string, string) result
 (** Commit the current workspace. Returns the commit sha, or [""] when nothing
-    changed since the last snapshot. *)
+    changed since the last snapshot. Blocking: the REPL uses [capture_eio]. *)
+
+val is_whole_home : ?home:string -> string -> bool
+(** True for ["/"] and for [HOME] itself; those roots are never snapshotted. *)
+
+val capture_eio :
+  env:Eio_unix.Stdenv.base ->
+  clock:_ Eio.Time.clock ->
+  root:string ->
+  reason:string ->
+  ?timeout:float ->
+  unit ->
+  ( [ `Captured of string | `Skipped of string ], string ) result
+(** Cooperative snapshot for the REPL: the git child runs under an Eio switch
+    so the turn ticker can keep painting and reading keys. [Skipped] covers a
+    whole-home root; [Error] carries a timeout or git failure. *)
 
 val list_entries :
   root:string -> ?limit:int -> unit -> entry list

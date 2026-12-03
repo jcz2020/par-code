@@ -3618,3 +3618,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：升级是唯一会替换自身二进制的命令，必须可解释、可中止、可回滚；把工作外包给远程 shell 脚本等于把这三件事交给了别人。超时参数存在却无效比没有更危险，因为它让人以为有保护。
 - **scope**：`lib/par_code_upgrade.ml`（http_get/fetch_latest_tag_core/install_from_source/atomic_replace_core）、`lib/par_code_upgrade.mli`、`bin/main.ml` 的错误分支、`test/test_par_code.ml` 的 banner 与 par_requirement 单测；不改 `scripts/install.sh` 与版本号。
 - **rollback**：还原上述四个文件的本次 diff；源码路径与预编译路径共用 `atomic_replace_core`，删掉 `install_from_source` 分支即回到旧的下载资产逻辑。
+
+## 2026-12-03 · snapshot：每轮快照不再阻塞 UI，拒绝整个 HOME
+
+- **tag**：snapshot-off-ui-fiber
+- **before**：非链式回合开始前同步调用 `capture`，内部 `Unix.create_process_env` + `waitpid` 等 git；在用户 Mac 的 home 目录（`--work-tree /Users/zhujunchen`）里 `git add -A` 扫全屋，整个 Eio domain 被阻塞：画面静止、Esc/Ctrl-C 读不到、`pgrep` 能看到 par 与 git 都还在。`par ask` 不走 TUI，所以正常。
+- **after**：`capture_eio ~env ~clock ~root ~reason ?timeout` 在 Eio switch 下跑 git，ticker 继续绘制/读键，30s 超时释放 switch（SIGKILL git）；`is_whole_home` 对 `HOME` 与 `/` 直接跳过并打印 `[snapshot] skipped: not snapshotting the whole home directory - run par inside a project`。阻塞版 `capture` 保留给测试与 CLI。
+- **reason**：快照是为了 undo，不是为了扫全盘；把可选的 undo 点变成必须等待的全盘扫描，用一个可选功能换掉了整个 UI 的响应性。
+- **scope**：`par_code_snapshot`（capture_eio/is_whole_home）、`par_code_setup.env`、`par_code_repl` 的快照调用（包在 `with_progress` 里），新增 `whole home guard` 单测；预编译/升级路径不动。
+- **rollback**：把 `par_code_repl` 的快照调用改回 `capture` 并删掉 `capture_eio`/`env_ref`。

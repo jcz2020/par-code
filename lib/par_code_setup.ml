@@ -74,6 +74,10 @@ let persistence () = !persistence_service
 
 (* The REPL needs a clock to pace a progress poller while [/flow run] blocks. *)
 let clock_ref : _ Eio.Time.clock option ref = ref None
+(* Eio capabilities only exist inside [setup_runtime]; the REPL's cooperative
+   snapshot needs the process manager and a switch, so keep [env] too. *)
+let env_ref : Eio_unix.Stdenv.base option ref = ref None
+let env () = !env_ref
 (* The REPL's !--command passthrough needs the runtime's process manager and
    working directory, both of which only exist inside [setup_runtime]; the
    closure is registered there so callers do not have to carry Eio types. *)
@@ -327,6 +331,7 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun switch ->
   clock_ref := Some (Eio.Stdenv.clock env);
+  env_ref := Some env;
   let net = Eio.Stdenv.net env in
   let llm = make_llm_service provider_tag cfg.Par_code_config.api_key cfg.Par_code_config.api_base net in
   let embeddings = make_embedding_service provider_tag cfg.Par_code_config.api_key cfg.Par_code_config.api_base

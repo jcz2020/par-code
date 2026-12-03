@@ -11,6 +11,8 @@
 
 let git_dir root = Filename.concat (Filename.concat root ".par") "snapshot.git"
 
+let ( let* ) = Result.bind
+
 let excludes =
   [ ".par/"
   ; "_build/"
@@ -111,6 +113,86 @@ let capture ~root ~reason : (string, string) result =
         (match run_git ~root [ "rev-parse"; "HEAD" ] with
          | Error e -> Error e
          | Ok out -> Ok (String.trim out))
+
+(* --- cooperative variant for the REPL -------------------------------------
+
+   The blocking [capture] above owns the fiber: when the user starts par in
+   their home directory, `git add -A` walks the entire home (Library, caches,
+   Photos...) while the TUI cannot paint or read a key - indistinguishable from
+   a crash. The REPL uses [capture_eio] instead: the child runs under an Eio
+   switch, so the turn ticker keeps the frame alive, and a timeout releases the
+   switch (SIGKILL to git) instead of waiting forever. A whole-home snapshot is
+   refused outright: undoing it would be dangerous and it is never cheap. *)
+
+let trim_dir p =
+  let n = String.length p in
+  if n > 1 && p.[n - 1] = '/' then String.sub p 0 (n - 1) else p
+
+let is_whole_home ?home root =
+  let home = match home with Some h -> h | None -> Option.value ~default:"" (Sys.getenv_opt "HOME") in
+  let root = trim_dir root in
+  root = "/" || (home <> "" && trim_dir home = root)
+
+let run_git_eio ~sw ~proc_mgr ~root args : (string, string) result =
+  let buf = Buffer.create 256 in
+  let argv =
+    Array.of_list
+      ([ "git"; "-C"; root; "--git-dir"; git_dir root; "--work-tree"; root ]
+       @ args)
+  in
+  try
+    let p =
+      Eio.Process.spawn ~sw proc_mgr
+        ~stdout:(Eio.Flow.buffer_sink buf)
+        ~stderr:(Eio.Flow.buffer_sink buf) (Array.to_list argv) in
+    match Eio.Process.await p with
+    | `Exited 0 -> Ok (Buffer.contents buf)
+    | `Exited n -> Error (Printf.sprintf "git exited %d: %s" n (Buffer.contents buf))
+    | `Signaled s -> Error (Printf.sprintf "git killed by signal %d" s)
+  with exn -> Error (Printexc.to_string exn)
+
+let capture_eio ~env ~clock ~root ~reason ?(timeout = 30.0) ()
+  : ( [ `Captured of string | `Skipped of string ], string ) result =
+  if is_whole_home root then
+    Ok (`Skipped "not snapshotting the whole home directory - run par inside a project to get undo points")
+  else
+    try
+      Eio.Time.with_timeout_exn clock timeout (fun () ->
+          Eio.Switch.run @@ fun sw ->
+          let proc_mgr = Eio.Stdenv.process_mgr env in
+          let git args = run_git_eio ~sw ~proc_mgr ~root args in
+          match ensure_repo ~root with
+          | Error e -> Error e
+          | Ok () ->
+            let* () =
+              match git [ "add"; "-A"; "--"; "." ] with
+              | Ok _ -> Ok ()
+              | Error e -> Error e
+            in
+            let* changed =
+              match git [ "diff"; "--cached"; "--quiet" ] with
+              | Ok _ -> Ok false
+              | Error _ -> Ok true
+            in
+            if not changed then Ok (`Captured "")
+            else
+              let* () =
+                match
+                  git
+                    [ "-c"; "user.name=par"; "-c"; "user.email=par@localhost";
+                      "commit"; "--quiet"; "-m"; reason ]
+                with
+                | Ok _ -> Ok ()
+                | Error e -> Error e
+              in
+              (match git [ "rev-parse"; "HEAD" ] with
+               | Error e -> Error e
+               | Ok out -> Ok (`Captured (String.trim out))))
+    with Eio.Time.Timeout ->
+      Error
+        (Printf.sprintf
+           "git add took longer than %.0fs and was stopped; this turn has no undo point"
+           timeout)
 
 type entry = { sha : string; reason : string; time : int }
 

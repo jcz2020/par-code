@@ -88,6 +88,14 @@ let test_ignored_paths_survive () =
       Alcotest.(check bool) "ignored dir survives" true
         (Sys.file_exists (Filename.concat (Filename.concat root "_build") "out.bin")))
 
+let test_whole_home_guard () =
+  let is = Par_code_snapshot.is_whole_home ~home:"/Users/zhu" in
+  Alcotest.(check bool) "home itself" true (is "/Users/zhu");
+  Alcotest.(check bool) "home with trailing slash" true (is "/Users/zhu/");
+  Alcotest.(check bool) "filesystem root" true (is "/");
+  Alcotest.(check bool) "a project inside home" false (is "/Users/zhu/code/app");
+  Alcotest.(check bool) "a sibling of home" false (is "/Users/z")
+
 let () =
   Alcotest.run "par_code_snapshot"
     [ "snapshots", [
@@ -95,5 +103,6 @@ let () =
         Alcotest.test_case "undo is reversible" `Quick test_undo_is_reversible;
         Alcotest.test_case "no change, no snapshot" `Quick test_no_changes_is_empty;
         Alcotest.test_case "ignored paths survive" `Quick test_ignored_paths_survive;
+        Alcotest.test_case "whole home guard" `Quick test_whole_home_guard;
       ];
     ]

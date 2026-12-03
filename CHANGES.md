@@ -2,6 +2,15 @@
 
 ## v0.18.2 — An upgrade that explains and checks itself (released 2026-12-03)
 
+- **Submitting no longer freezes when par runs in your home directory**: every
+  turn commits a workspace snapshot before the model call, and that commit ran
+  `git add -A` over the whole root with blocking `waitpid` on the UI fiber. In
+  `~` it walks the entire home (Library, caches, Photos) while the frame cannot
+  paint and keys cannot be read — indistinguishable from a hang. The REPL now
+  snapshots cooperatively (the git child runs under an Eio switch, the turn
+  ticker stays alive) with a 30s cap, and refuses `HOME` / `/` outright with a
+  `[snapshot] skipped` notice instead of freezing.
+
 - **The plan comes first**: `par upgrade` now prints `plan: <current> ->
   <target> (prebuilt <platform> | source build ...)` before moving a byte, so
   nobody waits minutes without knowing which path was chosen.
