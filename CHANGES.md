@@ -1,6 +1,6 @@
 # CHANGES
 
-## v0.18.4 — CJK input no longer deforms the composer (released 2026-12-03)
+## v0.18.4 — Input, long lines and max mode no longer wedge the TUI (released 2026-12-03)
 
 - Typing with a Chinese/Japanese/Korean input method made the line look broken:
   the composer highlighted the character under the cursor by taking **one byte**.
@@ -14,6 +14,14 @@
   composer used to be clipped at the right edge with the cursor off-screen.
   It now shows the tail next to the cursor with a leading `…`, and the tail is
   cut on codepoint boundaries so a wide glyph is never split.
+- **Max mode reports progress**: candidates used to run silently until one
+  finished, so a best-of-N turn looked frozen. The busy line now follows the
+  active candidate (`max 2/3 · grep`, `max 3/3 · 2018 chars`), each finished
+  candidate gets a notice, and the selector announces itself. Candidates are
+  bounded at 240s and the selector at 60s, so a dead provider cannot leave the
+  turn waiting forever.
+- **The assigned strategy no longer leaks** into the answer: the candidate
+  prompt now tells the model never to mention or describe its angle.
 
 ## v0.18.3 — A TUI that reads as typeset, not dumped (released 2026-12-03)
 

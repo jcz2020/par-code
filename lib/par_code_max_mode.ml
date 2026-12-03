@@ -36,8 +36,10 @@ let seed_for (index : int) : string =
 
 let candidate_prompt ~(seed : string) ~(message : string) : string =
   Printf.sprintf
-    "Your assigned angle for this answer:\n%s\n\n---\n\nUser request:\n%s" seed
-    message
+    "Your assigned angle for this answer:\n%s\n\nUse it to shape the answer, \
+     but never mention, name or describe the angle itself: the user sees only \
+     the final response and must not be told that a strategy was assigned.\n\n---\n\nUser request:\n%s"
+    seed message
 
 type candidate = {
   index : int;
@@ -125,16 +127,23 @@ let run_candidates ~(rt : Runtime.runtime) ~(agent_id : string)
     ~(message : string) ?(conversation : Types.conversation option)
     ?(system_prompt_appendix : string option) ~(n : int)
     ~(cancellation_token : Types.cancellation_token)
-    ?(on_candidate_done : (int -> bool -> unit) option) () : outcome =
+    ?(on_candidate_done : (int -> bool -> unit) option)
+    ?(on_candidate_progress : (int -> string -> unit) option) () : outcome =
   let n = clamp_candidates n in
   let slots = Array.make n None in
   let failures = ref [] in
   let report index ok =
     match on_candidate_done with Some f -> f index ok | None -> ()
   in
+  let progress index msg =
+    match on_candidate_progress with Some f -> f index msg | None -> ()
+  in
   let run_one i =
     let prompt = candidate_prompt ~seed:(seed_for i) ~message in
     let events = ref [] in
+    let chars = ref 0 in
+    let last_report = ref 0 in
+    progress i "started";
     match
       Runtime.invoke rt ~agent_id ~message:prompt ?conversation
         ?system_prompt_appendix ~update_current:false ~save:false
@@ -142,7 +151,19 @@ let run_candidates ~(rt : Runtime.runtime) ~(agent_id : string)
           (match e with
            | Types.Tool_invoked _ -> Runtime.record_tool_invocation rt
            | _ -> ());
+          (match e with
+           | Types.Tool_invoked { tool_name; _ } -> progress i tool_name
+           | _ -> ());
           events := e :: !events)
+        ~on_chunk:(Some (fun chunk ->
+          match chunk with
+          | Types.Text_delta { text } ->
+            chars := !chars + String.length text;
+            if !chars - !last_report >= 400 then begin
+              last_report := !chars;
+              progress i (Printf.sprintf "%d chars" !chars)
+            end
+          | _ -> ()))
         ~cancellation_token ()
     with
     | Ok r ->

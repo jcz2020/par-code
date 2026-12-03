@@ -3645,3 +3645,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：所有编辑操作（退格/删除/左右移）本来就按 codepoint 走，只有渲染按字节切；这是显示层与编辑层不一致，不是输入法本身的问题。
 - **scope**：`par_code_screen`（`utf8_char_len`/`cursor_split`/`scroll_before` + composer 光标行）与 `.mli`、`test_par_code_screen`。
 - **rollback**：把 composer 行改回按字节切（不建议），删掉 `cursor_split` 与测试。
+
+## 2026-12-03 · max 模式：可观测、有上限、不泄露角度（未发布）
+
+- **tag**：max-mode-progress-deadline
+- **before**：用户开 max 后「TUI 卡死」。真相：三个候选并行但没有任何流式输出，候选工具调用不进界面，完成后还有一次静默的选择器 LLM 调用；工具型提示下两三轮就要 30–90s 甚至更久，屏幕上只有一行 “3 candidates running...”与转动的秒数。`Runtime.invoke` 没有超时，选择器也没有；候选答案里还会出现“角度契合说明”这类无用元话。
+- **after**：`run_candidates ?on_candidate_progress` 上报 started / 工具名 / 每 400 字符计数，REPL 把它们写进忙碌行（`max 2/3 · grep`、`max 3/3 · 2018 chars`）；候选汇总保持在 notice；选择器开始前打印 `selecting the best answer...` 并设 activity。候选整体 240s、选择器 60s 超时：超时取消 token 并明确告知。候选 prompt 明确要求不得提及或描述所给角度。
+- **reason**：max 模式的成本决定了它慢，慢不等于卡；用户需要看到「哪个候选在干什么」。超时是最后一道保险：沉默的 provider 不能把整轮挂到天荒地老。角度是内部策略，不应出现在用户可见答案里。
+- **scope**：`par_code_max_mode`（progress 回调 + prompt）、`par_code_repl`（with_deadline、activity、选择器提示）；无存储、无协议变化。
+- **rollback**：去掉 `on_candidate_progress` 与 `with_deadline` 包装，恢复原 prompt 尾句。

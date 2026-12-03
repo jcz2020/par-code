@@ -41,9 +41,12 @@ val run_candidates :
   n:int ->
   cancellation_token:Par.Types.cancellation_token ->
   ?on_candidate_done:(int -> bool -> unit) ->
+  ?on_candidate_progress:(int -> string -> unit) ->
   unit ->
   outcome
 (** [run_candidates] runs [clamp_candidates n] read-only candidates in parallel
     fibers, each on its own copy of [conversation], sharing [cancellation_token].
     A failing candidate is recorded in [failures] and never aborts the others.
-    Completed candidates come back in index order. *)
+    [on_candidate_progress i msg] reports what candidate [i] is doing (started,
+    a tool name, streamed character count) so the TUI stays alive during a
+    long best-of-N turn. Completed candidates come back in index order. *)

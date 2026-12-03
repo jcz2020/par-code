@@ -255,6 +255,20 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            done);
       !result
   in
+  (* v0.18.4: best-of-N can legitimately take minutes (three tool-using
+     candidates plus a selector call). A deadline guarantees the turn ends
+     instead of looking frozen forever, and the progress callback keeps the
+     busy line moving while candidates run. *)
+  let with_deadline ~seconds ~on_timeout f =
+    match Par_code_setup.clock () with
+    | None -> f ()
+    | Some clock ->
+      let result = ref None in
+      Eio.Fiber.first
+        (fun () -> result := Some (f ()))
+        (fun () -> Eio.Time.sleep clock seconds);
+      (match !result with Some v -> v | None -> on_timeout ())
+  in
   (* v0.5.5 P0 #2: tag every save with the current project scope so that
      `par session list` / `par -r` / `par --continue <prefix>` filter
      correctly. PAR SDK 0.8.3 surfaced ?scope through Runtime.save_conversation. *)
@@ -675,19 +689,33 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                         let n = !max_n in
                         Par_code_ui.render_notice ui
                           (Printf.sprintf "[max mode] %d candidates running..." n);
+                        Par_code_screen.set_activity screen
+                          (Printf.sprintf "max · %d candidates" n);
                         let outcome =
-                          Par_code_max_mode.run_candidates ~rt
-                            ~agent_id:Par_code_max_mode.candidate_agent_id
-                            ~message ?conversation:!conv
-                            ?system_prompt_appendix:combined_appendix ~n
-                            ~cancellation_token:turn_token
-                            ~on_candidate_done:(fun i ok ->
-                              Par_code_ui.render_notice ui
-                                (Printf.sprintf
-                                   "  candidate %d/%d \xc2\xb7 %s"
-                                   (i + 1) n
-                                   (if ok then "done" else "failed")))
-                            ()
+                          with_deadline ~seconds:240.0
+                            ~on_timeout:(fun () ->
+                              Par.Cancellation.request_cancel turn_token
+                                Types.User_cancelled;
+                              Par_code_ui.render_warning ui
+                                "[max mode] timed out after 240s \xe2\x80\x94 candidates cancelled";
+                              { Par_code_max_mode.candidates = []; failures = [] })
+                            (fun () ->
+                               Par_code_max_mode.run_candidates ~rt
+                                 ~agent_id:Par_code_max_mode.candidate_agent_id
+                                 ~message ?conversation:!conv
+                                 ?system_prompt_appendix:combined_appendix ~n
+                                 ~cancellation_token:turn_token
+                                 ~on_candidate_done:(fun i ok ->
+                                   Par_code_ui.render_notice ui
+                                     (Printf.sprintf
+                                        "  candidate %d/%d \xc2\xb7 %s"
+                                        (i + 1) n
+                                        (if ok then "done" else "failed")))
+                                 ~on_candidate_progress:(fun i msg ->
+                                   Par_code_screen.set_activity screen
+                                     (Printf.sprintf "max %d/%d \xc2\xb7 %s"
+                                        (i + 1) n msg))
+                                 ())
                         in
                         match outcome.Par_code_max_mode.candidates with
                         | [] ->
@@ -710,18 +738,28 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                               cands
                           in
                           let choice =
-                            match
-                              Par_code_selector.choose ~rt ~user_message:message
-                                texts
-                            with
-                            | Ok ch -> ch
-                            | Error msg ->
-                              Par_code_ui.render_warning ui
-                                (Printf.sprintf
-                                   "[max mode] selector failed (%s) \xe2\x80\x94 using candidate 1"
-                                   msg);
-                              Par_code_selector.default_choice
+                            Par_code_ui.render_notice ui
+                              "[max mode] selecting the best answer...";
+                            Par_code_screen.set_activity screen "max \xc2\xb7 selecting";
+                            with_deadline ~seconds:60.0
+                              ~on_timeout:(fun () ->
+                                Par_code_ui.render_warning ui
+                                  "[max mode] selector timed out \xe2\x80\x94 using candidate 1";
+                                Par_code_selector.default_choice)
+                              (fun () ->
+                                 match
+                                   Par_code_selector.choose ~rt
+                                     ~user_message:message texts
+                                 with
+                                 | Ok ch -> ch
+                                 | Error msg ->
+                                   Par_code_ui.render_warning ui
+                                     (Printf.sprintf
+                                        "[max mode] selector failed (%s) \xe2\x80\x94 using candidate 1"
+                                        msg);
+                                   Par_code_selector.default_choice)
                           in
+                          Par_code_screen.set_activity screen "";
                           let idx =
                             if
                               choice.Par_code_selector.index
