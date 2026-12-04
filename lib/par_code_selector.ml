@@ -18,10 +18,15 @@ Ignore length: a shorter answer that solves the request beats a longer one that
 does not.
 
 Decide the kind:
-- "answer"  — the chosen candidate already satisfies the request as written text.
-- "execute" — the chosen candidate is a plan of work the user still needs carried
-  out (code to write, files to change). Put the instruction for that execution
-  in "plan".
+- "answer"  — the chosen candidate already satisfies the request as written text,
+  and no real action is needed (an explanation, a review, a recommendation).
+- "execute" — the request asks for something to be DONE: run a command, create or
+  change files, or verify by actually executing something. Candidates only have
+  read-only tools, so they cannot have run a command or changed a file. When the
+  user asked for an action, choose "execute" even if a candidate wrote plausible
+  output or a complete plan — the execution step has the full toolset.
+  Put the instruction for that execution in "plan": carry out the winning
+  approach for real, run the needed commands, and report the actual output.
 
 Respond with JSON only, no prose before or after:
 {"choice": <1-based candidate number>, "kind": "answer" | "execute", "plan": "<instruction for the execution step, empty when kind is answer>", "reasoning": "<one sentence on why this candidate wins>"}

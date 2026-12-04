@@ -25,6 +25,11 @@ val merge_usage : Par.Types.usage_stats list -> Par.Types.usage_stats
 val candidate_usages : outcome -> Par.Types.usage_stats list
 val clamp_candidates : int -> int
 
+(** True when a candidate's answer admits it could not run or change anything;
+    the caller should execute the request with the full toolset instead of
+    returning that text as the final answer. *)
+val admits_no_execution : string -> bool
+
 val restore_user_message :
   original:string -> Par.Types.conversation -> Par.Types.conversation
 (** [restore_user_message ~original c] rewrites the last user message of [c] to

@@ -1,5 +1,22 @@
 # CHANGES
 
+## v0.18.5 — Max mode can act, not just talk (released 2026-12-04)
+
+- Candidates are read-only by design (no two candidates may race the same
+  workspace), so a request like “run this command” could come back as a written
+  plan with invented output and nothing actually executed — from the user's side
+  the bash tool looked missing. The selector now has explicit rules: when the
+  user asked for an action (run a command, change files, verify by running),
+  the kind must be `execute` even if a candidate wrote a complete plan; the
+  execution step is the main agent with the full toolset. Candidate prompts also
+  forbid pretending a command ran or inventing its output.
+- The running notice now says the candidates are read-only and the winner will
+  execute with the full toolset, so the handoff is not a surprise.
+- **Guards against a plan-only answer**: if the winning text literally says it
+  could not run or change anything (`admits_no_execution`), or the selector
+  fails/times out, the request is re-run with the full toolset instead of the
+  plan being returned as the answer.
+
 ## v0.18.4 — Input, long lines and max mode no longer wedge the TUI (released 2026-12-03)
 
 - Typing with a Chinese/Japanese/Korean input method made the line look broken:

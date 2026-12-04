@@ -3654,3 +3654,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：max 模式的成本决定了它慢，慢不等于卡；用户需要看到「哪个候选在干什么」。超时是最后一道保险：沉默的 provider 不能把整轮挂到天荒地老。角度是内部策略，不应出现在用户可见答案里。
 - **scope**：`par_code_max_mode`（progress 回调 + prompt）、`par_code_repl`（with_deadline、activity、选择器提示）；无存储、无协议变化。
 - **rollback**：去掉 `on_candidate_progress` 与 `with_deadline` 包装，恢复原 prompt 尾句。
+
+## 2026-12-04 · max 模式：动作请求走进执行步，不让候选冒充执行（未发布）
+
+- **tag**：max-mode-execute-action-requests
+- **before**：用户报「max 模式可能存在 bash 工具不可用」。候选 agent 按设计只有只读工具（read/grep/find/ls/记忆/git 巡检），遇到“运行命令/改文件”的请求只能写计划；选择器把 answer 定义为“文字已满足请求”，于是可能选 Answer——计划回给了用户，命令从未真正执行，甚至候选会给出一段看似真实的输出。执行步其实有完整工具集，但从未被触发。
+- **after**：选择器提示把 answer/execute 重新界定：只要用户要求的是动作（运行命令、改文件、跑一下验证），即使候选给了完整计划也必须选 execute，并在 plan 里写“真的执行并报告实际输出”；候选提示明确禁止假称已执行或编造输出。max 启动通知改为“candidates running (read-only; the winner executes with the full toolset)”。另加两个确定性守卫：选中的答案若自己承认无法运行/执行（`admits_no_execution`）则改走主 agent 全工具重跑；选择器失败/超时也不再拿 candidate 1 当答案，而是以 `execute`+原始请求重跑。
+- **reason**：max 的并行候选必须只读（避免多个候选互相竞写），但这只能限制候选，不能限制用户拿到的结果；动作请求的落点必须是主 agent 的执行步。不让候选冒充执行，也不让选择器把计划当答案。
+- **scope**：`par_code_selector`（选择器系统提示）、`par_code_max_mode.candidate_system_prompt`、`par_code_repl` 的候选开始通知；无存储/协议变化。
+- **rollback**：恢复旧的 answer/execute 定义与候选提示句，去掉通知里的括号说明。

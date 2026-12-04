@@ -688,7 +688,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                       else begin
                         let n = !max_n in
                         Par_code_ui.render_notice ui
-                          (Printf.sprintf "[max mode] %d candidates running..." n);
+                          (Printf.sprintf
+                             "[max mode] %d candidates running (read-only; the winner executes with the full toolset)..."
+                             n);
                         Par_code_screen.set_activity screen
                           (Printf.sprintf "max · %d candidates" n);
                         let outcome =
@@ -737,6 +739,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                                  c.Par_code_max_mode.text)
                               cands
                           in
+                          let selector_fallback =
+                            { Par_code_selector.default_choice with
+                              kind = Par_code_selector.Execute
+                            ; reasoning = "selector unavailable" }
+                          in
                           let choice =
                             Par_code_ui.render_notice ui
                               "[max mode] selecting the best answer...";
@@ -744,8 +751,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                             with_deadline ~seconds:60.0
                               ~on_timeout:(fun () ->
                                 Par_code_ui.render_warning ui
-                                  "[max mode] selector timed out \xe2\x80\x94 using candidate 1";
-                                Par_code_selector.default_choice)
+                                  "[max mode] selector timed out \xe2\x80\x94 running the request with the full toolset";
+                                selector_fallback)
                               (fun () ->
                                  match
                                    Par_code_selector.choose ~rt
@@ -755,9 +762,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                                  | Error msg ->
                                    Par_code_ui.render_warning ui
                                      (Printf.sprintf
-                                        "[max mode] selector failed (%s) \xe2\x80\x94 using candidate 1"
+                                        "[max mode] selector failed (%s) \xe2\x80\x94 running the request with the full toolset"
                                         msg);
-                                   Par_code_selector.default_choice)
+                                   selector_fallback)
                           in
                           Par_code_screen.set_activity screen "";
                           let idx =
@@ -796,25 +803,34 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                           cost := add_generate_usage !cost choice.Par_code_selector.total_tokens;
                           (match choice.Par_code_selector.kind with
                            | Par_code_selector.Answer ->
-                             cost_precounted := true;
-                             Ok
-                               { Types.response =
-                                   { Types.text =
-                                       Some winner.Par_code_max_mode.text
-                                   ; reasoning = []
-                                   ; tool_calls = None
-                                   ; finish_reason = Types.Stop
-                                   ; usage = Par_code_max_mode.empty_usage
-                                   ; model = ""
-                                   }
-                               ; conversation =
-                                   Par_code_payload.sanitize
-                                     (Par_code_max_mode.restore_user_message
-                                        ~original:message
-                                        winner.Par_code_max_mode.conversation)
-                               ; approval_pending = None
-                               ; invoke_id = None
-                               }
+                             if
+                               Par_code_max_mode.admits_no_execution
+                                 winner.Par_code_max_mode.text
+                             then begin
+                               Par_code_ui.render_notice ui
+                                 "[max mode] the winning answer could not execute the request \xe2\x80\x94 running it with the full toolset";
+                               single message
+                             end else begin
+                               cost_precounted := true;
+                               Ok
+                                 { Types.response =
+                                     { Types.text =
+                                         Some winner.Par_code_max_mode.text
+                                     ; reasoning = []
+                                     ; tool_calls = None
+                                     ; finish_reason = Types.Stop
+                                     ; usage = Par_code_max_mode.empty_usage
+                                     ; model = ""
+                                     }
+                                 ; conversation =
+                                     Par_code_payload.sanitize
+                                       (Par_code_max_mode.restore_user_message
+                                          ~original:message
+                                          winner.Par_code_max_mode.conversation)
+                                 ; approval_pending = None
+                                 ; invoke_id = None
+                                 }
+                             end
                            | Par_code_selector.Execute ->
                              conv :=
                                Some

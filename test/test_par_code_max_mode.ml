@@ -141,6 +141,21 @@ let test_restore_without_user_message () =
   Alcotest.(check string) "untouched when no user message exists"
     "only an answer" (text_of (List.hd restored.Types.messages))
 
+let test_admits_no_execution () =
+  let check name expected text =
+    Alcotest.(check bool) name expected
+      (Par_code_max_mode.admits_no_execution text)
+  in
+  check "english refusal" true
+    "I cannot run commands in max mode; here is the plan.";
+  check "english contraction" true "I can't execute bash here.";
+  check "chinese refusal" true "我无法运行命令，只能给出计划。";
+  check "chinese execute refusal" true "当前环境不能执行 shell 命令。";
+  check "a report of real output is fine" false
+    "I ran echo hi with bash; it printed hi.";
+  check "a plan without refusal is fine" false
+    "Apply this change in lib/main.ml and run dune build."
+
 let () =
   Alcotest.run "par_code_max_mode"
     [ "strategy_seeds", [
@@ -160,6 +175,10 @@ let () =
         Alcotest.test_case "empty"           `Quick test_merge_usage_empty;
         Alcotest.test_case "outcome_skips_failures" `Quick
           test_candidate_usages_skip_failures;
+      ];
+      "execution", [
+        Alcotest.test_case "admits_no_execution" `Quick
+          test_admits_no_execution;
       ];
       "conversation_restore", [
         Alcotest.test_case "rewrites_last_user" `Quick

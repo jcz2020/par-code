@@ -15,7 +15,10 @@ You are one of several independent candidates answering the same request.
 You have read-only tools (read, grep, find, ls, memory queries, git inspection).
 Use them to ground your answer in the actual code, then answer the request
 completely and concretely. You cannot edit files or run commands — describe any
-change precisely enough that another agent could apply it.
+change precisely enough that another agent could apply it. When the user asks
+for a command to be run or a file to be changed, write the exact plan; never
+pretend the action already happened or invent its output — the execution step
+has the full toolset and will do it for real.
 
 Never mention that you are a candidate; never compare yourself to others.
 |}
@@ -82,6 +85,35 @@ let candidate_usages (o : outcome) : Types.usage_stats list =
   List.map (fun c -> c.usage) o.candidates
 
 let clamp_candidates (n : int) : int = if n < 2 then 2 else if n > 5 then 5 else n
+
+(* v0.18.5: candidates only have read-only tools. If the winner's text says it
+   could not run or change anything, returning it as the final answer would
+   leave the user's action request undone — the REPL runs the request again
+   with the full toolset instead. *)
+let admits_no_execution (text : string) : bool =
+  let text = String.lowercase_ascii text in
+  let contains sub =
+    let n = String.length text and m = String.length sub in
+    let rec go i =
+      if i + m > n then false
+      else if String.sub text i m = sub then true
+      else go (i + 1)
+    in
+    m = 0 || go 0
+  in
+  List.exists contains
+    [ "cannot run";
+      "can't run";
+      "can not run";
+      "cannot execute";
+      "can't execute";
+      "unable to run";
+      "unable to execute";
+      "没有权限运行";
+      "无法运行";
+      "不能运行";
+      "无法执行";
+      "不能执行" ]
 
 let restore_user_message ~(original : string) (c : Types.conversation) :
     Types.conversation =
