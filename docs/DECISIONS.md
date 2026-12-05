@@ -3663,3 +3663,12 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：max 的并行候选必须只读（避免多个候选互相竞写），但这只能限制候选，不能限制用户拿到的结果；动作请求的落点必须是主 agent 的执行步。不让候选冒充执行，也不让选择器把计划当答案。
 - **scope**：`par_code_selector`（选择器系统提示）、`par_code_max_mode.candidate_system_prompt`、`par_code_repl` 的候选开始通知；无存储/协议变化。
 - **rollback**：恢复旧的 answer/execute 定义与候选提示句，去掉通知里的括号说明。
+
+## 2026-12-05 · 升级下载重试与粘贴清洗（未发布）
+
+- **tag**：upgrade-retry-and-paste-normalize
+- **before**：Mac 真机 `par update` 连续两次死在源码包下载（`connect: no data for 20s`、`End_of_file`），第三次手动重跑才成功；粘贴 27 行诊断文本后模型看到的却是残片（标题/列表/命令大量缺失）。后者在本机用同构 27 行中文+命令文本复现失败——粘贴链路本身是好的，更可能是剪贴板编码（UTF-16）或 ANSI 转义造成。
+- **after**：源码包与 release 资产下载最多 3 次、间隔 1s 重试（永久错误仍立即失败）；`normalize_paste` 先识别并解码 UTF-16（BOM 或交替 NUL）、剥离 ANSI CSI/OSC 序列，再做 CR/CRLF 归一与 NUL 丢弃；新增 6 条粘贴归一化单测（CRLF、SGR、OSC、UTF-16LE ASCII、UTF-16 BOM 中文、普通中文保留）。
+- **reason**：升级是用户主动发起的网络动作，瞬时失败不应要求人手重试；粘贴内容来自不可控的剪贴板，进入模型前必须变成干净的 UTF-8，否则模型只能看到残片。
+- **scope**：`par_code_upgrade`（`download_with_retries` 包裹源码包/资产下载）、`par_code_screen`（`looks_utf16`/`utf16_to_utf8`/`strip_ansi`/`normalize_paste`）及 mli、`test_par_code_screen`。
+- **rollback**：去掉 `download_with_retries` 包装恢复单次下载；还原 `normalize_paste` 为仅 CR/NUL 处理并删掉新增测试。

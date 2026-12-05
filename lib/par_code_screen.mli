@@ -212,6 +212,11 @@ val cursor_split : string -> int -> string * string * string
     Keeps the composer cursor on screen for long single-line input. *)
 val scroll_before : avail:int -> before:string -> cur:string -> string * bool
 
+(** Normalize clipboard text before folding it into a paste chip: decode UTF-16
+    (BOM or alternating NULs), strip ANSI/OSC escapes, normalize CR/CRLF and
+    drop NUL bytes. *)
+val normalize_paste : string -> string
+
 (** Display width of a string in terminal columns (CJK/emoji count two). *)
 val text_width : string -> int
 

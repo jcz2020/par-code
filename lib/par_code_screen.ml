@@ -1184,9 +1184,94 @@ let put_back (t : t) (s : string) =
   t.input <- cleaned;
   t.cursor <- t.cursor + String.length s - removed
 
-(* v0.18.3: a large paste becomes a chip in the composer instead of flooding
-   it with hundreds of lines; the text travels with the message. Windows\n   line endings and NUL bytes are normalized away first. *)
+(* v0.18.6: clipboard text is not always clean UTF-8. A paste from some Mac
+   apps arrives as UTF-16 (NULs alternate), and copied terminal output carries
+   ANSI escapes. Both used to reach the model as garbage; decode/clean before
+   the text is folded into a chip. *)
+let looks_utf16 (s : string) : bool =
+  let n = String.length s in
+  if n < 4 || n mod 2 <> 0 then false
+  else
+    let b0 = Char.code s.[0] and b1 = Char.code s.[1] in
+    let has_bom = (b0 = 0xFF && b1 = 0xFE) || (b0 = 0xFE && b1 = 0xFF) in
+    if has_bom then true
+    else begin
+      let zeros_lo = ref 0 and zeros_hi = ref 0 in
+      let half = n / 2 in
+      for i = 0 to half - 1 do
+        if s.[2 * i] = '\000' then incr zeros_lo;
+        if s.[(2 * i) + 1] = '\000' then incr zeros_hi
+      done;
+      (half >= 4 && !zeros_hi * 2 >= half && !zeros_lo * 10 <= half)
+      || (half >= 4 && !zeros_lo * 2 >= half && !zeros_hi * 10 <= half)
+    end
+
+let utf16_to_utf8 (s : string) : string =
+  let n = String.length s in
+  let little = Char.code s.[0] <> 0xFE in
+  let b = Buffer.create n in
+  let start =
+    if n >= 2 && ((Char.code s.[0] = 0xFF && Char.code s.[1] = 0xFE)
+                  || (Char.code s.[0] = 0xFE && Char.code s.[1] = 0xFF))
+    then 2 else 0
+  in
+  let unit_at k =
+    if k + 1 >= n then -1
+    else if little then Char.code s.[k] lor (Char.code s.[k + 1] lsl 8)
+    else (Char.code s.[k] lsl 8) lor Char.code s.[k + 1]
+  in
+  let i = ref start in
+  while !i + 1 < n do
+    let u = unit_at !i in
+    i := !i + 2;
+    if u >= 0xD800 && u <= 0xDBFF && !i + 1 < n then begin
+      let u2 = unit_at !i in
+      if u2 >= 0xDC00 && u2 <= 0xDFFF then begin
+        i := !i + 2;
+        Buffer.add_utf_8_uchar b
+          (Uchar.of_int (0x10000 + ((u - 0xD800) lsl 10) + (u2 - 0xDC00)))
+      end else Buffer.add_utf_8_uchar b (Uchar.of_int 0xFFFD)
+    end else if u >= 0xD800 && u <= 0xDFFF then
+      Buffer.add_utf_8_uchar b (Uchar.of_int 0xFFFD)
+    else Buffer.add_utf_8_uchar b (Uchar.of_int u)
+  done;
+  Buffer.contents b
+
+let strip_ansi (s : string) : string =
+  let n = String.length s in
+  let b = Buffer.create n in
+  let i = ref 0 in
+  while !i < n do
+    if s.[!i] = '\027' then begin
+      incr i;
+      if !i < n && s.[!i] = '[' then begin
+        incr i;
+        while !i < n && not (let c = Char.code s.[!i] in c >= 0x40 && c <= 0x7E) do
+          incr i
+        done;
+        if !i < n then incr i
+      end else if !i < n && s.[!i] = ']' then begin
+        incr i;
+        while
+          !i < n
+          && s.[!i] <> '\007'
+          && not (s.[!i] = '\027' && !i + 1 < n && s.[!i + 1] = '\\')
+        do
+          incr i
+        done;
+        if !i < n then
+          if s.[!i] = '\007' then incr i else i := !i + 2
+      end else if !i < n then incr i
+    end else begin
+      Buffer.add_char b s.[!i];
+      incr i
+    end
+  done;
+  Buffer.contents b
+
 let normalize_paste (s : string) : string =
+  let s = if looks_utf16 s then utf16_to_utf8 s else s in
+  let s = strip_ansi s in
   let b = Buffer.create (String.length s) in
   let n = String.length s in
   let i = ref 0 in

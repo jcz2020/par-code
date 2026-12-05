@@ -287,6 +287,18 @@ let composer_scrolls_long_line () =
   Alcotest.(check bool) "CJK scroll respects double width" true
     (Par_code_screen.text_width shown + 1 <= 21)
 
+let paste_normalization () =
+  let check name expected text =
+    Alcotest.(check string) name expected
+      (Par_code_screen.normalize_paste text)
+  in
+  check "crlf and cr" "a\nb\n" "a\r\nb\r";
+  check "ansi sgr stripped" "red" "\027[31mred\027[0m";
+  check "osc stripped" "hi" "\027]0;title\007hi";
+  check "utf16le ascii decoded" "hi" "\x68\x00\x69\x00";
+  check "utf16le bom cjk decoded" "你好" "\xFF\xFE\x60\x4F\x7D\x59";
+  check "plain chinese kept" "你好" "你好"
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -338,7 +350,9 @@ let () =
         [ Alcotest.test_case "cursor_split_keeps_cjk" `Quick
             cursor_split_keeps_cjk
         ; Alcotest.test_case "scrolls_long_line" `Quick
-            composer_scrolls_long_line ] )
+            composer_scrolls_long_line
+        ; Alcotest.test_case "paste_normalization" `Quick
+            paste_normalization ] )
     ; ( "status_hint",
         [ Alcotest.test_case "modal" `Quick test_hint_modal
         ; Alcotest.test_case "running" `Quick test_hint_running

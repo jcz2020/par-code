@@ -1,5 +1,18 @@
 # CHANGES
 
+## v0.18.6 — Resilient upgrades and cleaner pastes (released 2026-12-05)
+
+- **Upgrades retry transient downloads**: the Mac dogfood hit two network
+  failures in a row (a stalled connect, then EOF) and needed three manual runs.
+  Source archives and release assets are now retried up to three times with a
+  one-second pause; permanent errors still fail immediately with nothing
+  changed.
+- **Pasted text is cleaned before it reaches the model**: clipboard content from
+  some Mac apps arrives as UTF-16 (NULs alternate), and copied terminal output
+  carries ANSI/OSC escapes. `normalize_paste` now decodes UTF-16 (BOM or
+  alternating NULs), strips ANSI/OSC sequences, then normalizes CR/CRLF and
+  drops NULs — so a 27-line paste no longer reaches the model as fragments.
+
 ## v0.18.5 — Max mode can act, not just talk (released 2026-12-04)
 
 - Candidates are read-only by design (no two candidates may race the same

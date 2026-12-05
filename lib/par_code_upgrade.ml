@@ -349,6 +349,24 @@ let atomic_replace ~expected ~src ~dst =
    can still parse the final result. *)
 let info fmt = Printf.ksprintf (fun s -> Printf.eprintf "[info] %s\n%!" s) fmt
 
+(* v0.18.6: a flaky link used to abort the whole upgrade — the Mac dogfood hit
+   two transient failures (stalled connect, then EOF) before a third manual run
+   worked. Downloads are retried a few times with a short pause; permanent
+   errors (404, checksum mismatch) still fail immediately. *)
+let download_with_retries ~clock ~(attempts : int) ~(what : string)
+    (f : unit -> ('a, [> `Download_failed of string ]) result) =
+  let rec go n =
+    match f () with
+    | Ok v -> Ok v
+    | Error (`Download_failed msg) when n > 1 ->
+      info "%s failed (%s); retrying in 1s (%d attempt(s) left)" what msg (n - 1);
+      Eio.Time.sleep clock 1.0;
+      go (n - 1)
+    | Error e -> Error e
+  in
+  go (max 1 attempts)
+
+
 let mb bytes = float_of_int bytes /. (1024.0 *. 1024.0)
 
 (* What an upgrade request should do, decided without touching the network so
@@ -478,17 +496,19 @@ let install_from_source ~env ~sw ~net ~clock ~proc_mgr ~tag ~bin =
           | None -> info "  %.1f MB" (mb total)
         end in
       let* archive =
-        try
-          let (s, _, _, body) =
-            http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
-          if s = 200 then Ok body
-          else Error (`Download_failed
-            (Printf.sprintf "source archive for %s: HTTP %d" tag s))
-        with exn ->
-          Error (`Download_failed
-            (Printf.sprintf
-               "network error while downloading the source archive (%s)"
-               (Printexc.to_string exn)))
+        download_with_retries ~clock ~attempts:3 ~what:"source archive"
+          (fun () ->
+             try
+               let (s, _, _, body) =
+                 http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
+               if s = 200 then Ok body
+               else Error (`Download_failed
+                 (Printf.sprintf "source archive for %s: HTTP %d" tag s))
+             with exn ->
+               Error (`Download_failed
+                 (Printf.sprintf
+                    "network error while downloading the source archive (%s)"
+                    (Printexc.to_string exn))))
       in
       let archive_path = Filename.concat tmp "source.tar.gz" in
       let oc = open_out_bin archive_path in
@@ -599,16 +619,17 @@ let perform_upgrade_core ~env ~sw ?target () =
             | None -> info "  %.1f MB" (mb total)
           end in
         let* archive =
-          try
-            let (s, _, _, body) =
-              http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
-            if s = 200 then Ok body
-            else Error (`Download_failed (Printf.sprintf "%s: HTTP %d" asset s))
-          with exn ->
-            Error (`Download_failed
-              (Printf.sprintf
-                 "network error while downloading %s (%s) - nothing was changed, run it again"
-                 asset (Printexc.to_string exn)))
+          download_with_retries ~clock ~attempts:3 ~what:asset (fun () ->
+              try
+                let (s, _, _, body) =
+                  http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
+                if s = 200 then Ok body
+                else Error (`Download_failed (Printf.sprintf "%s: HTTP %d" asset s))
+              with exn ->
+                Error (`Download_failed
+                  (Printf.sprintf
+                     "network error while downloading %s (%s) - nothing was changed, run it again"
+                     asset (Printexc.to_string exn))))
         in
         info "downloaded %.1f MB" (mb (String.length archive));
         info "verifying checksum...";
