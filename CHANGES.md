@@ -1,5 +1,22 @@
 # CHANGES
 
+## Unreleased
+
+- **The TUI no longer spins or strands a turn on terminal EOF**: a detached
+  terminal makes Notty report `End` forever; the busy-state reader ignored it
+  and could generate thousands of zero-timeout polls per second. The
+  dogfood session `f1d923bf-4cd4-48b2-ac81-b89ca5e112cb` left two interrupted
+  invoke checkpoints, and macOS recorded 45,001 `par` wakeups in 9 seconds.
+  `End` now cancels the run and stops the screen, and both readers have a
+  per-pass event ceiling.
+- **A bad frame is no longer a silent blank screen**: control characters and
+  malformed UTF-8 are sanitized as codepoints, render failures are logged once,
+  and a dedicated error frame replaces the missing UI.
+- **Narrow layouts keep their chrome**: modal width follows the terminal, modal
+  height preserves both borders before adding body/footer rows, queued prompts
+  participate in the height budget, and the composer placeholder shortens
+  instead of clipping.
+
 ## v0.18.6 — Resilient upgrades and cleaner pastes (released 2026-12-05)
 
 - **Upgrades retry transient downloads**: the Mac dogfood hit two network

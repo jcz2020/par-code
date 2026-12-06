@@ -299,6 +299,53 @@ let paste_normalization () =
   check "utf16le bom cjk decoded" "你好" "\xFF\xFE\x60\x4F\x7D\x59";
   check "plain chinese kept" "你好" "你好"
 
+let notty_text_is_sanitized () =
+  Alcotest.(check string) "controls and malformed UTF-8 dropped"
+    "a    bcde"
+    (Par_code_screen.sanitize_text
+       ("a\tb\r\nc" ^ "\xC2\x80d\xFFe"));
+  Alcotest.(check (list string)) "wrapping drops C1 controls" [ "abcd" ]
+    (Par_code_screen.wrap_text ~cols:8 ("a\xC2\x80b\xC2\x9Cc" ^ "d"))
+
+let narrow_layout_budget () =
+  Alcotest.(check int) "narrow modal fits" 18
+    (Par_code_screen.modal_inner_width ~width:20);
+  Alcotest.(check int) "medium modal fits" 38
+    (Par_code_screen.modal_inner_width ~width:40);
+  Alcotest.(check int) "wide modal capped" 84
+    (Par_code_screen.modal_inner_width ~width:120);
+  Alcotest.(check (list int)) "queue leaves one body row"
+    [ 2; 1; 0; 5; 1 ]
+    (let h, c, q, m, b =
+       Par_code_screen.layout_heights ~height:12 ~input_h:1
+         ~header_wanted:true ~composer_wanted:true ~menu_wanted:6
+         ~queue_wanted:3
+     in
+     [ h; c; q; m; b ]);
+  Alcotest.(check (list int)) "normal terminal uses its spare rows"
+    [ 2; 1; 3; 6; 5 ]
+    (let h, c, q, m, b =
+       Par_code_screen.layout_heights ~height:20 ~input_h:1
+         ~header_wanted:true ~composer_wanted:true ~menu_wanted:6
+         ~queue_wanted:3
+     in
+     [ h; c; q; m; b ]);
+  Alcotest.(check (list int)) "tiny terminal keeps the composer visible"
+    [ 0; 0; 0; 2; 1 ]
+    (let h, c, q, m, b =
+       Par_code_screen.layout_heights ~height:6 ~input_h:1
+         ~header_wanted:true ~composer_wanted:true ~menu_wanted:6
+         ~queue_wanted:3
+     in
+     [ h; c; q; m; b ]);
+  Alcotest.(check string) "full placeholder fits"
+    "Ask anything \xc2\xb7 /help for commands"
+    (Par_code_screen.placeholder_text ~lead_w:2 ~width:40);
+  Alcotest.(check string) "short placeholder wins" "Ask anything"
+    (Par_code_screen.placeholder_text ~lead_w:2 ~width:20);
+  Alcotest.(check string) "minimal placeholder wins" "/help"
+    (Par_code_screen.placeholder_text ~lead_w:2 ~width:12)
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -352,7 +399,11 @@ let () =
         ; Alcotest.test_case "scrolls_long_line" `Quick
             composer_scrolls_long_line
         ; Alcotest.test_case "paste_normalization" `Quick
-            paste_normalization ] )
+            paste_normalization
+        ; Alcotest.test_case "notty_text_is_sanitized" `Quick
+            notty_text_is_sanitized
+        ; Alcotest.test_case "narrow_layout_budget" `Quick
+            narrow_layout_budget ] )
     ; ( "status_hint",
         [ Alcotest.test_case "modal" `Quick test_hint_modal
         ; Alcotest.test_case "running" `Quick test_hint_running

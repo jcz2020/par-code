@@ -23,6 +23,26 @@ val filter_items : query:string -> string list -> string list
 (** v0.18.4: the picker's typed filter — case-insensitive substring, empty
     query returns the list unchanged. *)
 
+val sanitize_text : string -> string
+(** Strip control codepoints and malformed UTF-8 before text reaches Notty. *)
+
+val modal_inner_width : width:int -> int
+(** Inner width of a modal/picker box; always fits within the terminal. *)
+
+val layout_heights :
+  height:int ->
+  input_h:int ->
+  header_wanted:bool ->
+  composer_wanted:bool ->
+  menu_wanted:int ->
+  queue_wanted:int ->
+  int * int * int * int * int
+(** Allocate (header, composer, queue, menu, body) rows without pushing the
+    input line or status bar off-screen. *)
+
+val placeholder_text : lead_w:int -> width:int -> string
+(** Pick the longest composer hint that fits the available width. *)
+
 val expand_paste_chips : pastes:(int * string) list -> string -> string * bool
 (** v0.18.3: replace [[paste #id · N lines]] chips with their text; the flag
     says whether anything was replaced (such a message skips the prompt

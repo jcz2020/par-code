@@ -258,6 +258,9 @@ type t = {
      50ms; repainting an unchanged frame made the TUI flicker on a phone, so a
      render only happens when this signature changes. *)
   mutable last_sig : string;
+  (* v0.18.7: keep the last frame-build error so a broken frame is visible and
+     logged once, instead of silently leaving the terminal blank. *)
+  mutable last_render_error : string;
   (* v0.15.7: previous frame's line count and body height, used to keep a
      scrolled-up viewport on the same transcript line while a stream or a
      resize changes the frame around it. *)
@@ -326,22 +329,33 @@ let create () : t =
     turn_active = false;
     queued = [];
     last_sig = "";
+    last_render_error = "";
     last_total = 0;
     last_body_h = 0 }
 
 (* Notty rejects control characters inside [I.string] (it raises on "\n"),
    and model output is full of them. Split runs on newlines into separate lines
    and drop the rest, so a multi-line run can never take the frame down. *)
+let displayable_uchar u =
+  let c = Uchar.to_int u in
+  c >= 0x20 && c <> 0x7f && not (c >= 0x80 && c <= 0x9f)
+
 let sanitize_text (s : string) : string =
   let b = Buffer.create (String.length s) in
-  String.iter
-    (fun c ->
-       match c with
-       | '\t' -> Buffer.add_string b "    "
-       | '\r' -> ()
-       | c when Char.code c < 0x20 || Char.code c = 0x7f -> ()
-       | c -> Buffer.add_char b c)
-    s;
+  let rec loop d =
+    match Uutf.decode d with
+    | `Uchar u ->
+      (match Uchar.to_int u with
+       | 0x09 -> Buffer.add_string b "    "
+       | 0x0d -> ()
+       | _ when displayable_uchar u -> Uutf.Buffer.add_utf_8 b u
+       | _ -> ());
+      loop d
+    | `Malformed _ -> loop d
+    | `End -> ()
+    | `Await -> ()
+  in
+  loop (Uutf.decoder ~encoding:`UTF_8 (`String s));
   Buffer.contents b
 
 (** One-line preview of a queued prompt for the dock. *)
@@ -382,6 +396,35 @@ let split_runs (runs : (string * Par_code_ui.style) list) :
    wrapper cannot disagree about where a column is. *)
 let display_width = Par_code_selection.width_of
 let text_width = Par_code_selection.text_width
+
+let modal_inner_width ~(width : int) : int =
+  max 1 (min 84 (max 1 (width - 2)))
+
+(* Allocate the flexible frame rows in one place. Input, status and the rule
+   are already reserved by [height - input_h - 2]; the remaining rows go to
+   header, composer, menu, queued prompts and transcript in that order. The
+   transcript keeps at least one row so a queued prompt on a tiny terminal can
+   never push the composer or status bar below the bottom edge. *)
+let layout_heights ~(height : int) ~(input_h : int) ~(header_wanted : bool)
+    ~(composer_wanted : bool) ~(menu_wanted : int) ~(queue_wanted : int) :
+    int * int * int * int * int =
+  let room = max 1 (height - input_h - 2) in
+  let header_h = if header_wanted && room >= 6 then 2 else 0 in
+  let composer_h =
+    if composer_wanted && room - header_h >= 4 then 1 else 0
+  in
+  let available = max 1 (room - header_h - composer_h) in
+  let menu_h = min (max 0 menu_wanted) (max 0 (available - 1)) in
+  let queue_h =
+    min (max 0 queue_wanted) (max 0 (available - menu_h - 1))
+  in
+  let body_h = max 1 (available - menu_h - queue_h) in
+  (header_h, composer_h, queue_h, menu_h, body_h)
+
+let placeholder_text ~(lead_w : int) ~(width : int) : string =
+  [ "Ask anything \xc2\xb7 /help for commands"; "Ask anything"; "/help" ]
+  |> List.find_opt (fun s -> lead_w + text_width s + 1 <= width)
+  |> Option.value ~default:""
 
 (** v0.15.7: the right edge of the status bar. A modal owns Esc, so the turn
     hint must not promise that Esc interrupts the run. *)
@@ -555,7 +598,7 @@ let wrap_runs ~(cols : int) (runs : (string * Par_code_ui.style) list) :
                    byte as a control character and raises — taking the whole
                    session down. Drop them, as [sanitize_text] drops C0. *)
                 ()
-              | `Uchar u ->
+              | `Uchar u when displayable_uchar u ->
                 let w = display_width u in
                 if !pw > 0 && !used + !pw + w > cols then begin
                   if is_no_start_char u && !last_cp <> "" then begin
@@ -575,7 +618,8 @@ let wrap_runs ~(cols : int) (runs : (string * Par_code_ui.style) list) :
                 Uutf.Buffer.add_utf_8 piece u;
                 pw := !pw + w;
                 last_cp := utf8_of u;
-                last_w := w)
+                last_w := w
+              | `Uchar _ -> ())
            () s);
       if Buffer.length piece > 0 then begin
         cur := (Buffer.contents piece, sty) :: !cur;
@@ -1896,7 +1940,6 @@ let frame (t : t) : Notty.image =
   let open Notty in
   let open Notty.I in
   let w, h = Notty_unix.Term.size t.term in
-  let status_h = 1 in
   (* Multi-line input (Alt+Enter inserts a newline): show at most six rows and
      keep the cursor's row in view. *)
   let input_lines =
@@ -1921,15 +1964,22 @@ let frame (t : t) : Notty.image =
      the status bar off the bottom, so you could not see what you typed. Room
      is handed out in order: input and status always, then header, composer,
      menu, and whatever is left is the body. *)
-  let room = max 1 (h - input_h - status_h - 1) in
-  let header_h = if t.header = "" || room < 6 then 0 else 2 in
-  let composer_h =
-    if t.composer_label = "" || room - header_h < 4 then 0 else 1
+  let menu_wanted = min 6 (List.length t.menu) in
+  let queue_wanted =
+    match t.queued with
+    | [] -> 0
+    | [ _ ] -> 2
+    | _ -> 3
   in
-  let menu_cap = max 0 (room - header_h - composer_h - 1) in
+  let header_h, composer_h, queue_h, menu_h, body_h =
+    layout_heights ~height:h ~input_h
+      ~header_wanted:(t.header <> "")
+      ~composer_wanted:(t.composer_label <> "")
+      ~menu_wanted ~queue_wanted
+  in
   let menu_rows =
     let n = List.length t.menu in
-    let visible = min 6 (min n menu_cap) in
+    let visible = min n menu_h in
     if visible <= 0 then []
     else begin
       let first = max 0 (min (t.menu_index - visible + 1) (n - visible)) in
@@ -1951,7 +2001,6 @@ let frame (t : t) : Notty.image =
                     ^ desc))))
     end
   in
-  let menu_h = List.length menu_rows in
   (* v0.15.6: prompts queued during a turn get a dock of their own above the
      composer. Two are shown in full, the rest as a count; Ctrl-U withdraws the
      newest before it is delivered. *)
@@ -1978,8 +2027,7 @@ let frame (t : t) : Notty.image =
               (I.string A.(fg lightblack)
                  (sanitize_text "   Ctrl-U withdraws the newest")) ]
   in
-  let queue_h = List.length queue_rows in
-  let body_h = max 1 (room - header_h - composer_h - menu_h - queue_h) in
+  let queue_rows = List.filteri (fun i _ -> i < queue_h) queue_rows in
   (* v0.15.4: a drag keeps adding to [scroll]; without a ceiling, scrolling
      past the top left a large value behind and the next drag down appeared
      stuck. Clamp before drawing. *)
@@ -2046,11 +2094,11 @@ let frame (t : t) : Notty.image =
       t.input = "" && t.editing && t.modal = None && t.picker = None
     in
     if placeholder then
+      let hint = placeholder_text ~lead_w:(text_width indent) ~width:w in
       I.hsnap ~align:`Left w
         (I.hcat
            [ I.string A.(fg green ++ st bold) (sanitize_text indent)
-             ; I.string A.(fg lightblack)
-                 (sanitize_text "Ask anything · /help for commands") ])
+             ; I.string A.(fg lightblack) (sanitize_text hint) ])
     else
     let rows =
       List.filteri
@@ -2148,7 +2196,7 @@ let frame (t : t) : Notty.image =
   in
   let body =
     let box ~title ~rows ~footer =
-      let inner_w = min (max 32 (w - 12)) 84 in
+      let inner_w = modal_inner_width ~width:w in
       let border l r =
         I.string A.(fg lightblack)
           (l ^ String.concat "" (List.init inner_w (fun _ -> "─")) ^ r)
@@ -2164,27 +2212,36 @@ let frame (t : t) : Notty.image =
             ; I.string A.(fg lightblack) "│" ]
       in
       let styled_row (s, sty) = row0 sty s in
-      (* A body taller than the window would be clipped mid-line by vsnap;
-         keep the head and say how much is left. *)
+      let rec take k l =
+        if k <= 0 then []
+        else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
+      in
+      (* Reserve the two borders first. A title may consume the remaining room
+         on a tiny terminal; separator, body and footer are added only when
+         there is space left, so vsnap never crops the frame itself. *)
+      let inner_h = max 0 (body_h - 2) in
+      let title = take inner_h title in
+      let after_title = inner_h - List.length title in
+      let show_separator = after_title >= 2 in
+      let after_separator = after_title - if show_separator then 1 else 0 in
+      let footer =
+        if after_separator >= 3 then take 1 footer else []
+      in
+      let cap = max 0 (after_separator - List.length footer) in
+      let n = List.length rows in
       let rows =
-        let cap = max 3 (body_h - 8) in
-        let n = List.length rows in
         if n <= cap then rows
-        else begin
-          let rec take k l =
-            if k <= 0 then []
-            else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
-          in
+        else if cap <= 1 then take cap rows
+        else
           take (cap - 1) rows
           @ [ ( Printf.sprintf "  … (%d more lines)" (n - cap + 1),
                 Par_code_ui.style ~dim:true () ) ]
-        end
       in
       let content =
         I.vcat
           (border "┌" "┐"
            :: List.map styled_row title
-           @ [ border "├" "┤" ]
+           @ (if show_separator then [ border "├" "┤" ] else [])
            @ List.map styled_row rows
            @ List.map styled_row footer
            @ [ border "└" "┘" ])
@@ -2219,7 +2276,7 @@ let frame (t : t) : Notty.image =
           [ ("  type to filter · ↑/↓ move · Enter select · Esc close",
              Par_code_ui.style ~dim:true ()) ]
     | Some m, _ ->
-      let inner_w = min (max 32 (w - 12)) 84 in
+      let inner_w = modal_inner_width ~width:w in
       let leading_spaces s =
         let n = ref 0 in
         while !n < String.length s && s.[!n] = ' ' do incr n done;
@@ -2647,13 +2704,46 @@ let frame_sig (t : t) : string =
     (t.modal <> None) t.editing sel t.select_mode
     (List.length t.queued) t.turn_active
 
+let render_error_frame (t : t) (exn : exn) : Notty.image =
+  let open Notty in
+  let w, h = Notty_unix.Term.size t.term in
+  let message =
+    sanitize_text ("TUI render failed: " ^ Printexc.to_string exn)
+  in
+  let inner_w = max 1 (w - 2) in
+  let lines = wrap_text ~cols:(max 8 inner_w) message in
+  let rec first n = function
+    | [] -> []
+    | _ when n <= 0 -> []
+    | x :: xs -> x :: first (n - 1) xs
+  in
+  let rows = first (max 1 (min h 6)) lines in
+  I.vcat
+    (List.map
+       (fun line ->
+          I.hsnap ~align:`Left inner_w
+            (I.string A.(fg red ++ st bold) line))
+       rows)
+  |> fun img -> I.pad ~l:1 ~t:0 ~r:1 img
+  |> fun img -> I.vsnap ~align:`Middle (max 1 h) img
+
 let render (t : t) =
   t.last_sig <- frame_sig t;
   (* v0.15.4: a SIGWINCH arriving mid-write interrupts the terminal write, and
      any frame-building fault is just a lost frame. Neither is worth the
-     session: clear the signature so the next pass repaints and carry on. *)
-  try Notty_unix.Term.image t.term (frame t)
-  with _ -> t.last_sig <- ""
+     session. Keep a visible diagnostic frame and log distinct failures once
+     so a bad transcript cannot turn into a silent blank terminal. *)
+  try
+    Notty_unix.Term.image t.term (frame t);
+    t.last_render_error <- ""
+  with exn ->
+    let message = Printexc.to_string exn in
+    if message <> t.last_render_error then
+      Printf.eprintf "[tui] render: %s\n%!" message;
+    t.last_render_error <- message;
+    t.last_sig <- "";
+    (try Notty_unix.Term.image t.term (render_error_frame t exn)
+     with _ -> ())
 
 (** During a turn the REPL's own reader is not running. This drains pending
     events and reports an interrupt key (Esc, or Ctrl-C) without touching the
@@ -2814,11 +2904,14 @@ let select_ready (fd : Unix.file_descr) (timeout : float) : bool =
     r <> []
   with Unix.Unix_error (Unix.EINTR, _, _) -> false
 
+let max_events_per_poll = 256
+
 let poll_interrupt ?(handle_keys = true) (t : t) : bool =
   if t.modal <> None then false
   else begin
     let read_fd, _ = Notty_unix.Term.fds t.term in
     let hit = ref false in
+    let drained = ref 0 in
     let page = 10 in
     (* v0.15.6: a modal opened by the turn itself takes over the keyboard; the
        ticker must stop reading so the two event loops cannot fight over the
@@ -2826,10 +2919,19 @@ let poll_interrupt ?(handle_keys = true) (t : t) : bool =
     let failed = ref false in
     while
       t.running && (not !failed) && t.modal = None
+      && !drained < max_events_per_poll
       && (Notty_unix.Term.pending t.term || select_ready read_fd 0.0)
     do
+      incr drained;
       (try
          (match Notty_unix.Term.event t.term with
+          | `End ->
+            (* A detached or closed terminal leaves [Notty.pending] true while
+               every read returns End. Treat it like an interrupt; ignoring it
+               spins thousands of times per second and strands the turn. *)
+            note_turn_interrupt t;
+            t.running <- false;
+            hit := true
           | `Key ((`Escape, _) as k) when not t.select_mode ->
             ignore k;
             hit := true
@@ -2918,7 +3020,13 @@ let pump (t : t) ~(tick : t -> unit) =
       if not (select_ready read_fd 0.004) then quiet := true
     done
   end;
-  while t.running && (Notty_unix.Term.pending t.term || select_ready read_fd 0.0) do
+  let drained = ref 0 in
+  while
+    t.running
+    && !drained < max_events_per_poll
+    && (Notty_unix.Term.pending t.term || select_ready read_fd 0.0)
+  do
+    incr drained;
     changed := true;
     (try
        match Notty_unix.Term.event t.term with

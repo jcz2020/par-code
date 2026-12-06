@@ -1,5 +1,19 @@
 # Decisions
 
+## [2026-12-07] TUI dogfood：终端 EOF 自旋、静默空帧与窄屏裁切
+
+**Tag**: Fix
+
+**变更前**: 会话 `f1d923bf-4cd4-48b2-ac81-b89ca5e112cb` 在长任务中留下两个未收尾的 durable invoke；系统诊断 `par_2026-12-05-023425_jcdeMacBook-Pro.wakeups_resource.diag` 记录 `par` 在 9 秒内产生 45,001 次 wakeup，约 5,290 次/秒。回合中的 `poll_interrupt` 把 Notty `End` 当作无事件忽略，但 `Term.pending` 在 EOF 后持续为真，循环没有退路。另有三个视觉缺陷：帧构建异常被静默吞掉后只剩空窗口；24–40 列终端里模态框使用固定最小宽度并被裁切，且纵向未给上下边框留足行；队列 Dock 未计入高度预算，可把输入框和状态栏挤出屏幕。
+
+**变更后**: `End` 在回合内等同终端断开，触发中断并停止 screen；`poll_interrupt` 与 `pump` 每轮最多消费 256 个事件。所有进入帧的文本按 UTF-8 codepoint 清洗，删除 malformed、C0、DEL 与 C1 控制符；帧异常每个不同错误只记录一次 stderr，并绘制可见的 `TUI render failed` 帧。新增统一高度分配函数，header/composer/menu/queue/body 不再超窗；模态框宽度限制在终端内，高度先保留上下边框，再按空间加入标题、分隔、正文与 footer；composer placeholder 会按宽度退回短文案。
+
+**原因**: EOF、异常帧和窄屏溢出都会让用户看到“卡死、空屏或崩溃”，但旧路径既没有退出条件也没有诊断信息。wakeup 报告把“看起来崩了”的会话与真实的忙循环、持久化断点对应起来，因此必须在事件循环和渲染边界同时修复。
+
+**影响范围**: `lib/par_code_screen.ml|.mli`、`test/test_par_code_screen.ml`、`CHANGES.md`、`lib/AGENTS.md`；无数据库 schema、配置字段、CLI 或版本号变更。
+
+**回退方式**: 回退本提交即可恢复旧的 reader/layout；若只需绕开 EOF 自旋，可单独恢复 `poll_interrupt` 的 `End` 分支与事件上限，不影响其余视觉修复。
+
 ## [2026-11-19] 真机截图三处缺陷：调研轮被 doom-loop 误杀、工具行画两行、中止提示打两遍
 
 **Tag**: Fix
