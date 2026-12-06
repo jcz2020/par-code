@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased
+## v0.18.7 — A TUI that survives EOF, resize and narrow screens (released 2026-12-06)
 
 - **The TUI no longer spins or strands a turn on terminal EOF**: a detached
   terminal makes Notty report `End` forever; the busy-state reader ignored it
