@@ -7,6 +7,25 @@ type session_info = {
   last_event_at : float;
 }
 
+let turn_count_key = "par_code_turn_count"
+
+let turn_count_of_conversation (conv : Types.conversation) : int =
+  match List.assoc_opt turn_count_key conv.metadata with
+  | Some (`Int n) when n >= 0 -> n
+  | _ ->
+    List.fold_left
+      (fun n (m : Types.message) ->
+         if m.role = Types.User then n + 1 else n)
+      0 conv.messages
+
+let with_turn_count (conv : Types.conversation) (turn_count : int) :
+    Types.conversation =
+  let metadata =
+    (turn_count_key, `Int (max 0 turn_count))
+    :: List.remove_assoc turn_count_key conv.metadata
+  in
+  { conv with metadata }
+
 let format_age ts =
   let now = Unix.gettimeofday () in
   let delta = now -. ts in

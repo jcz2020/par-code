@@ -1,4 +1,5 @@
 open Par_code_session
+open Par
 
 let with_captured_stderr f =
   let path = Filename.temp_file "test_stderr" ".log" in
@@ -62,6 +63,34 @@ let test_truncate_utf8_exact_boundary () =
   let cut = truncate_utf8 s 50 in
   Alcotest.(check bool) "result is valid UTF-8" true (String.is_valid_utf_8 cut);
   Alcotest.(check int) "cuts before the split character" 48 (String.length cut)
+
+let message role : Types.message =
+  { role; content_blocks = []; tool_calls = None; tool_call_id = None; name = None }
+
+let test_turn_count_fallback () =
+  let conv =
+    { Types.messages =
+        [ message Types.User; message Types.Assistant; message Types.User ];
+      metadata = [] }
+  in
+  Alcotest.(check int) "counts user messages" 2
+    (turn_count_of_conversation conv)
+
+let test_turn_count_roundtrip () =
+  let conv =
+    { Types.messages = [ message Types.User ];
+      metadata = [ ("other", `String "kept") ] }
+  in
+  let saved = with_turn_count conv 7 in
+  Alcotest.(check int) "metadata wins" 7
+    (turn_count_of_conversation saved);
+  Alcotest.(check (option string)) "other metadata preserved"
+    (Some "kept")
+    (match List.assoc_opt "other" saved.metadata with
+     | Some (`String s) -> Some s
+     | _ -> None);
+  Alcotest.(check int) "negative values clamp to zero" 0
+    (turn_count_of_conversation (with_turn_count conv (-3)))
 
 let test_migrate_legacy_scopes () =
   let path = Filename.temp_file "test_session_migration" ".db" in
@@ -163,6 +192,10 @@ let () =
       "truncate_utf8", [
         Alcotest.test_case "cjk_boundary"    `Quick test_truncate_utf8_cjk;
         Alcotest.test_case "exact_boundary"  `Quick test_truncate_utf8_exact_boundary;
+      ];
+      "turn_count", [
+        Alcotest.test_case "fallback_to_user_messages" `Quick test_turn_count_fallback;
+        Alcotest.test_case "metadata_roundtrip" `Quick test_turn_count_roundtrip;
       ];
       "migrate_legacy_scopes", [
         Alcotest.test_case "backfill_from_checkpoints" `Quick test_migrate_legacy_scopes;

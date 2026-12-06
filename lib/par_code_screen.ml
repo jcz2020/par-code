@@ -214,6 +214,8 @@ type t = {
   mutable submitted : string option;
   mutable editing : bool;          (* keys go to the input line *)
   mutable last_ctrl_c : float option;
+  (* Width-dependent chrome is rebuilt after SIGWINCH. *)
+  mutable on_resize : (unit -> unit) option;
   (* A terminal can deliver an escape sequence in several writes; when notty
      has already turned the leading ESC into a key, the rest arrives as text
      ([<65;83;39M for a mouse wheel). These two fields let the key handler
@@ -311,6 +313,7 @@ let create () : t =
     submitted = None;
     editing = false;
     last_ctrl_c = None;
+    on_resize = None;
     modal = None;
     modal_answer = None;
     cancel_requested = false;
@@ -1072,6 +1075,8 @@ let end_line (t : t) =
   end
 
 let set_status (t : t) (s : string) = t.status <- s
+
+let set_resize_hook (t : t) (f : (unit -> unit) option) = t.on_resize <- f
 
 (** v0.15.6: while a turn runs, the input line stays editable and Enter
     steers instead of submitting to the (idle) REPL reader. *)
@@ -2932,6 +2937,7 @@ let poll_interrupt ?(handle_keys = true) (t : t) : bool =
             note_turn_interrupt t;
             t.running <- false;
             hit := true
+          | `Resize _ -> Option.iter (fun f -> f ()) t.on_resize
           | `Key ((`Escape, _) as k) when not t.select_mode ->
             ignore k;
             hit := true
@@ -2952,8 +2958,7 @@ let poll_interrupt ?(handle_keys = true) (t : t) : bool =
              state machine during a turn, or every pasted newline is queued as
              a separate message. *)
           | `Paste `Start -> begin_paste t
-          | `Paste `End -> finish_paste t
-          | _ -> ())
+          | `Paste `End -> finish_paste t)
        with exn ->
          failed := true;
          Printf.eprintf "[tui] poll: %s\n%!" (Printexc.to_string exn))
@@ -3031,7 +3036,7 @@ let pump (t : t) ~(tick : t -> unit) =
     (try
        match Notty_unix.Term.event t.term with
     | `End -> t.running <- false
-    | `Resize _ -> ()
+    | `Resize _ -> Option.iter (fun f -> f ()) t.on_resize
     | `Key (k, mods) ->
       (match t.picker with
        | Some p ->

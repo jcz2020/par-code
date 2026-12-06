@@ -1,5 +1,19 @@
 # Decisions
 
+## [2026-12-07] 真实走查：resize 状态栏残留与恢复后 turn count 归零
+
+**Tag**: Fix
+
+**变更前**: 真实会话从 100×40 缩到 40×12 后，状态栏仍是宽屏时生成的完整字符串，被 Notty 在行尾裁成 `par-code │`。同一真实会话正常退出后通过 `-c` 恢复，`/session` 从退出前的 `Turns: 1` 变为 `Turns: 0`，因为 REPL 的 turn counter 只存在于进程内。
+
+**变更后**: `Par_code_screen` 新增 resize hook，Notty 的 `Resize` 事件在空闲 pump 和回合 ticker 中都会触发 REPL 按新宽度重建 header/status；新增 tmux `resize_test.sh` 防回归。会话 metadata 写入 `par_code_turn_count`，保存前先更新；旧会话无该字段时按 User 消息数回退推断。
+
+**原因**: 这两项都不是数据损坏，却会让恢复后的真实界面与操作前不一致。resize 场景只有实际缩放才能发现，turn count 只有跨进程恢复才能发现，因此都纳入真实走查回归。
+
+**影响范围**: `lib/par_code_screen.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_session.ml|.mli`、`test/test_par_code_session.ml`、`test/integration/lib/harness.sh`、`test/integration/repl/resize_test.sh`、`CHANGES.md`、AGENTS 索引；无 schema 或 CLI 变更。
+
+**回退方式**: 回退本提交即可；已有 `par_code_turn_count` metadata 不会影响旧版本读取。
+
 ## [2026-12-07] TUI dogfood：终端 EOF 自旋、静默空帧与窄屏裁切
 
 **Tag**: Fix

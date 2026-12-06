@@ -15,6 +15,13 @@ type session_info = {
 val format_age : float -> string
 (** Human-readable age string ("5m ago", "2h ago", "3d ago"). *)
 
+val turn_count_of_conversation : Types.conversation -> int
+(** Read the persisted par-code turn count, falling back to the number of user
+    messages for sessions saved before this metadata existed. *)
+
+val with_turn_count : Types.conversation -> int -> Types.conversation
+(** Store the current turn count in conversation metadata. *)
+
 val migrate_legacy_scopes : Sqlite3.db -> unit
 (** Backfill empty-scope conversations from checkpoints.project_id.
     Idempotent — no-op when no legacy rows exist. Called automatically

@@ -115,6 +115,9 @@ val set_composer_label : t -> string -> unit
 
 val set_status : t -> string -> unit
 
+val set_resize_hook : t -> (unit -> unit) option -> unit
+(** Rebuild width-dependent chrome after the terminal resizes. *)
+
 val set_turn_active : t -> bool -> unit
 (** v0.15.6: mark a turn as running. While it is, the input line stays
     editable and Enter queues the line instead of submitting to the REPL

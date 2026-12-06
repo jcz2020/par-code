@@ -67,6 +67,12 @@ tmux_capture() {
   tmux capture-pane -t "$SESSION_ID" -p 2>/dev/null
 }
 
+tmux_resize() {
+  local cols="$1" rows="$2"
+  tmux resize-window -t "$SESSION_ID" -x "$cols" -y "$rows"
+  sleep 0.3
+}
+
 tmux_kill() {
   [ -n "$SESSION_ID" ] && tmux kill-session -t "$SESSION_ID" 2>/dev/null || true
   SESSION_ID=""

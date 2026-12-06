@@ -277,14 +277,26 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      no longer opens with a banner line. *)
   ();
   let conv : Types.conversation option ref = ref (load_initial_conv ui rt resume) in
+  let turn_count =
+    ref
+      (match !conv with
+       | Some c -> Par_code_session.turn_count_of_conversation c
+       | None -> 0)
+  in
   (* (unreleased): exiting only rewrites the conversation when it changed since the
      last save. Every turn already saves; on a 620 MB conversation the
      redundant exit write cost ~5 s (measured on a phone). [conv] is replaced
      by a fresh record on every turn, so physical inequality is the dirty bit. *)
   let saved_conv : Types.conversation option ref = ref !conv in
   let save_conv () =
-    let _ = Runtime.save_conversation rt ?conversation:!conv ~scope () in
-    saved_conv := !conv
+    let conv_to_save =
+      Option.map
+        (fun c -> Par_code_session.with_turn_count c !turn_count)
+        !conv
+    in
+    conv := conv_to_save;
+    let _ = Runtime.save_conversation rt ?conversation:conv_to_save ~scope () in
+    saved_conv := conv_to_save
   in
   let save_conv_if_dirty () = if !conv != !saved_conv then save_conv () in
   let orphans = ref (Runtime.list_orphaned_invokes rt) in
@@ -292,7 +304,6 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   (match resume_hint !orphans with
    | Some line -> Par_code_ui.render_warning ui line
    | None -> ());
-  let turn_count = ref 0 in
   let session_id = ref None in
   let update_ctx () =
     let window =
@@ -315,6 +326,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      on every exit path (Ok/Error/exn) via Fun.protect. *)
   let in_flight_checkpoint = ref false in
   let cost = ref empty_cost in
+  Par_code_screen.set_resize_hook screen
+    (Some
+       (fun () ->
+         refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens));
   let last_plan_path : string option ref = ref None in
   let goal_feedback : string option ref = ref None in
   let invoke_start_time = ref 0.0 in
@@ -859,8 +874,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    if recovered_conv.Types.messages <> [] then begin
                      conv := Some (Par_code_payload.sanitize recovered_conv);
                      Par_code_ui.flush_markdown ui;
-                     save_conv ();
-                     incr turn_count
+                     incr turn_count;
+                     save_conv ()
                    end else Par_code_ui.flush_markdown ui;
                   (match Par_code_chain.cancel_outcome reason with
                    | Par_code_chain.Pause_goal ->
@@ -933,8 +948,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                  end;
                  if not !cost_precounted then cost := add_usage !cost resp.Types.usage;
                  consecutive_invoke_errors := 0;
-                save_conv ();
                 incr turn_count;
+                save_conv ();
                 if !session_id = None then begin
                   (try session_id := Some (Runtime.get_session_id rt) with _ -> ())
                 end;

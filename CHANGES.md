@@ -16,6 +16,11 @@
   height preserves both borders before adding body/footer rows, queued prompts
   participate in the height budget, and the composer placeholder shortens
   instead of clipping.
+- **Resize and resume keep state readable**: SIGWINCH now rebuilds the
+  width-dependent status bar, so shrinking no longer leaves a dangling
+  separator from the wider layout. Conversation metadata also persists the
+  completed turn count; resumed sessions show the same count instead of
+  resetting to zero.
 
 ## v0.18.6 — Resilient upgrades and cleaner pastes (released 2026-12-05)
 

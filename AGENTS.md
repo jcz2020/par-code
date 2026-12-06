@@ -15,7 +15,7 @@ par-code/
 ├── bin/              # Cmdliner CLI：main.ml 739 行，36 flag → bin/AGENTS.md
 ├── lib/              # 42 .ml + 27 .mli，~17k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
 ├── test/             # Alcotest 35 exe / 595 用例 → test/AGENTS.md
-│   └── integration/  # 13 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
+│   └── integration/  # 14 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
 ├── spike/            # Notty 探针，仍在编译
