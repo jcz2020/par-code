@@ -130,12 +130,23 @@ type render_cache = {
      the visible slice to notty images, and a mouse selection has to rewrite
      the runs of the selected cells before that. *)
   mutable rc_runs : (string * Par_code_ui.style) list list;
+  (* v0.18.8: [Capped] entries cache both the collapsed and the expanded
+     rendering; the flag says which one [rc_runs] holds. *)
+  mutable rc_expanded : bool;
 }
 
 type entry =
   | Line of Par_code_ui.image * render_cache
-  | Capped of Par_code_ui.image * render_cache
+  | Capped of capped
   | Tools of tool_block
+
+and capped = {
+  c_img : Par_code_ui.image;
+  c_cache : render_cache;
+  (* v0.18.8: the 60-line cap is a display default, not data loss: a tap (or
+     Ctrl-O) shows the whole image. *)
+  mutable c_expanded : bool;
+}
 
 and tool_block = {
   (* v0.18: the tool name travels with its line so the folded summary can say
@@ -805,7 +816,7 @@ let content_cols (t : t) = max 8 (width t - 2)
 (* v0.15.4: entries keep the SOURCE image plus a render cache keyed by column
    count, so changing the font size re-flows the transcript instead of
    clipping it. *)
-let fresh_cache () : render_cache = { rc_cols = -1; rc_runs = [] }
+let fresh_cache () : render_cache = { rc_cols = -1; rc_runs = []; rc_expanded = false }
 
 let append_raw (t : t) (img : Par_code_ui.image) =
   t.transcript <- t.transcript @ [ Line (img, fresh_cache ()) ]
@@ -848,10 +859,25 @@ let append (t : t) (img : Par_code_ui.image) =
    the cut. *)
 let max_lines_per_image = 60
 
+(* v0.18.8: how much of a capped entry to show. Expanded shows everything;
+   otherwise the last row is the "more" marker, so the entry still occupies at
+   most [max] rows. Returns (shown lines, hidden count). *)
+let capped_split ~(max : int) ~(expanded : bool) (lines : 'a list) :
+    'a list * int =
+  let n = List.length lines in
+  if expanded || n <= max then (lines, 0)
+  else
+    let rec take k l =
+      if k <= 0 then [] else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
+    in
+    (take (max - 1) lines, n - max + 1)
+
 let append_truncated (t : t) (img : Par_code_ui.image) =
   (* The cap is applied when the entry is drawn: line count depends on the
      width in use, so trimming here would bake in one width. *)
-  t.transcript <- t.transcript @ [ Capped (img, fresh_cache ()) ]
+  t.transcript <-
+    t.transcript
+    @ [ Capped { c_img = img; c_cache = fresh_cache (); c_expanded = false } ]
 
 let append_text (t : t) (s : string) =
   append t (Par_code_ui.text s)
@@ -885,6 +911,24 @@ let replace_tool_line (t : t) ~(key : string) ?(detail = None)
     | r :: rest -> t.tool_block <- List.rev (update r :: rest)
 
 let flush_tools (t : t) = commit_tools t
+
+(* v0.18.8: /sessions switches the conversation the model sees. The screen must
+   drop the old transcript at that point, or the user keeps reading one
+   session while sending to another. *)
+let reset_transcript (t : t) =
+  t.transcript <- [];
+  t.partial <- "";
+  t.tool_block <- [];
+  t.pending_expanded <- false;
+  t.sel <- None;
+  t.selecting <- false;
+  t.select_mode <- false;
+  t.scroll <- 0;
+  t.view <- None;
+  t.last_total <- 0;
+  t.last_body_h <- 0;
+  t.last_sig <- "";
+  t.last_key <- ""
 
 (* v0.15.1: the fold. Up to eight lines show as they are; longer runs keep the
    head and the tail with a count in the middle. Ctrl-O flips [bx_expanded] on
@@ -1089,15 +1133,21 @@ let block_layout ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
 let block_runs ~cols ~verbosity b = List.map fst (block_layout ~cols ~verbosity b)
 
 
+(* v0.18.8: a tap on a truncated entry reveals the rest. *)
+let toggle_capped (c : capped) =
+  c.c_expanded <- not c.c_expanded;
+  c.c_cache.rc_cols <- -1
+
 let toggle_last_block (t : t) =
   if t.tool_block <> [] then t.pending_expanded <- not t.pending_expanded
   else
     match
-      List.find_opt (function Tools _ -> true | Line _ | Capped _ -> false)
+      List.find_opt (function Tools _ | Capped _ -> true | Line _ -> false)
         (List.rev t.transcript)
     with
     | Some (Tools b) -> b.bx_expanded <- not b.bx_expanded
-    | _ -> ()
+    | Some (Capped c) -> toggle_capped c
+    | Some (Line _) | None -> ()
 
 (* v0.15.1: the streamed half line, replaced wholesale by the REPL on every
    chunk so the frame shows text as it arrives. *)
@@ -1175,9 +1225,6 @@ let set_activity (t : t) (s : string) = t.activity <- s
 
 let entry_runs ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
     (e : entry) : (string * Par_code_ui.style) list list =
-  let rec take k l =
-    if k <= 0 then [] else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
-  in
   match e with
   | Line (img, cache) ->
     if cache.rc_cols <> cols then begin
@@ -1185,22 +1232,25 @@ let entry_runs ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
       cache.rc_cols <- cols
     end;
     cache.rc_runs
-  | Capped (img, cache) ->
-    if cache.rc_cols <> cols then begin
-      let lines = frame_code_rows ~cols:(cols - 1) (to_notty_runs ~cols img) in
-      let n = List.length lines in
-      let kept =
-        if n <= max_lines_per_image then lines
-        else
-          take max_lines_per_image lines
-          @ to_notty_runs ~cols
-              (Par_code_ui.textf "… (%d more lines)"
-                 (n - max_lines_per_image))
+  | Capped c ->
+    if c.c_cache.rc_cols <> cols
+       || c.c_cache.rc_expanded <> c.c_expanded then begin
+      let lines = frame_code_rows ~cols:(cols - 1) (to_notty_runs ~cols c.c_img) in
+      let shown, hidden =
+        capped_split ~max:max_lines_per_image ~expanded:c.c_expanded lines
       in
-      cache.rc_runs <- kept;
-      cache.rc_cols <- cols
+      let kept =
+        if hidden <= 0 then shown
+        else
+          shown
+          @ to_notty_runs ~cols
+              (Par_code_ui.textf "… (%d more lines) · tap to expand" hidden)
+      in
+      c.c_cache.rc_runs <- kept;
+      c.c_cache.rc_cols <- cols;
+      c.c_cache.rc_expanded <- c.c_expanded
     end;
-    cache.rc_runs
+    c.c_cache.rc_runs
   | Tools b -> block_runs ~cols ~verbosity b
 
 (* v0.15.7: the streamed half line is part of what the viewport draws.
@@ -3031,7 +3081,7 @@ let copy_selection (t : t) =
    row opens only that call's excerpt; the line offset is kept so the caller
    can tell a row from the folded summary. *)
 let click_target (t : t) (line : int) :
-    [ `Tools of tool_block * int | `Pending of int | `None ] =
+    [ `Tools of tool_block * int | `Capped of capped | `Pending of int | `None ] =
   let cols = content_cols t in
   let rec scan off = function
     | [] ->
@@ -3047,7 +3097,8 @@ let click_target (t : t) (line : int) :
       if line < off + n then
         (match e with
          | Tools b -> `Tools (b, line - off)
-         | Line _ | Capped _ -> `None)
+         | Capped c -> `Capped c
+         | Line _ -> `None)
       else scan (off + n) rest
   in
   scan 0 t.transcript
@@ -3077,6 +3128,7 @@ let handle_click (t : t) ((x, y) : int * int) =
        (match click_target t line with
         | `Tools (b, off) ->
           click_block t ~set_expanded:(fun v -> b.bx_expanded <- v) b off
+        | `Capped c -> toggle_capped c
         | `Pending off ->
           let pb = pending_block t in
           click_block t ~set_expanded:(fun v -> t.pending_expanded <- v) pb off

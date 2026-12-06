@@ -84,8 +84,34 @@ let env () = !env_ref
 let run_shell_ref : (string list -> (int * string * string) option) option ref =
   ref None
 
+(* v0.18.8: the streaming flavour — stdout/stderr line callbacks and a cancel
+   probe — for the REPL's [!command] passthrough. *)
+type shell_stream_result = int * string * string * bool
+
+let run_shell_stream_ref :
+    (string list ->
+     on_line:([ `Stdout | `Stderr ] -> string -> unit) ->
+     cancelled:(unit -> bool) ->
+     shell_stream_result option)
+    option
+    ref =
+  ref None
+
 let run_shell (argv : string list) : (int * string * string) option =
   match !run_shell_ref with Some f -> f argv | None -> None
+
+let run_shell_stream (argv : string list)
+    ~(on_line : [ `Stdout | `Stderr ] -> string -> unit)
+    ~(cancelled : unit -> bool) : shell_stream_result option =
+  match !run_shell_stream_ref with
+  | Some f -> f argv ~on_line ~cancelled
+  | None ->
+    (match !run_shell_ref with
+     | Some f ->
+       (match f argv with
+        | Some (code, out, err) -> Some (code, out, err, false)
+        | None -> None)
+     | None -> None)
 let clock () = !clock_ref
 
 let make_persistence_service (cfg : Par_code_config.config) =
@@ -439,6 +465,16 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
         (fun argv ->
           Par_code_shell.run ~sw:(Runtime.cancellation_root rt)
             ~process_mgr ~cwd argv);
+    run_shell_stream_ref :=
+      Some
+        (fun argv ~on_line ~cancelled ->
+          Par_code_shell.run_streaming ~sw:(Runtime.cancellation_root rt)
+            ~process_mgr ~cwd ~on_line ~cancelled
+            ~sleep:(fun d ->
+              match !clock_ref with
+              | Some c -> (try Eio.Time.sleep c d with _ -> ())
+              | None -> Eio.Fiber.yield ())
+            argv);
     let git_tools = Par_code_git_tools.tools ~process_mgr in
     List.iter (fun (tb : Types.tool_binding) ->
       (match Runtime.register_tool rt

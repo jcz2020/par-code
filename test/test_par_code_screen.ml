@@ -418,6 +418,20 @@ let history_file_is_reversible () =
   Alcotest.(check (list string)) "blank lines are skipped" [ "a" ]
     (Par_code_screen.parse_history "\na\n\n")
 
+(* v0.18.8: a capped entry shows a marker row and can be expanded. *)
+let capped_split_reserves_a_marker () =
+  let lines = List.init 100 (fun i -> i) in
+  let shown, hidden = Par_code_screen.capped_split ~max:60 ~expanded:false lines in
+  Alcotest.(check int) "collapsed reserves the marker row" 59
+    (List.length shown);
+  Alcotest.(check int) "hidden includes the marker adjustment" 41 hidden;
+  let shown, hidden = Par_code_screen.capped_split ~max:60 ~expanded:true lines in
+  Alcotest.(check int) "expanded shows everything" 100 (List.length shown);
+  Alcotest.(check int) "expanded hides nothing" 0 hidden;
+  let shown, hidden = Par_code_screen.capped_split ~max:60 ~expanded:false [ 1 ] in
+  Alcotest.(check (list int)) "short entry untouched" [ 1 ] shown;
+  Alcotest.(check int) "short entry has no marker" 0 hidden
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -486,6 +500,8 @@ let () =
         [ Alcotest.test_case "enter_denies" `Quick modal_enter_denies
         ; Alcotest.test_case "scroll_clamps" `Quick modal_scroll_clamps
         ; Alcotest.test_case "box_capacity" `Quick modal_box_capacity
+        ; Alcotest.test_case "capped_split" `Quick
+            capped_split_reserves_a_marker
         ] )
     ; ( "history",
         [ Alcotest.test_case "navigation_steps" `Quick history_navigation_steps

@@ -78,28 +78,88 @@ let deny_reason (cmd : string) : string option =
 (** Run [argv] in [cwd] and capture its output. The command inherits the
     caller's stdin only if it asks for one; a passthrough command that needs a
     terminal is out of scope here. *)
-let run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
+let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
     ~(cwd : Eio.Fs.dir_ty Eio.Path.t) (argv : string list) :
     (int * string * string) option =
+  match run_streaming ~sw ~process_mgr ~cwd argv with
+  | None -> None
+  | Some (code, out, err, _cancelled) -> Some (code, out, err)
+
+(** v0.18.8: the same passthrough, but stdout/stderr arrive line by line while
+    the command runs. A [!command] used to show nothing until the process
+    ended, so a long build looked like a freeze; [cancelled] is polled while
+    waiting and sends SIGTERM (then SIGKILL after two seconds) to just this
+    child. [sleep] comes from the caller because this module has no clock.
+    Returns [(code, stdout, stderr, cancelled)]. *)
+    and run_streaming ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
+    ~(cwd : Eio.Fs.dir_ty Eio.Path.t)
+    ?(on_line : [ `Stdout | `Stderr ] -> string -> unit = fun _ _ -> ())
+    ?(cancelled : unit -> bool = fun () -> false)
+    ?(sleep : float -> unit = fun _ -> Eio.Fiber.yield ()) (argv : string list) :
+    (int * string * string * bool) option =
   match argv with
   | [] -> None
   | prog :: _ ->
     let out = Buffer.create 1024 in
     let err = Buffer.create 256 in
-    let attempt () =
-      let proc =
-        Eio.Process.spawn ~sw process_mgr
-          ~cwd
-          ~stdin:(Eio.Flow.string_source "")
-          ~stdout:(Eio.Flow.buffer_sink out)
-          ~stderr:(Eio.Flow.buffer_sink err)
-          argv
-      in
-      let status = Eio.Process.await proc in
-      let code = match status with `Exited n -> n | `Signaled _ -> 128 in
-      Some (code, Buffer.contents out, Buffer.contents err)
+    let feed buf tag (chunk : string) =
+      Buffer.add_string buf chunk;
+      String.split_on_char '\n' chunk |> List.iter (on_line tag)
     in
-    (try attempt ()
+    let read_all flow buf tag =
+      let chunk = Cstruct.create 4096 in
+      let rec go () =
+        match Eio.Flow.single_read flow chunk with
+        | 0 -> ()
+        | n ->
+          let bytes = Cstruct.to_bytes chunk in
+          feed buf tag (Bytes.sub_string bytes 0 n);
+          go ()
+        | exception End_of_file -> ()
+      in
+      go ()
+    in
+    let attempt () =
+      ignore sw;
+      Eio.Switch.run @@ fun sw2 ->
+      let out_r, out_w = Eio.Process.pipe ~sw:sw2 process_mgr in
+      let err_r, err_w = Eio.Process.pipe ~sw:sw2 process_mgr in
+      let proc =
+        Eio.Process.spawn ~sw:sw2 process_mgr ~cwd
+          ~stdin:(Eio.Flow.string_source "")
+          ~stdout:out_w ~stderr:err_w argv
+      in
+      (* The parent must let go of the write ends or the reader fibers never
+         see EOF and the command looks stuck after it actually exited. *)
+      Eio.Flow.close out_w;
+      Eio.Flow.close err_w;
+      Eio.Fiber.fork ~sw:sw2 (fun () -> read_all out_r out `Stdout);
+      Eio.Fiber.fork ~sw:sw2 (fun () -> read_all err_r err `Stderr);
+      let finished = ref false in
+      let was_cancelled = ref false in
+      Eio.Fiber.fork ~sw:sw2 (fun () ->
+          let grace = ref 0.0 in
+          while not !finished do
+            if cancelled () then begin
+              if not !was_cancelled then begin
+                was_cancelled := true;
+                Eio.Process.signal proc Sys.sigterm
+              end else if !grace >= 2.0 then begin
+                Eio.Process.signal proc Sys.sigkill;
+                grace := -1000.0
+              end;
+              grace := if !grace < 0.0 then !grace else !grace +. 0.05
+            end;
+            sleep 0.05
+          done);
+      let status = Eio.Process.await proc in
+      finished := true;
+      let code = match status with `Exited n -> n | `Signaled _ -> 128 in
+      (code, !was_cancelled)
+    in
+    (try
+       let code, was_cancelled = attempt () in
+       Some (code, Buffer.contents out, Buffer.contents err, was_cancelled)
      with
      | Eio.Cancel.Cancelled _ as ex -> raise ex
      | ex ->
@@ -115,4 +175,4 @@ let run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
          else if msg = "" then Printf.sprintf "cannot run %s" prog
          else msg
        in
-       Some (127, "", msg))
+       Some (127, Buffer.contents out, msg, false))

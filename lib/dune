@@ -4,7 +4,7 @@
  (wrapped false)
   (libraries par par.memory yojson eio eio_main mirage-crypto-rng.unix sqlite3 logs
              cohttp-eio tls-eio digestif uuidm domain-name notty-community.unix
-             uutf uucp))
+             uutf uucp cstruct))
 
 (rule
  (targets par_code_version.ml)

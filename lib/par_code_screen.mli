@@ -126,6 +126,15 @@ val replace_tool_line :
 val flush_tools : t -> unit
 (** Commit the collected tool lines to the transcript, folding long runs. *)
 
+val reset_transcript : t -> unit
+(** v0.18.8: drop the visible transcript (and any selection/scroll state) when
+    the REPL switches to another saved session, so the screen never shows one
+    conversation while the model holds another. *)
+
+val capped_split : max:int -> expanded:bool -> 'a list -> 'a list * int
+(** v0.18.8: rows to show for a capped entry and how many stay hidden. The
+    last row is reserved for the "more lines" marker when collapsed. *)
+
 val feed : t -> string -> unit
 (** Extend the line currently being streamed. *)
 

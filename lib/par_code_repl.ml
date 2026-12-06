@@ -242,6 +242,41 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   in
   (* v0.18: provider requests cancel natively, so this race is only used for
      the synchronous workflow start, which has no cancellation token. *)
+  (* v0.18.8: [!command] keeps the frame alive while it runs and lets Esc or
+     Ctrl-C stop just that child. The shell module has no clock, so the ticker
+     owns the timer and the render pass; output lines reach the transcript
+     from the command's own fiber and never paint directly. *)
+  let with_shell_progress f =
+    let cancel = ref false in
+    let finished = ref false in
+    (match Par_code_setup.clock () with
+     | Some clock ->
+       Eio.Fiber.fork
+         ~sw:(Par.Runtime.cancellation_root rt)
+         (fun () ->
+            let start = Unix.gettimeofday () in
+            while not !finished do
+              (try Eio.Time.sleep clock 0.15 with _ -> ());
+              if not !finished then
+                (try
+                   if
+                     Par_code_screen.poll_interrupt ~handle_keys:false screen
+                   then cancel := true;
+                   let elapsed = Unix.gettimeofday () -. start in
+                   Par_code_screen.set_busy screen
+                     (Printf.sprintf "[shell] %.1fs" elapsed);
+                   Par_code_screen.render screen
+                 with _ -> ())
+            done)
+     | None -> ());
+    Fun.protect
+      ~finally:(fun () ->
+        finished := true;
+        Par_code_screen.set_busy screen "")
+      (fun () -> f ~cancelled:(fun () -> !cancel))
+  in
+  (* v0.18: provider requests cancel natively, so this race is only used for
+     the synchronous workflow start, which has no cancellation token. *)
   let with_interrupt f =
     match Par_code_setup.clock () with
     | None -> Some (f ())
@@ -1164,22 +1199,40 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    cmd)
             | None ->
               (let started = Unix.gettimeofday () in
-               match Par_code_setup.run_shell argv with
+               let rendered = ref 0 in
+               let announced_truncation = ref false in
+               let on_line tag line =
+                 if String.trim line <> "" then
+                   if !rendered < 1000 then begin
+                     incr rendered;
+                     let prefix =
+                       match tag with `Stdout -> "  " | `Stderr -> "! "
+                     in
+                     Par_code_screen.append_text screen (prefix ^ line)
+                   end else if not !announced_truncation then begin
+                     announced_truncation := true;
+                     Par_code_screen.append_text screen
+                       "  … (more output not shown; see the command's own log)"
+                   end
+               in
+               let result =
+                 with_shell_progress (fun ~cancelled ->
+                     Par_code_setup.run_shell_stream argv ~on_line ~cancelled)
+               in
+               match result with
                | None ->
                  Par_code_ui.render_warning ui
                    "[shell] no process manager in this runtime"
-               | Some (code, out, err) ->
-                    let emit prefix text =
-                      String.split_on_char '\n' text
-                      |> List.iter (fun l ->
-                             if String.trim l <> "" then
-                               Par_code_ui.render_notice ui (prefix ^ l))
-                    in
-                    emit "" out;
-                    emit "! " err;
-                    Par_code_ui.render_notice ui
-                      (Printf.sprintf "[shell] %s \xe2\x86\x92 exit %d in %.1fs"
-                         cmd code (Unix.gettimeofday () -. started)))));
+               | Some (code, _out, _err, was_cancelled) ->
+                 let elapsed = Unix.gettimeofday () -. started in
+                 if was_cancelled then
+                   Par_code_ui.render_cancel ui
+                     (Printf.sprintf "[shell] %s \xe2\x86\x92 cancelled after %.1fs"
+                        cmd elapsed)
+                 else
+                   Par_code_ui.render_notice ui
+                     (Printf.sprintf "[shell] %s \xe2\x86\x92 exit %d in %.1fs"
+                        cmd code elapsed))));
         loop ()
       end
       else if trimmed.[0] = '/' then begin
@@ -1287,7 +1340,39 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                      | Ok (Some c) ->
                        conv := Some c;
                        session_id := Some full;
-                       turn_count := 0;
+                       turn_count :=
+                         Par_code_session.turn_count_of_conversation c;
+                       (* v0.18.8: the screen and the model must tell the same
+                          story. Drop the old transcript, mark the boundary,
+                          and replay the stored user/assistant text. *)
+                       Par_code_screen.reset_transcript screen;
+                       Par_code_ui.render_notice ui
+                         (Printf.sprintf
+                            "\xe2\x94\x80\xe2\x94\x80 session %s \xc2\xb7 %d messages "
+                            (String.sub full 0 (min 8 (String.length full)))
+                            (List.length c.Types.messages));
+                       List.iter
+                         (fun (m : Types.message) ->
+                            let text =
+                              List.filter_map
+                                (function
+                                  | Types.Text_block { text; _ } -> Some text
+                                  | _ -> None)
+                                m.content_blocks
+                              |> String.concat ""
+                            in
+                            if String.trim text <> "" then
+                              match m.role with
+                              | Types.User ->
+                                Par_code_ui.render ui
+                                  (Par_code_ui.textf "\xe2\x80\xba %s" text
+                                     ~style:
+                                       (Par_code_ui.style
+                                          ~fg:Par_code_ui.Green ~bold:true ()))
+                              | Types.Assistant ->
+                                Par_code_ui.render ui (Par_code_ui.text text)
+                              | Types.System | Types.Tool -> ())
+                         c.Types.messages;
                        Par_code_ui.render_success ui
                          (Printf.sprintf "session \xe2\x86\x92 %s (%d messages)"
                             (String.sub full 0 (min 8 (String.length full)))
