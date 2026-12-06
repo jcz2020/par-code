@@ -79,6 +79,11 @@ type modal = {
   title : string;
   body : (string * Par_code_ui.style) list;
   options : (string * string) list;  (* key, label *)
+  (* v0.18.8: a long diff or command can be taller than the box. The body
+     scrolls with PgUp/PgDn and the wheel; the footer says where it is. *)
+  mutable m_scroll : int;
+  mutable m_total : int;   (* body rows after wrapping *)
+  mutable m_visible : int; (* rows the box actually shows *)
 }
 
 (* v0.15.1: model picker — a list that scrolls, unlike a modal's one-key choice. *)
@@ -211,6 +216,9 @@ type t = {
   (* v0.15.1: where the history is persisted (set by [load_history]). *)
   mutable history_path : string option;
   mutable hist_pos : int option;
+  (* v0.18.8: the draft that was in the composer when history navigation
+     started, so Up/Down cannot silently destroy a multi-line prompt. *)
+  mutable hist_draft : (string * int) option;
   mutable submitted : string option;
   mutable editing : bool;          (* keys go to the input line *)
   mutable last_ctrl_c : float option;
@@ -224,6 +232,9 @@ type t = {
   mutable csi_drop : bool;
   mutable modal : modal option;
   mutable modal_answer : string option;
+  (* v0.18.8: absolute screen rows of the modal's option lines, so a tap can
+     answer the modal on a phone. Filled by the frame. *)
+  mutable modal_option_rows : (int * string) list;
   (* v0.15.7: a Ctrl-C inside a modal denies the tool and asks the turn's
      ticker to cancel the whole turn; the ticker consumes it. *)
   mutable cancel_requested : bool;
@@ -310,12 +321,14 @@ let create () : t =
     history = [];
     history_path = None;
     hist_pos = None;
+    hist_draft = None;
     submitted = None;
     editing = false;
     last_ctrl_c = None;
     on_resize = None;
     modal = None;
     modal_answer = None;
+    modal_option_rows = [];
     cancel_requested = false;
     picker = None;
     busy = "";
@@ -402,6 +415,32 @@ let text_width = Par_code_selection.text_width
 
 let modal_inner_width ~(width : int) : int =
   max 1 (min 84 (max 1 (width - 2)))
+
+(* v0.18.8: one budget for every box. Title rows are reserved first, then a
+   separator, then footer rows, and the rest belongs to the body. Keeping the
+   arithmetic here is what lets the picker ask for the real capacity instead
+   of assuming 12 rows and being cropped afterwards. *)
+let box_capacity ~(body_h : int) ~(title_h : int) ~(footer_h : int) :
+    int * bool * int * int =
+  let inner_h = max 0 (body_h - 2) in
+  let title = min (max 0 title_h) inner_h in
+  let after_title = inner_h - title in
+  let separator = after_title >= 2 in
+  let after_sep = after_title - if separator then 1 else 0 in
+  let footer = min (max 0 footer_h) after_sep in
+  let body = after_sep - footer in
+  (title, separator, footer, body)
+
+(* v0.18.8: where a scrolled body starts, clamped so the last page cannot be
+   scrolled past. *)
+let scroll_offset ~(scroll : int) ~(total : int) ~(visible : int) : int =
+  max 0 (min scroll (max 0 (total - visible)))
+
+(* v0.18.8: Enter follows the legend. Every approval-shaped modal offers "n";
+   Enter then means deny, as the footer promises. A modal without ["n"]
+   closes with no answer, which callers already read as deny/cancel. *)
+let modal_enter_answer ~(options : (string * string) list) : string option =
+  if List.mem_assoc "n" options then Some "n" else None
 
 (* Allocate the flexible frame rows in one place. Input, status and the rule
    are already reserved by [height - input_h - 2]; the remaining rows go to
@@ -1796,19 +1835,43 @@ let complete (t : t) =  let text = t.input in
 (* v0.15.1: prompt history survives restarts again (dropping the line
    interface took the old ~/.par/history loader with it). Newest first in
    memory, oldest first on disk. *)
+(* v0.18.8: one JSON string per line. The old format wrote the prompt raw and
+   split it again on load, so a multi-line prompt came back as several
+   entries. Old single-line files still parse: a line that is not a JSON
+   string is taken literally. *)
+let render_history_file (entries : string list) : string =
+  let lines =
+    List.map (fun l -> Yojson.Safe.to_string (`String l)) entries
+  in
+  match lines with [] -> "" | _ -> String.concat "\n" lines ^ "\n"
+
+let parse_history (text : string) : string list =
+  String.split_on_char '\n' text
+  |> List.filter_map (fun line ->
+         if String.trim line = "" then None
+         else
+           match Yojson.Safe.from_string line with
+           | `String s -> Some s
+           | _ -> Some line
+           | exception _ -> Some line)
+
 let save_history (t : t) =
   match t.history_path with
   | None -> ()
   | Some path ->
     (try
        let tmp = path ^ ".tmp" in
+       let entries =
+         List.rev (List.filteri (fun i _ -> i < 200) t.history)
+       in
        let oc = open_out tmp in
-       List.iter
-         (fun l -> output_string oc l; output_char oc '\n')
-         (List.rev (List.filteri (fun i _ -> i < 200) t.history));
+       output_string oc (render_history_file entries);
        close_out oc;
        Sys.rename tmp path
-     with _ -> ())
+     with exn ->
+       (* Not fatal, but not invisible either: a broken history file used to
+          look like the feature simply did not work. *)
+       Printf.eprintf "[tui] history save: %s\n%!" (Printexc.to_string exn))
 
 let load_history (t : t) ~(path : string) =
   t.history_path <- Some path;
@@ -1817,12 +1880,17 @@ let load_history (t : t) ~(path : string) =
     Fun.protect
       ~finally:(fun () -> close_in_noerr ic)
       (fun () ->
-         try
-           while true do
-             let l = input_line ic in
-             if String.trim l <> "" then t.history <- l :: t.history
-           done
-         with End_of_file -> ())
+         let text =
+           let b = Buffer.create 1024 in
+           (try
+              while true do
+                Buffer.add_string b (input_line ic);
+                Buffer.add_char b '\n'
+              done
+            with End_of_file -> ());
+           Buffer.contents b
+         in
+         t.history <- List.rev (parse_history text))
   with Sys_error _ -> ()
 
 let search_matches (t : t) (q : string) : string list =
@@ -1894,19 +1962,96 @@ let history_push (t : t) (line : string) =
     t.history <- List.filteri (fun i _ -> i < 200) t.history;
     save_history t
   end;
-  t.hist_pos <- None
+  t.hist_pos <- None;
+  t.hist_draft <- None
+
+(* v0.18.8: history navigation as a pure step so Up/Down can be tested
+    without a terminal. [pos] is the index into [history] (newest first);
+    [None] means the composer holds the draft, not history. *)
+let history_step ~(history : string list) ~(pos : int option) (delta : int) :
+    int option =
+  let n = List.length history in
+  if n = 0 then None
+  else
+    match pos with
+    | None -> if delta > 0 then Some 0 else None
+    | Some p ->
+      let p' = p + delta in
+      if p' < 0 then None else Some (min p' (n - 1))
+
+(* v0.18.8: a multi-line composer moves the cursor between lines with
+    Up/Down; [None] means the cursor is already on the boundary line, so the
+    caller may enter or leave history. Columns are display columns, so a CJK
+    or emoji line lines up. *)
+let cursor_line_col (s : string) (cursor : int) : int * int =
+  let cursor = min (max 0 cursor) (String.length s) in
+  let line = ref 0 and col = ref 0 in
+  for i = 0 to cursor - 1 do
+    if s.[i] = '\n' then begin incr line; col := 0 end else incr col
+  done;
+  (!line, !col)
+
+let offset_at_col (line : string) (want : int) : int =
+  let n = String.length line in
+  let i = ref 0 and w = ref 0 in
+  while !i < n && !w < want do
+    let k = min (utf8_char_len line !i) (n - !i) in
+    let cw = text_width (String.sub line !i k) in
+    if !w + cw > want then i := n
+    else begin
+      w := !w + cw;
+      i := !i + k
+    end
+  done;
+  min !i n
+
+let move_cursor_vertical (input : string) (cursor : int) (delta : int) :
+    int option =
+  let lines = String.split_on_char '\n' input in
+  let n_lines = List.length lines in
+  let line, col_bytes = cursor_line_col input cursor in
+  if delta < 0 && line = 0 then None
+  else if delta > 0 && line >= n_lines - 1 then None
+  else begin
+    let starts =
+      let start = ref 0 in
+      List.map
+        (fun l ->
+           let here = !start in
+           start := here + String.length l + 1;
+           here)
+        lines
+    in
+    let want =
+      let cur = List.nth lines line in
+      text_width (String.sub cur 0 (min col_bytes (String.length cur)))
+    in
+    let target = max 0 (min (n_lines - 1) (line + delta)) in
+    let target_line = List.nth lines target in
+    let offset = offset_at_col target_line want in
+    Some (List.nth starts target + offset)
+  end
 
 let history_move (t : t) (delta : int) =
-  let n = List.length t.history in
-  if n > 0 then begin
-    let pos =
-      match t.hist_pos with Some p -> p | None -> if delta > 0 then -1 else 0
-    in
-    let pos = max 0 (min (n - 1) (pos + delta)) in
-    t.hist_pos <- Some pos;
-    t.input <- List.nth t.history pos;
-    t.cursor <- String.length t.input
-  end
+  match history_step ~history:t.history ~pos:t.hist_pos delta with
+  | None ->
+    (match t.hist_draft with
+     | Some (text, cursor) ->
+       t.hist_draft <- None;
+       t.input <- text;
+       t.cursor <- cursor
+     | None -> ());
+    t.hist_pos <- None
+  | Some pos ->
+    (match t.hist_pos with
+     | None -> t.hist_draft <- Some (t.input, t.cursor)
+     | Some _ -> ());
+    (match List.nth_opt t.history pos with
+     | Some text ->
+       t.hist_pos <- Some pos;
+       t.input <- text;
+       t.cursor <- String.length text
+     | None -> ())
 
 (* ------------------------------------------------------------------ *)
 (* Frame                                                               *)
@@ -2221,18 +2366,14 @@ let frame (t : t) : Notty.image =
         if k <= 0 then []
         else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
       in
-      (* Reserve the two borders first. A title may consume the remaining room
-         on a tiny terminal; separator, body and footer are added only when
-         there is space left, so vsnap never crops the frame itself. *)
-      let inner_h = max 0 (body_h - 2) in
-      let title = take inner_h title in
-      let after_title = inner_h - List.length title in
-      let show_separator = after_title >= 2 in
-      let after_separator = after_title - if show_separator then 1 else 0 in
-      let footer =
-        if after_separator >= 3 then take 1 footer else []
+      (* v0.18.8: one capacity calculation for title, separator, footer and
+         body — the caller uses the same function to page the body. *)
+      let title_h, show_separator, footer_h, cap =
+        box_capacity ~body_h ~title_h:(List.length title)
+          ~footer_h:(List.length footer)
       in
-      let cap = max 0 (after_separator - List.length footer) in
+      let title = take title_h title in
+      let footer = take footer_h footer in
       let n = List.length rows in
       let rows =
         if n <= cap then rows
@@ -2251,15 +2392,29 @@ let frame (t : t) : Notty.image =
            @ List.map styled_row footer
            @ [ border "└" "┘" ])
       in
-      I.vsnap ~align:`Middle body_h (I.hsnap ~align:`Middle w content)
+      (* v0.18.8: a short box is centred in the body area; the offset lets the
+         frame turn a tapped row back into the option it painted. *)
+      let content_h = List.length title + (if show_separator then 1 else 0)
+                      + List.length rows + List.length footer + 2 in
+      let top_pad = max 0 ((body_h - content_h) / 2) in
+      (I.vsnap ~align:`Middle body_h (I.hsnap ~align:`Middle w content),
+       top_pad, title_h, show_separator, List.length rows)
     in
     match t.modal, t.picker with
     | None, None -> body
     | None, Some p ->
       let all = picker_items p in
       let total = List.length all in
-      let visible = min 12 total in
-      let first = max 0 (min (p.p_index - visible + 1) (total - visible)) in
+      (* v0.18.8: the box names the row budget; the picker must not assume it
+         can paint 12 rows and then be cropped. The selected row stays in the
+         window that actually fits. *)
+      let _, _, _, cap = box_capacity ~body_h ~title_h:1 ~footer_h:1 in
+      let visible = max 1 (min 12 (min total (max 1 cap))) in
+      let last = max 0 (total - 1) in
+      let p_index = min (max 0 p.p_index) last in
+      let first =
+        max 0 (min (p_index - visible + 1) (max 0 (total - visible)))
+      in
       let items =
         if total = 0 then
           [ ("   (no match)", Par_code_ui.style ~dim:true ()) ]
@@ -2267,19 +2422,22 @@ let frame (t : t) : Notty.image =
           List.filteri (fun i _ -> i >= first && i < first + visible) all
           |> List.mapi (fun j s ->
                  let i = first + j in
-                 ( (if i = p.p_index then " ▸ " else "   ") ^ s,
+                 ( (if i = p_index then " ▸ " else "   ") ^ s,
                    Par_code_ui.style ~bold:true () ))
       in
       let title =
         if p.p_query = "" then " " ^ p.p_title
         else Printf.sprintf " %s · filter: %s" p.p_title p.p_query
       in
-      box
-        ~title:[ (title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ()) ]
-        ~rows:items
-        ~footer:
-          [ ("  type to filter · ↑/↓ move · Enter select · Esc close",
-             Par_code_ui.style ~dim:true ()) ]
+      let img, _, _, _, _ =
+        box
+          ~title:[ (title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ()) ]
+          ~rows:items
+          ~footer:
+            [ ("  type to filter · ↑/↓ move · Enter select · Esc close",
+               Par_code_ui.style ~dim:true ()) ]
+      in
+      img
     | Some m, _ ->
       let inner_w = modal_inner_width ~width:w in
       let leading_spaces s =
@@ -2295,14 +2453,68 @@ let frame (t : t) : Notty.image =
         |> List.map (fun l -> (indent ^ l, sty))
       in
       let title_sty = Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true () in
-      let legend =
-        String.concat "   " (List.map (fun (k, label) -> k ^ ": " ^ label) m.options)
+      let title_rows = wrapped_with (m.title, title_sty) in
+      let body_rows = List.concat_map wrapped_with m.body in
+      (* v0.18.8: one row per option so a tap can answer, plus a hint row that
+         also reports the scroll position of a long body. *)
+      let option_rows =
+        List.map
+          (fun (k, label) ->
+             (Printf.sprintf "  [%s] %s" k label,
+              Par_code_ui.style ~bold:true ()))
+          m.options
       in
-      box
-        ~title:(wrapped_with (m.title, title_sty))
-        ~rows:(List.concat_map wrapped_with m.body)
-        ~footer:
-          (wrapped_with (legend, Par_code_ui.style ~dim:true ()))
+      let _, _, _, cap =
+        box_capacity ~body_h ~title_h:(List.length title_rows)
+          ~footer_h:(List.length option_rows + 1)
+      in
+      m.m_total <- List.length body_rows;
+      m.m_visible <- max 0 cap;
+      m.m_scroll <-
+        scroll_offset ~scroll:m.m_scroll ~total:m.m_total ~visible:m.m_visible;
+      let rec drop k l =
+        if k <= 0 then l else match l with [] -> [] | _ :: tl -> drop (k - 1) tl
+      in
+      let rec take k l =
+        if k <= 0 then []
+        else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
+      in
+      let shown = take m.m_visible (drop m.m_scroll body_rows) in
+      let hint =
+        if m.m_total <= m.m_visible then
+          "  [enter] deny · [esc] deny · ctrl-c cancels the turn"
+        else
+          Printf.sprintf "  lines %d-%d of %d · pgup/pgdn scroll"
+            (m.m_scroll + 1)
+            (m.m_scroll + List.length shown)
+            m.m_total
+      in
+      let footer =
+        option_rows @ [ (hint, Par_code_ui.style ~dim:true ()) ]
+      in
+      let img, top_pad, title_h, sep, body_used =
+        box ~title:title_rows ~rows:shown ~footer
+      in
+      (* The footer follows the title, separator and body rows. Only record
+         hit rows when the whole box fit; a cropped frame cannot map taps. *)
+      let title_h', sep', footer_h', _ =
+        box_capacity ~body_h ~title_h:(List.length title_rows)
+          ~footer_h:(List.length footer)
+      in
+      let content_h =
+        title_h' + (if sep' then 1 else 0) + body_used + footer_h' + 2
+      in
+      if content_h <= body_h then begin
+        let option_top =
+          header_h + top_pad + 1 + title_h + (if sep then 1 else 0)
+          + body_used
+        in
+        t.modal_option_rows <-
+          List.mapi
+            (fun i (k, _) -> (option_top + i, k))
+            m.options
+      end else t.modal_option_rows <- [];
+      img
   in
   let header =
     if header_h = 0 then I.empty
@@ -2412,6 +2624,10 @@ let toggle_select_mode (t : t) =
 
 (* v0.15.6: the echo a sent message leaves in the transcript, shared by the
    normal submit path and a steer sent during a turn. *)
+let answer_modal (t : t) (answer : string option) =
+  t.modal_answer <- answer;
+  t.modal <- None
+
 let echo_user_line (t : t) (line : string) =
   (if t.partial <> "" then end_line t);
   (if t.tool_block <> [] then flush_tools t);
@@ -2450,6 +2666,17 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
        end;
        t.modal_answer <- None;
        t.modal <- None
+     | `Enter, _ ->
+       (* v0.18.8: the footer says [Enter] deny; make Enter deny. *)
+       answer_modal t (modal_enter_answer ~options:modal.options)
+     | `Page `Up, _ ->
+       modal.m_scroll <-
+         scroll_offset ~scroll:(modal.m_scroll - 10) ~total:modal.m_total
+           ~visible:modal.m_visible
+     | `Page `Down, _ ->
+       modal.m_scroll <-
+         scroll_offset ~scroll:(modal.m_scroll + 10) ~total:modal.m_total
+           ~visible:modal.m_visible
      | _ ->
        let key =
          match k with
@@ -2461,11 +2688,9 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
        in
        (match key with
         | Some "" ->
-          t.modal_answer <- None;
-          t.modal <- None
+          answer_modal t None
         | Some k when List.mem_assoc k modal.options ->
-          t.modal_answer <- Some k;
-          t.modal <- None
+          answer_modal t (Some k)
         | _ -> ignore ctrl))
   | None, Some _ -> search_handle t k ~ctrl
   | None, None ->
@@ -2521,6 +2746,21 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
     | `Escape when t.menu <> [] ->
       t.menu <- [];
       t.menu_suppress <- true
+    | `Enter when List.mem `Meta mods ->
+      (* Alt+Enter: compose a multi-line message; Enter still submits. This
+         must come before the turn_active arm, or Alt+Enter during a turn
+         queues the line instead of inserting a newline. *)
+      put_back t "\n"
+    | `Enter
+      when t.input <> ""
+           && t.input.[String.length t.input - 1] = '\\' ->
+      (* shell-style continuation: a trailing backslash starts a new line,
+         for terminals/keyboards where Alt+Enter is awkward (a phone). It
+         also applies while a turn runs, where the Enter arm below would
+         otherwise queue it. *)
+      let len = String.length t.input in
+      t.input <- String.sub t.input 0 (len - 1) ^ "\n";
+      t.cursor <- String.length t.input
     | `Enter when t.turn_active ->
       let line = t.input in
       if String.trim line <> "" then begin
@@ -2541,33 +2781,22 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
           note_turn_interrupt t
         end else queue_prompt t expanded
       end
-    | `Enter when List.mem `Meta mods ->
-      (* Alt+Enter: compose a multi-line message; Enter still submits. *)
-      put_back t "\n"
     | `Enter ->
-      let len = String.length t.input in
-      if len > 0 && t.input.[len - 1] = '\\' then begin
-        (* shell-style continuation: a trailing backslash starts a new line,
-           for terminals/keyboards where Alt+Enter is awkward (a phone). *)
-        t.input <- String.sub t.input 0 (len - 1) ^ "\n";
-        t.cursor <- String.length t.input
-      end else begin
-        let line = t.input in
-        t.submitted <- Some (expand_pastes t line);
-        t.input <- "";
-        t.cursor <- 0;
-        t.editing <- false;
-        (* v0.15.4: a previous turn can end with an unfinished streamed line or
-           an uncommitted tool block (interrupt, provider error). Those render
-           *after* the transcript, so without this the new message appeared
-           above the tail of the old answer. Commit them first. *)
-        (if t.partial <> "" then end_line t);
-        (if t.tool_block <> [] then flush_tools t);
-        (* The frame owns the screen: once the input line clears, the message
-           the user just sent would be gone. Keep it in the transcript, the way
-           a shell keeps the command line it echoed. *)
-        echo_user_line t line
-      end
+      let line = t.input in
+      t.submitted <- Some (expand_pastes t line);
+      t.input <- "";
+      t.cursor <- 0;
+      t.editing <- false;
+      (* v0.15.4: a previous turn can end with an unfinished streamed line or
+         an uncommitted tool block (interrupt, provider error). Those render
+         *after* the transcript, so without this the new message appeared
+         above the tail of the old answer. Commit them first. *)
+      (if t.partial <> "" then end_line t);
+      (if t.tool_block <> [] then flush_tools t);
+      (* The frame owns the screen: once the input line clears, the message
+         the user just sent would be gone. Keep it in the transcript, the way
+         a shell keeps the command line it echoed. *)
+      echo_user_line t line
     | `Escape when t.select_mode ->
       t.select_mode <- false;
       t.sel <- None;
@@ -2589,8 +2818,14 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
     | `Arrow `Right -> move_right t
     | `Arrow `Up when List.mem `Shift mods -> t.scroll <- t.scroll + 1
     | `Arrow `Down when List.mem `Shift mods -> t.scroll <- max 0 (t.scroll - 1)
-    | `Arrow `Up -> history_move t 1
-    | `Arrow `Down -> history_move t (-1)
+    | `Arrow `Up ->
+      (match move_cursor_vertical t.input t.cursor (-1) with
+       | Some c -> t.cursor <- c
+       | None -> history_move t 1)
+    | `Arrow `Down ->
+      (match move_cursor_vertical t.input t.cursor 1 with
+       | Some c -> t.cursor <- c
+       | None -> history_move t (-1))
     | `Home when ctrl ->
       (* v0.18.9: jump the transcript, not the line, with Ctrl-Home. *)
       (match t.view with
@@ -2850,6 +3085,37 @@ let handle_click (t : t) ((x, y) : int * int) =
   | _ -> ()
 
 let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
+  (* v0.18.8: a modal or picker owns the pointer too. Previously a click or a
+     drag went straight to the transcript, so a tap could scroll or open a
+     tool block underneath the approval box. *)
+  match t.modal with
+  | Some modal -> begin
+      (match m with
+       | `Press (`Scroll `Up), _, _ ->
+         modal.m_scroll <-
+           scroll_offset ~scroll:(modal.m_scroll - 3) ~total:modal.m_total
+             ~visible:modal.m_visible
+       | `Press (`Scroll `Down), _, _ ->
+         modal.m_scroll <-
+           scroll_offset ~scroll:(modal.m_scroll + 3) ~total:modal.m_total
+             ~visible:modal.m_visible
+       | `Press `Left, (_, y), _ ->
+         (match List.assoc_opt y t.modal_option_rows with
+          | Some key -> answer_modal t (Some key)
+          | None -> ())
+       | _ -> ())
+    end
+  | None ->
+  match t.picker with
+  | Some p -> begin
+      let n = List.length (picker_items p) in
+      (match m with
+       | `Press (`Scroll `Up), _, _ -> p.p_index <- max 0 (p.p_index - 1)
+       | `Press (`Scroll `Down), _, _ ->
+         p.p_index <- min (max 0 (n - 1)) (p.p_index + 1)
+       | _ -> ())
+    end
+  | None ->
   match m with
   | `Press (`Scroll `Up), _, _ -> t.scroll <- t.scroll + 3
   | `Press (`Scroll `Down), _, _ -> t.scroll <- max 0 (t.scroll - 3)
@@ -3106,6 +3372,8 @@ let read_line (t : t) ~(prompt : string) : string option =
   t.skip_history_once <- false;
   t.pasting <- false;
   t.pending_expanded <- false;
+  t.hist_pos <- None;
+  t.hist_draft <- None;
   t.palette_requested <- false;
   t.menu <- [];
   t.menu_index <- 0;
@@ -3158,7 +3426,10 @@ let rec ask (t : t) ~(title : string) ~(body : string list)
 and ask_styled (t : t) ~(title : string)
     ~(body : (string * Par_code_ui.style) list)
     ~(options : (string * string) list) : string option =
-  t.modal <- Some { title; body; options };
+  t.modal <-
+    Some
+      { title; body; options; m_scroll = 0; m_total = 0; m_visible = 0 };
+  t.modal_option_rows <- [];
   t.modal_answer <- None;
   let rec loop () =
     if not t.running then None
@@ -3175,7 +3446,6 @@ and ask_styled (t : t) ~(title : string)
         end
   in
   loop ()
-
 
 (* Kill signals do not run [at_exit], so a SIGTERM used to leave the shell in
    raw mode with the alt screen still owned. The handler touches nothing but

@@ -346,6 +346,78 @@ let narrow_layout_budget () =
   Alcotest.(check string) "minimal placeholder wins" "/help"
     (Par_code_screen.placeholder_text ~lead_w:2 ~width:12)
 
+(* v0.18.8: approval modal semantics. *)
+let modal_enter_denies () =
+  let options = [ ("y", "run once"); ("a", "always"); ("n", "deny") ] in
+  Alcotest.(check (option string)) "enter denies" (Some "n")
+    (Par_code_screen.modal_enter_answer ~options);
+  Alcotest.(check (option string)) "enter closes when no deny key" None
+    (Par_code_screen.modal_enter_answer ~options:[ ("y", "yes") ])
+
+let modal_scroll_clamps () =
+  Alcotest.(check int) "clamps at the last page" 35
+    (Par_code_screen.scroll_offset ~scroll:99 ~total:50 ~visible:15);
+  Alcotest.(check int) "negative becomes zero" 0
+    (Par_code_screen.scroll_offset ~scroll:(-4) ~total:50 ~visible:15);
+  Alcotest.(check int) "short body cannot scroll" 0
+    (Par_code_screen.scroll_offset ~scroll:9 ~total:5 ~visible:15)
+
+let modal_box_capacity () =
+  let title, sep, footer, body =
+    Par_code_screen.box_capacity ~body_h:20 ~title_h:1 ~footer_h:2
+  in
+  Alcotest.(check (list int)) "title/sep/footer/body" [ 1; 1; 2; 14 ]
+    [ title; (if sep then 1 else 0); footer; body ];
+  let _, _, footer, body =
+    Par_code_screen.box_capacity ~body_h:4 ~title_h:1 ~footer_h:2
+  in
+  Alcotest.(check int) "tiny box keeps the footer row" 1 footer;
+  Alcotest.(check int) "tiny box has no body" 0 body
+
+(* v0.18.8: history navigation must not lose the draft. *)
+let history_navigation_steps () =
+  let history = [ "newest"; "older" ] in
+  Alcotest.(check (option int)) "up from draft enters newest" (Some 0)
+    (Par_code_screen.history_step ~history ~pos:None 1);
+  Alcotest.(check (option int)) "down from draft does nothing" None
+    (Par_code_screen.history_step ~history ~pos:None (-1));
+  Alcotest.(check (option int)) "up walks older" (Some 1)
+    (Par_code_screen.history_step ~history ~pos:(Some 0) 1);
+  Alcotest.(check (option int)) "up stops at oldest" (Some 1)
+    (Par_code_screen.history_step ~history ~pos:(Some 1) 1);
+  Alcotest.(check (option int)) "down returns to the draft" None
+    (Par_code_screen.history_step ~history ~pos:(Some 0) (-1));
+  Alcotest.(check (option int)) "empty history stays on the draft" None
+    (Par_code_screen.history_step ~history:[] ~pos:None 1)
+
+(* v0.18.8: Up/Down move between lines before they touch history. *)
+let multiline_cursor_moves_between_lines () =
+  Alcotest.(check (option int)) "first line up leaves history" None
+    (Par_code_screen.move_cursor_vertical "ab\ncd" 1 (-1));
+  Alcotest.(check (option int)) "last line down leaves history" None
+    (Par_code_screen.move_cursor_vertical "ab\ncd" 4 1);
+  Alcotest.(check (option int)) "down keeps the column" (Some 4)
+    (Par_code_screen.move_cursor_vertical "ab\ncd" 1 1);
+  Alcotest.(check (option int)) "up keeps the column" (Some 1)
+    (Par_code_screen.move_cursor_vertical "ab\ncd" 4 (-1));
+  Alcotest.(check (option int)) "cjk column is a display column" (Some 6)
+    (Par_code_screen.move_cursor_vertical "你\nabcdef" 3 1);
+  Alcotest.(check (option int)) "clamps to a short target line" (Some 10)
+    (Par_code_screen.move_cursor_vertical "abcdef\n你" 5 1)
+
+(* v0.18.8: the history file uses one JSON string per line, and old plain
+   files still load. *)
+let history_file_is_reversible () =
+  let entries = [ "first"; "two\nlines\twith \"quotes\""; "\\backslash" ] in
+  let text = Par_code_screen.render_history_file entries in
+  Alcotest.(check (list string)) "round trip" entries
+    (Par_code_screen.parse_history text);
+  Alcotest.(check (list string)) "legacy lines still load"
+    [ "old one"; "old two" ]
+    (Par_code_screen.parse_history "old one\nold two\n");
+  Alcotest.(check (list string)) "blank lines are skipped" [ "a" ]
+    (Par_code_screen.parse_history "\na\n\n")
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -409,6 +481,18 @@ let () =
         ; Alcotest.test_case "running" `Quick test_hint_running
         ; Alcotest.test_case "queue" `Quick test_hint_queue
         ; Alcotest.test_case "idle" `Quick test_hint_idle
+        ] )
+    ; ( "modal",
+        [ Alcotest.test_case "enter_denies" `Quick modal_enter_denies
+        ; Alcotest.test_case "scroll_clamps" `Quick modal_scroll_clamps
+        ; Alcotest.test_case "box_capacity" `Quick modal_box_capacity
+        ] )
+    ; ( "history",
+        [ Alcotest.test_case "navigation_steps" `Quick history_navigation_steps
+        ; Alcotest.test_case "multiline_cursor_moves" `Quick
+            multiline_cursor_moves_between_lines
+        ; Alcotest.test_case "file_is_reversible" `Quick
+            history_file_is_reversible
         ] )
     ; ( "scroll",
         [ Alcotest.test_case "anchor_keeps_top_line" `Quick

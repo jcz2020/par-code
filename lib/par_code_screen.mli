@@ -29,6 +29,37 @@ val sanitize_text : string -> string
 val modal_inner_width : width:int -> int
 (** Inner width of a modal/picker box; always fits within the terminal. *)
 
+val box_capacity : body_h:int -> title_h:int -> footer_h:int -> int * bool * int * int
+(** v0.18.8: (title rows, separator shown, footer rows, body rows) for a box of
+    [body_h] rows. The picker asks this for its real window instead of assuming
+    12 rows and being cropped afterwards. *)
+
+val scroll_offset : scroll:int -> total:int -> visible:int -> int
+(** Clamp a body scroll offset so the last page cannot be scrolled past. *)
+
+val modal_enter_answer : options:(string * string) list -> string option
+(** v0.18.8: Enter's answer for a modal. Every approval modal offers ["n"] and
+    Enter therefore denies, as the footer says; a modal without ["n"] returns
+    [None], which callers already treat as deny/cancel. *)
+
+val history_step : history:string list -> pos:int option -> int -> int option
+(** v0.18.8: one Up/Down step through prompt history. [pos] is an index into
+    [history] (newest first); [None] means the composer draft. [None] in the
+    result means the draft should be restored. *)
+
+val move_cursor_vertical : string -> int -> int -> int option
+(** v0.18.8: move the composer cursor one display line up/down while keeping
+    the column. [None] means the cursor is already on the first/last line, so
+    the caller may enter or leave history. *)
+
+val render_history_file : string list -> string
+(** Serialize history entries (oldest first) as one JSON string per line, so a
+    multi-line prompt survives a restart as one entry. *)
+
+val parse_history : string -> string list
+(** Parse a history file. JSON-string lines decode to their text; any other
+    non-empty line is treated as an entry from the pre-v0.18.8 format. *)
+
 val layout_heights :
   height:int ->
   input_h:int ->
