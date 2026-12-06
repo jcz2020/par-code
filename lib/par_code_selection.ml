@@ -9,23 +9,16 @@ type point = int * int
 type runs = (string * Par_code_ui.style) list
 type line = runs
 
-let width_of (u : Uchar.t) : int =
-  match Uucp.Break.tty_width_hint u with w when w > 0 -> w | _ -> 1
+(* v0.18.8: one width model for the whole program. Selection keeps its API so
+   callers do not change, but the arithmetic is [Par_code_text]'s: combining
+   marks and ZWJ take no column. *)
+let width_of = Par_code_text.width_of
 
-let text_width (s : string) : int =
-  let w = ref 0 in
-  let folder () _ (v : [ `Malformed of string | `Uchar of Uchar.t ]) =
-    match v with
-    | `Malformed _ -> ()
-    | `Uchar u -> w := !w + width_of u
-  in
-  ignore (Uutf.String.fold_utf_8 folder () s);
-  !w
+let text_width = Par_code_text.text_width
 
 (** UTF-8 codepoints, not bytes: "copied 7 characters" must match what the
     user sees when the text is Chinese. *)
-let char_count (s : string) : int =
-  Uutf.String.fold_utf_8 (fun n _ _ -> n + 1) 0 s
+let char_count = Par_code_text.char_count
 
 (** Order two points so the first is the start. *)
 let normalize (a : point) (b : point) : point * point =

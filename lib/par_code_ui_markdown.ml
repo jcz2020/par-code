@@ -304,19 +304,9 @@ let is_separator_cell c =
 let is_table_separator cells =
   cells <> [] && List.for_all is_separator_cell cells
 
-(* Display columns: CJK is two cells wide, combining marks are not handled. *)
-let display_width s =
-  let n = String.length s in
-  let rec loop i acc =
-    if i >= n then acc
-    else
-      let c = Char.code s.[i] in
-      if c < 0x80 then loop (i + 1) (acc + 1)
-      else if c < 0xE0 then loop (i + 2) (acc + 1)
-      else if c < 0xF0 then loop (i + 3) (acc + 2)
-      else loop (i + 4) (acc + 2)
-  in
-  loop 0 0
+(* Display columns: v0.18.8 delegates to the shared text model, so the table,
+   the composer and the selection agree (CJK two cells, combining marks zero). *)
+let display_width = Par_code_text.text_width
 
 let strip_inline s =
   let b = Buffer.create (String.length s) in

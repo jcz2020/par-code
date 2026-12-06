@@ -1,5 +1,24 @@
 # CHANGES
 
+## Unreleased
+
+- **Approval modals say what they do**: Enter denies as the footer promises,
+  PgUp/PgDn and the wheel scroll a long diff, option rows are tappable, and
+  the transcript underneath no longer receives clicks or drags.
+- **The composer keeps multi-line drafts**: Up/Down move between lines before
+  history, entering history saves the draft and leaving restores it, Alt+Enter
+  and a trailing backslash insert a newline during a turn, and the history file
+  is one JSON string per line so a multi-line prompt survives a restart.
+- **Commands stream and sessions switch cleanly**: `!command` shows output as
+  it arrives, Esc/Ctrl-C stop only that child, `/sessions` clears and replays
+  the selected conversation, and a capped entry can be expanded to its full
+  text.
+- **One text model and a cheaper frame**: `Par_code_text` owns widths and
+  grapheme clusters (combining marks, ZWJ emoji, flags), pickers and Ctrl-R
+  accept non-ASCII input, copying a code block drops its box, `@` completion
+  follows the cursor and includes dotfiles, and the transcript appends in O(1)
+  with only the visible entries laid out per frame.
+
 ## v0.18.7 — A TUI that survives EOF, resize and narrow screens (released 2026-12-06)
 
 - **The TUI no longer spins or strands a turn on terminal EOF**: a detached

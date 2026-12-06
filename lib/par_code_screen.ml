@@ -151,9 +151,14 @@ and capped = {
 and tool_block = {
   (* v0.18: the tool name travels with its line so the folded summary can say
      what is inside ("5 reads, 3 commands") instead of just how many rows.
-     v0.18.1: a row also carries the result excerpt [Ctrl-O] reveals. *)
+     v0.18.1: a row also carries the result excerpt [Ctrl-O] reveals.
+     v0.18.8: the laid-out runs are cached until the width, verbosity or a
+     row's state changes ([bx_rev]). *)
   bx_rows : tool_row list;
   mutable bx_expanded : bool;
+  mutable bx_rev : int;
+  mutable bx_cache_key : string;
+  mutable bx_cache_runs : (string * Par_code_ui.style) list list;
 }
 
 and tool_row = {
@@ -169,7 +174,18 @@ type t = {
   term : Notty_unix.Term.t;
   (* Oldest first. A turn's tool lines travel as one foldable entry so Ctrl-O
      can bring the hidden ones back without rebuilding the transcript. *)
-  mutable transcript : entry list;
+  mutable transcript : entry array;
+  (* v0.18.8: append is O(1) amortised and the frame materialises only the
+     visible rows. [heights] caches each entry's row count for the current
+     width and verbosity; [heights_scan_from] points at the first slot whose
+     height has not been computed for this configuration yet. *)
+  mutable t_used : int;
+  mutable heights : int array;
+  mutable heights_sum : int;
+  mutable heights_scan_from : int;
+  mutable heights_valid : bool;
+  mutable heights_cols : int;
+  mutable heights_verbosity : [ `Minimal | `Normal | `High ];
   mutable partial : string;               (* line being streamed *)
   (* v0.15.1: tool lines of the current turn, folded into one block when the
      answer arrives so a long tool sequence does not bury it. Each row carries
@@ -258,6 +274,9 @@ type t = {
   mutable menu : (string * string) list;
   mutable menu_index : int;
   mutable files : string list option;
+  (* v0.18.8: the @file index expires instead of living forever, so a file
+     created this session shows up without a restart. *)
+  mutable files_at : float option;
   (* Byte span of the @token the file menu is completing. *)
   mutable menu_token : (int * int) option;
   (* Set after accepting or dismissing the menu, so the refresh at the end of
@@ -302,7 +321,14 @@ let create () : t =
   in
   { term = Notty_unix.Term.create ~mouse:true ~bpaste:true ();
     saved_tty;
-    transcript = [];
+    transcript = [||];
+    t_used = 0;
+    heights = [||];
+    heights_sum = 0;
+    heights_scan_from = 0;
+    heights_valid = true;
+    heights_cols = -1;
+    heights_verbosity = `Normal;
     partial = "";
     tool_block = [];
     verbosity = `Normal;
@@ -346,6 +372,7 @@ let create () : t =
     menu = [];
     menu_index = 0;
     files = None;
+    files_at = None;
     menu_token = None;
     menu_suppress = false;
     search = None;
@@ -366,6 +393,11 @@ let create () : t =
 let displayable_uchar u =
   let c = Uchar.to_int u in
   c >= 0x20 && c <> 0x7f && not (c >= 0x80 && c <= 0x9f)
+
+let utf8_of_uchar (u : Uchar.t) : string =
+  let b = Buffer.create 4 in
+  Uutf.Buffer.add_utf_8 b u;
+  Buffer.contents b
 
 let sanitize_text (s : string) : string =
   let b = Buffer.create (String.length s) in
@@ -423,6 +455,8 @@ let split_runs (runs : (string * Par_code_ui.style) list) :
    wrapper cannot disagree about where a column is. *)
 let display_width = Par_code_selection.width_of
 let text_width = Par_code_selection.text_width
+let cluster_before = Par_code_text.cluster_before
+let cluster_after = Par_code_text.cluster_after
 
 let modal_inner_width ~(width : int) : int =
   max 1 (min 84 (max 1 (width - 2)))
@@ -818,14 +852,34 @@ let content_cols (t : t) = max 8 (width t - 2)
    clipping it. *)
 let fresh_cache () : render_cache = { rc_cols = -1; rc_runs = []; rc_expanded = false }
 
+(* v0.18.8: the transcript grows by doubling and appends do not copy it. *)
+let append_entry (t : t) (e : entry) =
+  if t.t_used >= Array.length t.transcript then begin
+    let cap = max 32 (max 1 (Array.length t.transcript * 2)) in
+    let next = Array.make cap e in
+    Array.blit t.transcript 0 next 0 t.t_used;
+    t.transcript <- next;
+    let h = Array.make cap (-1) in
+    Array.blit t.heights 0 h 0 t.t_used;
+    t.heights <- h
+  end;
+  t.transcript.(t.t_used) <- e;
+  t.heights.(t.t_used) <- -1;
+  t.t_used <- t.t_used + 1
+
+(* Any change that alters an existing entry's row count (expansion, resize,
+   verbosity) forces a recomputation on the next frame. *)
+let invalidate_heights (t : t) = t.heights_valid <- false
+
 let append_raw (t : t) (img : Par_code_ui.image) =
-  t.transcript <- t.transcript @ [ Line (img, fresh_cache ()) ]
+  append_entry t (Line (img, fresh_cache ()))
 
 (* v0.18.2: while a turn is still running the pending tool rows were drawn
    un-folded, so a 20-call turn flooded the screen until the answer started.
    Render the pending block through the same fold as a committed one. *)
 let pending_block (t : t) : tool_block =
-  { bx_rows = t.tool_block; bx_expanded = t.pending_expanded }
+  { bx_rows = t.tool_block; bx_expanded = t.pending_expanded; bx_rev = 0;
+    bx_cache_key = ""; bx_cache_runs = [] }
 
 let commit_tools (t : t) =
   if t.tool_block <> [] then begin
@@ -833,8 +887,10 @@ let commit_tools (t : t) =
     t.tool_block <- [];
     t.pending_expanded <- false;
     t.activity <- "";
-    t.transcript <-
-      t.transcript @ [ Tools { bx_rows = rows; bx_expanded = false } ]
+    append_entry t
+      (Tools
+         { bx_rows = rows; bx_expanded = false; bx_rev = 0;
+           bx_cache_key = ""; bx_cache_runs = [] })
   end
 
 (* v0.15.4: anything appended to the transcript (a notice, a warning, an
@@ -875,9 +931,8 @@ let capped_split ~(max : int) ~(expanded : bool) (lines : 'a list) :
 let append_truncated (t : t) (img : Par_code_ui.image) =
   (* The cap is applied when the entry is drawn: line count depends on the
      width in use, so trimming here would bake in one width. *)
-  t.transcript <-
-    t.transcript
-    @ [ Capped { c_img = img; c_cache = fresh_cache (); c_expanded = false } ]
+  append_entry t
+    (Capped { c_img = img; c_cache = fresh_cache (); c_expanded = false })
 
 let append_text (t : t) (s : string) =
   append t (Par_code_ui.text s)
@@ -899,16 +954,18 @@ let append_tool_line (t : t) ~(name : string) ~(key : string)
 let replace_tool_line (t : t) ~(key : string) ?(detail = None)
     (img : Par_code_ui.image) =
   let update r = { r with tr_img = img; tr_detail = detail } in
-  if key <> "" && List.exists (fun r -> r.tr_key = key) t.tool_block then
+  if key <> "" && List.exists (fun r -> r.tr_key = key) t.tool_block then begin
     t.tool_block <-
-      List.map (fun r -> if r.tr_key = key then update r else r) t.tool_block
-  else
+      List.map (fun r -> if r.tr_key = key then update r else r) t.tool_block;
+    invalidate_heights t
+  end else
     match List.rev t.tool_block with
     | [] ->
       t.tool_block <-
         [ { tr_key = key; tr_name = ""; tr_img = img; tr_detail = detail;
             tr_open = false } ]
-    | r :: rest -> t.tool_block <- List.rev (update r :: rest)
+    | r :: rest ->
+      t.tool_block <- List.rev (update r :: rest)
 
 let flush_tools (t : t) = commit_tools t
 
@@ -916,7 +973,10 @@ let flush_tools (t : t) = commit_tools t
    drop the old transcript at that point, or the user keeps reading one
    session while sending to another. *)
 let reset_transcript (t : t) =
-  t.transcript <- [];
+  t.t_used <- 0;
+  t.heights_sum <- 0;
+  t.heights_scan_from <- 0;
+  t.heights_valid <- true;
   t.partial <- "";
   t.tool_block <- [];
   t.pending_expanded <- false;
@@ -1132,6 +1192,20 @@ let block_layout ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
 
 let block_runs ~cols ~verbosity b = List.map fst (block_layout ~cols ~verbosity b)
 
+(* v0.18.8: laying out a tool block used to run on every frame for every
+   block in the transcript. The result only changes with the width, the
+   density, or a row/expansion toggle, all of which bump [bx_rev]. *)
+let block_runs_cached ~cols ~verbosity (b : tool_block) =
+  let v = match verbosity with `Minimal -> 0 | `Normal -> 1 | `High -> 2 in
+  let key = Printf.sprintf "%d|%d|%d" cols v b.bx_rev in
+  if b.bx_cache_key <> key then begin
+    b.bx_cache_runs <- block_runs ~cols ~verbosity b;
+    b.bx_cache_key <- key
+  end;
+  b.bx_cache_runs
+
+let touch_block (b : tool_block) = b.bx_rev <- b.bx_rev + 1
+
 
 (* v0.18.8: a tap on a truncated entry reveals the rest. *)
 let toggle_capped (c : capped) =
@@ -1140,14 +1214,23 @@ let toggle_capped (c : capped) =
 
 let toggle_last_block (t : t) =
   if t.tool_block <> [] then t.pending_expanded <- not t.pending_expanded
-  else
-    match
-      List.find_opt (function Tools _ | Capped _ -> true | Line _ -> false)
-        (List.rev t.transcript)
-    with
-    | Some (Tools b) -> b.bx_expanded <- not b.bx_expanded
-    | Some (Capped c) -> toggle_capped c
+  else begin
+    let rec find i =
+      if i < 0 then None else match t.transcript.(i) with
+      | Tools b -> Some (Tools b)
+      | Capped c -> Some (Capped c)
+      | Line _ -> find (i - 1)
+    in
+    match find (t.t_used - 1) with
+    | Some (Tools b) ->
+      b.bx_expanded <- not b.bx_expanded;
+      touch_block b;
+      invalidate_heights t
+    | Some (Capped c) ->
+      toggle_capped c;
+      invalidate_heights t
     | Some (Line _) | None -> ()
+  end
 
 (* v0.15.1: the streamed half line, replaced wholesale by the REPL on every
    chunk so the frame shows text as it arrives. *)
@@ -1251,7 +1334,7 @@ let entry_runs ~cols ~(verbosity : [ `Minimal | `Normal | `High ])
       c.c_cache.rc_expanded <- c.c_expanded
     end;
     c.c_cache.rc_runs
-  | Tools b -> block_runs ~cols ~verbosity b
+  | Tools b -> block_runs_cached ~cols ~verbosity b
 
 (* v0.15.7: the streamed half line is part of what the viewport draws.
    Leaving it out of [line_count] made the scroll ceiling too small whenever a
@@ -1262,15 +1345,39 @@ let partial_runs (t : t) ~(cols : int) :
   if t.partial = "" then []
   else frame_code_rows ~cols:(cols - 1) (to_notty_runs ~cols (Par_code_ui.text t.partial))
 
+(* v0.18.8: per-entry row counts for the current width and density. New
+   entries extend the scan; a resize, a density change or an expansion forces
+   one full pass. The frame then touches only the entries the viewport shows. *)
+let ensure_heights (t : t) =
+  let cols = content_cols t in
+  if
+    (not t.heights_valid) || cols <> t.heights_cols
+    || t.heights_verbosity <> t.verbosity
+  then begin
+    t.heights_cols <- cols;
+    t.heights_verbosity <- t.verbosity;
+    t.heights_scan_from <- 0;
+    t.heights_sum <- 0;
+    t.heights_valid <- true
+  end;
+  for i = t.heights_scan_from to t.t_used - 1 do
+    let h =
+      List.length
+        (entry_runs ~cols ~verbosity:t.verbosity t.transcript.(i))
+    in
+    t.heights.(i) <- h;
+    t.heights_sum <- t.heights_sum + h
+  done;
+  t.heights_scan_from <- t.t_used
+
 let line_count (t : t) =
   let cols = content_cols t in
-  List.fold_left
-    (fun acc e -> acc + List.length (entry_runs ~cols ~verbosity:t.verbosity e))
-    0 t.transcript
+  ensure_heights t;
+  t.heights_sum
   + (if t.tool_block = [] then 0
      else
        List.length
-         (block_runs ~cols ~verbosity:t.verbosity (pending_block t)))
+         (block_runs_cached ~cols ~verbosity:t.verbosity (pending_block t)))
   + List.length (partial_runs t ~cols)
 
 (* v0.15.7: when the frame gains or loses lines, a viewport that is scrolled
@@ -1542,44 +1649,20 @@ let finish_paste (t : t) =
   end
 
 (* v0.18.4: the composer used to split the character under the cursor by one
-   byte. With a CJK input method that byte is the first byte of a 3-byte
-   codepoint: sanitize_text dropped it and the following two bytes, so the
-   character the user just typed vanished and the line "deformed". Split on
-   UTF-8 boundaries and place the cursor only on one. *)
-let utf8_char_len (s : string) (i : int) : int =
-  let b = Char.code s.[i] in
-  if b < 0xC0 then 1
-  else if b < 0xE0 then 2
-  else if b < 0xF0 then 3
-  else 4
+   byte. v0.18.8 moved every composer operation (moves, deletion, wrapping)
+   to [Par_code_text]'s grapheme clusters, so this byte-level helper is gone. *)
 
 let cursor_split (input : string) (cursor : int) : string * string * string =
   let n = String.length input in
-  let cursor = min (max 0 cursor) n in
-  let c = ref cursor in
-  while !c > 0 && !c < n && Char.code input.[!c] land 0xC0 = 0x80 do
-    decr c
-  done;
-  let cursor = !c in
+  let cursor = Par_code_text.cluster_start_at input (min (max 0 cursor) n) in
   let after = String.sub input cursor (n - cursor) in
   if after = "" then (String.sub input 0 cursor, " ", "")
   else
-    let k = min (utf8_char_len after 0) (String.length after) in
+    let k = cluster_after input cursor - cursor in
     ( String.sub input 0 cursor,
       String.sub after 0 k,
       String.sub after k (String.length after - k) )
 
-let utf8_prev (s : string) (i : int) : int =
-  let j = ref (i - 1) in
-  while !j > 0 && Char.code s.[!j] land 0xC0 = 0x80 do
-    decr j
-  done;
-  !j
-
-(* Keep the cursor on screen when the typed line gets longer than the
-   composer: return the tail of [before] that still leaves room for [cur],
-   prefixed with an ellipsis when something was dropped. Long single-line
-   input used to be clipped at the right edge with the cursor off-screen. *)
 let scroll_before ~(avail : int) ~(before : string) ~(cur : string) : string * bool =
   let bw = text_width before and cw = text_width cur in
   if bw + cw <= avail then (before, false)
@@ -1588,7 +1671,7 @@ let scroll_before ~(avail : int) ~(before : string) ~(cur : string) : string * b
     let start = ref (String.length before) and total = ref 0 in
     let go = ref true in
     while !go && !start > 0 do
-      let p = utf8_prev before !start in
+      let p = cluster_before before !start in
       let cw = text_width (String.sub before p (!start - p)) in
       if !total + cw > room then go := false
       else begin
@@ -1603,7 +1686,7 @@ let prefix_within (s : string) (max_w : int) : string =
   let n = String.length s in
   let i = ref 0 and total = ref 0 and stop = ref false in
   while not !stop && !i < n do
-    let k = min (utf8_char_len s !i) (n - !i) in
+    let k = cluster_after s !i - !i in
     let w = text_width (String.sub s !i k) in
     if !total + w > max_w then stop := true
     else begin
@@ -1615,12 +1698,12 @@ let prefix_within (s : string) (max_w : int) : string =
 
 let delete_back (t : t) =
   if t.cursor > 0 then begin
-    (* step back one UTF-8 codepoint, not one byte *)
-    let i = ref (t.cursor - 1) in
-    while !i > 0 && Char.code t.input.[!i] land 0xC0 = 0x80 do decr i done;
-    t.input <- String.sub t.input 0 !i
+    (* v0.18.8: step back one grapheme cluster, so a combining accent, a ZWJ
+       emoji or a flag is removed whole. *)
+    let i = cluster_before t.input t.cursor in
+    t.input <- String.sub t.input 0 i
                ^ String.sub t.input t.cursor (String.length t.input - t.cursor);
-    t.cursor <- !i
+    t.cursor <- i
   end
 
 (* v0.15.1: word-wise motion/editing, the Ctrl-Left / Alt-Backspace habits a
@@ -1661,29 +1744,17 @@ let delete_word_forward (t : t) =
 
 let delete_forward (t : t) =
   if t.cursor < String.length t.input then begin
-    let j = ref (t.cursor + 1) in
-    while !j < String.length t.input && Char.code t.input.[!j] land 0xC0 = 0x80 do
-      incr j
-    done;
+    let j = cluster_after t.input t.cursor in
     t.input <- String.sub t.input 0 t.cursor
-               ^ String.sub t.input !j (String.length t.input - !j)
+               ^ String.sub t.input j (String.length t.input - j)
   end
 
 let move_left (t : t) =
-  if t.cursor > 0 then begin
-    let i = ref (t.cursor - 1) in
-    while !i > 0 && Char.code t.input.[!i] land 0xC0 = 0x80 do decr i done;
-    t.cursor <- !i
-  end
+  if t.cursor > 0 then t.cursor <- cluster_before t.input t.cursor
 
 let move_right (t : t) =
-  if t.cursor < String.length t.input then begin
-    let j = ref (t.cursor + 1) in
-    while !j < String.length t.input && Char.code t.input.[!j] land 0xC0 = 0x80 do
-      incr j
-    done;
-    t.cursor <- !j
-  end
+  if t.cursor < String.length t.input then
+    t.cursor <- cluster_after t.input t.cursor
 
 let kill_to_start (t : t) =
   t.input <- String.sub t.input t.cursor (String.length t.input - t.cursor);
@@ -1733,7 +1804,7 @@ let index_files () : string list =
         Array.iter
           (fun name ->
              if !count > 4000 then ()
-             else if name = "" || name.[0] = '.' then ()
+             else if name = "" || name = "." || name = ".." then ()
              else if List.mem name skip then ()
              else
                let path = Filename.concat dir name in
@@ -1772,40 +1843,38 @@ let refresh_menu (t : t) =
     t.menu_suppress <- false
   end else
   let file_items () =
-    (* opencode matches the @token under the cursor; take the last @word so a
-       reference can sit anywhere in the sentence. *)
-    let words =
-      let out = ref [] in
-      let start = ref 0 in
-      String.iteri
-        (fun i c ->
-           if c = ' ' then begin
-             out := (String.sub t.input !start (i - !start), !start) :: !out;
-             start := i + 1
-           end)
-        t.input;
-      out := (String.sub t.input !start (String.length t.input - !start), !start) :: !out;
-      List.rev !out
+    (* v0.18.8: the token under the cursor, not "the last @word". A space or
+       a newline ends the token, so editing an earlier @reference completes
+       the right one. *)
+    let token_at_cursor () =
+      let n = String.length t.input in
+      let c = min (max 0 t.cursor) n in
+      let is_sep ch = ch = ' ' || ch = '\t' || ch = '\n' in
+      let start = ref c in
+      while !start > 0 && not (is_sep t.input.[!start - 1]) do decr start done;
+      let stop = ref c in
+      while !stop < n && not (is_sep t.input.[!stop]) do incr stop done;
+      let token = String.sub t.input !start (!stop - !start) in
+      if token <> "" && token.[0] = '@' then
+        Some (token, !start, String.length token)
+      else None
     in
-    match
-      List.fold_left
-        (fun acc (w, pos) ->
-           if String.length w > 0 && w.[0] = '@' then Some (w, pos) else acc)
-        None words
-    with
+    match token_at_cursor () with
     | None ->
       t.menu_token <- None;
       []
-    | Some (token, pos) ->
+    | Some (token, pos, len) ->
       let needle = String.sub token 1 (String.length token - 1) in
-      t.menu_token <- Some (pos, String.length token);
+      t.menu_token <- Some (pos, len);
       let files =
-        match t.files with
-        | Some f -> f
-        | None ->
+        match t.files, t.files_at with
+        | Some f, Some at when Unix.gettimeofday () -. at < 10.0 -> f
+        | Some _, Some _ | None, _ ->
           let f = index_files () in
           t.files <- Some f;
+          t.files_at <- Some (Unix.gettimeofday ());
           f
+        | Some f, None -> f
       in
       files
       |> List.filter (fun p -> fuzzy_match ~needle p)
@@ -1990,13 +2059,19 @@ let search_handle (t : t) (k : _) ~(ctrl : bool) =
   | None -> ()
   | Some s ->
     (match k with
+     | `Uchar u ->
+       s.s_query <- s.s_query ^ utf8_of_uchar u;
+       s.s_index <- 0
      | `ASCII c when not ctrl ->
        let c = if c >= 'A' && c <= 'Z' then Char.lowercase_ascii c else c in
        s.s_query <- s.s_query ^ String.make 1 c;
        s.s_index <- 0
      | `Backspace ->
        if s.s_query <> "" then
-         s.s_query <- String.sub s.s_query 0 (String.length s.s_query - 1);
+         s.s_query <-
+           String.sub s.s_query 0
+             (Par_code_text.cluster_before s.s_query
+                (String.length s.s_query));
        s.s_index <- 0
      | `ASCII c when ctrl && (c = 'r' || c = 'R') ->
        s.s_index <- s.s_index + 1
@@ -2045,7 +2120,7 @@ let offset_at_col (line : string) (want : int) : int =
   let n = String.length line in
   let i = ref 0 and w = ref 0 in
   while !i < n && !w < want do
-    let k = min (utf8_char_len line !i) (n - !i) in
+    let k = max 1 (cluster_after line !i - !i) in
     let cw = text_width (String.sub line !i k) in
     if !w + cw > want then i := n
     else begin
@@ -2109,21 +2184,56 @@ let history_move (t : t) (delta : int) =
 
 let all_runs (t : t) ~(cols : int) :
     (string * Par_code_ui.style) list list =
-  List.concat_map (entry_runs ~cols ~verbosity:t.verbosity) t.transcript
+  let entries = Array.to_list (Array.sub t.transcript 0 t.t_used) in
+  List.concat_map (entry_runs ~cols ~verbosity:t.verbosity) entries
   @ (if t.tool_block = [] then []
-     else block_runs ~cols ~verbosity:t.verbosity (pending_block t))
+     else block_runs_cached ~cols ~verbosity:t.verbosity (pending_block t))
   @ partial_runs t ~cols
 
 let visible_runs (t : t) ~(height : int) :
     int * (int * (string * Par_code_ui.style) list) list =
-  let all = all_runs t ~cols:(content_cols t) in
-  let n = List.length all in
-  let start = max 0 (n - height - t.scroll) in
-  let start = min start n in
-  let rec drop k l = if k <= 0 then l else match l with [] -> [] | _ :: tl -> drop (k - 1) tl in
-  let rec take k l = if k <= 0 then [] else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl in
-  let taken = take height (drop start all) in
-  (start, List.mapi (fun i runs -> (start + i, runs)) taken)
+  let cols = content_cols t in
+  ensure_heights t;
+  let pending =
+    if t.tool_block = [] then []
+    else block_runs_cached ~cols ~verbosity:t.verbosity (pending_block t)
+  in
+  let partial = partial_runs t ~cols in
+  let total = t.heights_sum + List.length pending + List.length partial in
+  let start = max 0 (min (total - height - t.scroll) total) in
+  let rec drop k l =
+    if k <= 0 then l else match l with [] -> [] | _ :: tl -> drop (k - 1) tl
+  in
+  let rec take k l =
+    if k <= 0 then [] else match l with [] -> [] | h :: tl -> h :: take (k - 1) tl
+  in
+  let out = ref [] in
+  let idx = ref start in
+  let need = ref height in
+  (* Walk the cached heights (not the rendered lines) to the first visible
+     entry, then materialise only the entries the viewport needs. *)
+  let i = ref 0 and off = ref start in
+  while !i < t.t_used && !off >= t.heights.(!i) do
+    off := !off - t.heights.(!i);
+    incr i
+  done;
+  while !need > 0 && !i < t.t_used do
+    let runs = entry_runs ~cols ~verbosity:t.verbosity t.transcript.(!i) in
+    let slice = take !need (drop !off runs) in
+    List.iter (fun r -> out := (!idx, r) :: !out) slice;
+    idx := !idx + List.length slice;
+    need := !need - List.length slice;
+    off := 0;
+    incr i
+  done;
+  if !need > 0 then begin
+    let pend_off = if !i >= t.t_used then max 0 (!off - t.heights_sum) else 0 in
+    let tail = drop pend_off (pending @ partial) in
+    let slice = take !need tail in
+    List.iter (fun r -> out := (!idx, r) :: !out) slice;
+    idx := !idx + List.length slice
+  end;
+  (start, List.rev !out)
 
 (* v0.15.6: a selected line renders in reverse video; the selection is stored
    in transcript coordinates so it survives scrolling and re-wrapping. *)
@@ -2683,7 +2793,10 @@ let echo_user_line (t : t) (line : string) =
   (if t.tool_block <> [] then flush_tools t);
   if String.trim line <> "" then begin
     for _ = 1 to turn_gap do
-      append t (Par_code_ui.text "")
+      (* v0.18.8: [text ""] is an empty image with no row; a single space is a
+         row that the renderer trims to blank. Without it the gap loop added
+         height zero and turns ran together. *)
+      append t (Par_code_ui.text " ")
     done;
     append t
       (Par_code_ui.textf "\xe2\x80\xba %s" line
@@ -2938,24 +3051,7 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
        | _ when Char.code c < 0x20 -> ()
        | _ -> put_back t (String.make 1 c))
     | `Uchar u ->
-      let b = Buffer.create 4 in
-      let s = Uchar.to_int u in
-      let add c = Buffer.add_char b (Char.chr c) in
-      if s < 0x80 then add s
-      else if s < 0x800 then begin
-        add (0xC0 lor (s lsr 6));
-        add (0x80 lor (s land 0x3F))
-      end else if s < 0x10000 then begin
-        add (0xE0 lor (s lsr 12));
-        add (0x80 lor ((s lsr 6) land 0x3F));
-        add (0x80 lor (s land 0x3F))
-      end else begin
-        add (0xF0 lor (s lsr 18));
-        add (0x80 lor ((s lsr 12) land 0x3F));
-        add (0x80 lor ((s lsr 6) land 0x3F));
-        add (0x80 lor (s land 0x3F))
-      end;
-      put_back t (Buffer.contents b)
+      put_back t (utf8_of_uchar u)
     | _ -> ()
   else
     match k with
@@ -2987,7 +3083,7 @@ let frame_sig (t : t) : string =
     | Some ((a, b), (c, d)) -> Printf.sprintf "%d,%d:%d,%d" a b c d
   in
   Printf.sprintf "%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b"
-    (List.length t.transcript) (String.length t.partial) t.scroll
+    t.t_used (String.length t.partial) t.scroll
     (List.length t.tool_block) t.status t.menu_index (List.length t.menu)
     t.activity t.header t.composer_label (t.picker <> None)
     (Option.value (toast_message t) ~default:"")
@@ -3050,12 +3146,41 @@ let body_point (t : t) (x, y) : Par_code_selection.point option =
     let y = max top (min (top + height - 1) y) in
     Some (first + (y - top), max 0 (x - gutter))
 
+(* v0.18.8: remove the visual box a code block is drawn in, leaving the text
+   the user meant to copy. *)
+let strip_copy_decoration (line : string) : string =
+  let rail = "  \xe2\x94\x82 " in
+  let line =
+    if starts_with ~prefix:rail line then
+      String.sub line (String.length rail) (String.length line - String.length rail)
+    else line
+  in
+  let line =
+    if starts_with ~prefix:"  \xe2\x95\xad" line
+       || starts_with ~prefix:"  \xe2\x95\xb0" line
+    then ""
+    else line
+  in
+  let n = ref (String.length line) in
+  while !n > 0 && line.[!n - 1] = ' ' do decr n done;
+  if !n >= 3 && String.sub line (!n - 3) 3 = "\xe2\x94\x82" then begin
+    n := !n - 3;
+    while !n > 0 && line.[!n - 1] = ' ' do decr n done
+  end;
+  String.sub line 0 !n
+
 let selection_text (t : t) : string =
   match t.sel with
   | None -> ""
   | Some (a, b) ->
     let lines = all_runs t ~cols:(content_cols t) in
-    Par_code_selection.text_of_lines lines a b
+    let text = Par_code_selection.text_of_lines lines a b in
+    (* v0.18.8: a coding agent's copy should be pasteable source, not a
+       screenshot: drop code-block rails, the right border and the padding
+       that only exists on screen. *)
+    String.split_on_char '\n' text
+    |> List.map strip_copy_decoration
+    |> String.concat "\n"
 
 let copy_selection (t : t) =
   match t.sel with
@@ -3082,26 +3207,29 @@ let copy_selection (t : t) =
    can tell a row from the folded summary. *)
 let click_target (t : t) (line : int) :
     [ `Tools of tool_block * int | `Capped of capped | `Pending of int | `None ] =
-  let cols = content_cols t in
-  let rec scan off = function
-    | [] ->
-      if t.tool_block = [] then `None
-      else
-        let n =
-          List.length
-            (block_runs ~cols ~verbosity:t.verbosity (pending_block t))
-        in
-        if line >= off && line < off + n then `Pending (line - off) else `None
-    | e :: rest ->
-      let n = List.length (entry_runs ~cols ~verbosity:t.verbosity e) in
-      if line < off + n then
-        (match e with
-         | Tools b -> `Tools (b, line - off)
-         | Capped c -> `Capped c
-         | Line _ -> `None)
-      else scan (off + n) rest
-  in
-  scan 0 t.transcript
+  ensure_heights t;
+  if line < t.heights_sum then begin
+    let i = ref 0 and prev = ref 0 in
+    while !i < t.t_used && !prev + t.heights.(!i) <= line do
+      prev := !prev + t.heights.(!i);
+      incr i
+    done;
+    if !i >= t.t_used then `None
+    else
+      let off = line - !prev in
+      match t.transcript.(!i) with
+      | Tools b -> `Tools (b, off)
+      | Capped c -> `Capped c
+      | Line _ -> `None
+  end else if t.tool_block <> [] then begin
+    let cols = content_cols t in
+    let n =
+      List.length
+        (block_runs_cached ~cols ~verbosity:t.verbosity (pending_block t))
+    in
+    let off = line - t.heights_sum in
+    if off >= 0 && off < n then `Pending off else `None
+  end else `None
 
 let click_block (t : t) ~(set_expanded : bool -> unit) (b : tool_block)
     (off : int) =
@@ -3114,7 +3242,10 @@ let click_block (t : t) ~(set_expanded : bool -> unit) (b : tool_block)
     with
     | Some (_, `Row i) | Some (_, `Detail i) ->
       (match List.nth_opt b.bx_rows i with
-       | Some r -> r.tr_open <- not r.tr_open
+       | Some r ->
+         r.tr_open <- not r.tr_open;
+         touch_block b;
+         invalidate_heights t
        | None -> ())
     | Some (_, `Summary) -> set_expanded true
     | None -> set_expanded true
@@ -3127,8 +3258,13 @@ let handle_click (t : t) ((x, y) : int * int) =
      | Some (line, col) when col < content_cols t ->
        (match click_target t line with
         | `Tools (b, off) ->
-          click_block t ~set_expanded:(fun v -> b.bx_expanded <- v) b off
-        | `Capped c -> toggle_capped c
+          click_block t
+            ~set_expanded:(fun v -> b.bx_expanded <- v; touch_block b;
+                                   invalidate_heights t)
+            b off
+        | `Capped c ->
+          toggle_capped c;
+          invalidate_heights t
         | `Pending off ->
           let pb = pending_block t in
           click_block t ~set_expanded:(fun v -> t.pending_expanded <- v) pb off
@@ -3290,14 +3426,20 @@ let picker_append (p : picker) (c : char) =
     p.p_index <- 0
   end
 
+(* v0.18.8: a picker filter may be Chinese, Japanese or a non-ASCII model
+   name; only the ASCII path used to reach the query. *)
+let picker_append_text (p : picker) (s : string) =
+  if s <> "" then begin
+    p.p_query <- p.p_query ^ s;
+    p.p_index <- 0
+  end
+
 let picker_backspace (p : picker) =
   let q = p.p_query in
   let n = String.length q in
   if n > 0 then begin
-    (* Back off a UTF-8 continuation byte so an IME-composed query survives. *)
-    let cut = ref (n - 1) in
-    while !cut > 0 && Char.code q.[!cut] land 0xC0 = 0x80 do decr cut done;
-    p.p_query <- String.sub q 0 !cut;
+    let cut = Par_code_text.cluster_before q n in
+    p.p_query <- String.sub q 0 cut;
     p.p_index <- 0
   end
 
@@ -3364,7 +3506,7 @@ let pump (t : t) ~(tick : t -> unit) =
                 p.p_answer <- answer;
                 if answer = None then t.picker <- None)
           | `ASCII c -> picker_append p c
-          | _ -> ())
+          | `Uchar u -> picker_append_text p (utf8_of_uchar u))
        | None ->
          let _, h = Notty_unix.Term.size t.term in
          handle_key t ~page:(max 1 (h / 2)) (k, mods);

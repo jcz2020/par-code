@@ -432,6 +432,26 @@ let capped_split_reserves_a_marker () =
   Alcotest.(check (list int)) "short entry untouched" [ 1 ] shown;
   Alcotest.(check int) "short entry has no marker" 0 hidden
 
+(* v0.18.8: copying a code block must yield source, not box art. *)
+let copy_strips_code_decoration () =
+  Alcotest.(check string) "left rail and right border go" "let x = 1"
+    (Par_code_screen.strip_copy_decoration
+       "  \xe2\x94\x82 let x = 1      \xe2\x94\x82");
+  Alcotest.(check string) "top border is not content" ""
+    (Par_code_screen.strip_copy_decoration
+       "  \xe2\x95\xad\xe2\x94\x80 lang \xe2\x94\x80\xe2\x95\xae");
+  Alcotest.(check string) "plain text loses only trailing padding" "hello"
+    (Par_code_screen.strip_copy_decoration "hello   ");
+  Alcotest.(check string) "prose keeps its characters" "a \xe4\xb8\xad b"
+    (Par_code_screen.strip_copy_decoration "a \xe4\xb8\xad b")
+
+(* v0.18.8: the turn gap must occupy a real row. *)
+let blank_gap_row_exists () =
+  Alcotest.(check int) "a space image is one row" 1
+    (List.length (Par_code_ui.lines (Par_code_ui.text " ")));
+  Alcotest.(check int) "an empty text is no row" 0
+    (List.length (Par_code_ui.lines (Par_code_ui.text "")))
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -502,6 +522,9 @@ let () =
         ; Alcotest.test_case "box_capacity" `Quick modal_box_capacity
         ; Alcotest.test_case "capped_split" `Quick
             capped_split_reserves_a_marker
+        ; Alcotest.test_case "copy_strips_code_decoration" `Quick
+            copy_strips_code_decoration
+        ; Alcotest.test_case "blank_gap_row_exists" `Quick blank_gap_row_exists
         ] )
     ; ( "history",
         [ Alcotest.test_case "navigation_steps" `Quick history_navigation_steps

@@ -135,6 +135,10 @@ val capped_split : max:int -> expanded:bool -> 'a list -> 'a list * int
 (** v0.18.8: rows to show for a capped entry and how many stay hidden. The
     last row is reserved for the "more lines" marker when collapsed. *)
 
+val strip_copy_decoration : string -> string
+(** v0.18.8: turn one rendered line back into copyable text: drop the code
+    block's left rail, its right border and the padding those add. *)
+
 val feed : t -> string -> unit
 (** Extend the line currently being streamed. *)
 
