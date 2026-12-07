@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased
+## v0.18.9 — Gesture logging before the touch work (released 2026-12-07)
 
 - **A gesture log for designing the touch behaviour**: with
   `PAR_TUI_EVENT_LOG=<path>` set, every mouse event is appended as one line
