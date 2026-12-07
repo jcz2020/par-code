@@ -3700,3 +3700,72 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 - **reason**：升级是用户主动发起的网络动作，瞬时失败不应要求人手重试；粘贴内容来自不可控的剪贴板，进入模型前必须变成干净的 UTF-8，否则模型只能看到残片。
 - **scope**：`par_code_upgrade`（`download_with_retries` 包裹源码包/资产下载）、`par_code_screen`（`looks_utf16`/`utf16_to_utf8`/`strip_ansi`/`normalize_paste`）及 mli、`test_par_code_screen`。
 - **rollback**：去掉 `download_with_retries` 包装恢复单次下载；还原 `normalize_paste` 为仅 CR/NUL 处理并删掉新增测试。
+## [2026-12-07] TUI 审批弹窗：Enter=拒绝、长内容滚动、鼠标不穿透
+
+**Tag**: Fix
+
+**变更前**: 弹窗提示写着 [Enter] deny，但键盘状态机只处理 Esc 与字母键，Enter 落入默认分支什么也不做；长 diff 或长命令只保留头部，没有滚动入口；弹窗打开时鼠标事件仍交给转录区，点击会穿透到底层工具块。
+
+**变更后**: Enter 走 modal_enter_answer：有 n 选项时返回 n（拒绝），没有则关闭并返回空答案；PgUp/PgDn 与滚轮滚动 body，footer 显示当前行段；选项改为独立可点击行，帧里记录绝对行号供命中和点击；modal/picker 打开时 handle_mouse 只服务弹窗（滚轮滚动、选项点选），不再触达 transcript。
+
+**原因**: 审批是安全确认，用户按提示操作必须产生提示所说的结果；长内容看不全就不能算“看过并同意”；手机上选项必须可点，否则只能靠键盘。
+
+**影响范围**: lib/par_code_screen.ml|.mli（modal 记录、box_capacity、scroll_offset、handle_key/handle_mouse、帧渲染）、test/test_par_code_screen.ml；无配置与存储变化。
+
+**回退方式**: 回退本提交；旧历史文件与旧界面行为不受影响。
+
+## [2026-12-07] 多行 composer 草稿与历史文件 JSONL
+
+**Tag**: Fix
+
+**变更前**: Up/Down 无条件进入 history_move，直接把历史字符串赋给输入框，多行草稿被整份覆盖且没有草稿槽；回合进行中 Alt+Enter 被 turn_active 的 Enter 分支抢先，无法换行；历史文件按行原样写、按行读，一条多行 prompt 重启后碎成多条。
+
+**变更后**: 有换行时 Up/Down 先用 move_cursor_vertical 在行间移动，只有首行 Up / 末行 Down 才进出历史；进入历史前保存 (input,cursor) 草稿，离开时恢复；Alt+Enter 与行尾反斜杠分支排在 turn_active 之前；历史文件改为每行一个 JSON 字符串（render_history_file/parse_history），非 JSON 行按旧的逐行格式读取，写失败打一次 stderr 诊断而不是静默吞掉。
+
+**原因**: 草稿丢失是数据损失；回合中不能换行让长提示没法写；历史格式若不可逆，再次启动就是错的粒度，且旧文件没有边界信息无法事后修复。
+
+**影响范围**: lib/par_code_screen.ml|.mli（history_step、move_cursor_vertical、hist_draft、save/load_history、handle_key）、test/test_par_code_screen.ml；磁盘格式向后兼容。
+
+**回退方式**: 回退本提交；新格式文件在旧版本下会被当作普通行读入（不崩溃），需要时可手工转回。
+
+## [2026-12-07] transcript 数组 + 行高索引，帧只物化可见条目
+
+**Tag**: Perf
+
+**变更前**: transcript 是 entry list，每次追加都用 list @ [e] 复制列表骨脊（累计二次复杂度）；每帧 all_runs 对全部历史 List.concat_map 并重新布局工具块，即使终端只显示几十行；Tools 条目没有渲染缓存。
+
+**变更后**: transcript 是可增长 entry array（容量翻倍、追加 O(1) 摊销）；每个 entry 的行高按当前宽度与密度缓存在 heights，新条目只算新槽位，resize/密度/展开变化才全量重算；visible_runs 按高度走到首个可见条目，只物化视口内的 entry；Tools 块按 (cols, verbosity, bx_rev) 缓存布局，展开/点开单行会 bump rev。
+
+**原因**: 长会话的可感知卡顿来自“历史越长每帧越贵”，而不是单帧的绝对常数；把成本绑定到视口与变化，是唯一不改交互的分界。
+
+**影响范围**: lib/par_code_screen.ml|.mli（transcript/t_used/heights、append_entry、ensure_heights、visible_runs、block_runs_cached、toggle/click 失效）、test/test_par_code_screen.ml；无存储变化。
+
+**回退方式**: 回退本提交恢复列表与全量布局；已有会话内容不受影响。
+
+## [2026-12-07] 统一文本模型 par_code_text 与字素编辑
+
+**Tag**: Fix
+
+**变更前**: 三套宽度规则各自为政：selection 把零宽组合符算成一列，markdown 表格按 UTF-8 字节长度猜列宽，composer 按 codepoint 切分，导致组合 emoji、ZWJ 家庭、旗帜的宽度/光标/删除单位互相矛盾；picker 与 Ctrl-R 只收 ASCII，中文查询无法键入。
+
+**变更后**: 新增 lib/par_code_text.ml：width_of/text_width 以字素簇为单位（簇宽取最宽码点，旗帜固定 2 列，组合符/ZWJ 为 0），clusters/cluster_before/cluster_after/cluster_start_at 提供边界；selection、markdown 表格、wrap、composer 的移动/删除/光标切分全部改用它；picker 与 Ctrl-R 接收 Uchar 查询，退格按簇边界。
+
+**原因**: 用户感知的单位是字素，不是码点也不是字节；宽度与编辑若不一致，CJK/emoji 必然错位。统一模块也让表格与正文不再各猜一套。
+
+**影响范围**: lib/par_code_text.ml（新）、lib/par_code_selection.ml、lib/par_code_ui_markdown.ml、lib/par_code_screen.ml|.mli、test/test_par_code_text.ml、test/dune；无存储变化。
+
+**回退方式**: 回退本提交，删除 par_code_text 与对应测试；宽度回到各模块旧算法。
+
+## [2026-12-07] TUI 手势事件日志开关（PAR_TUI_EVENT_LOG）
+
+**Tag**: Feature
+
+**变更前**: 触摸方案需要先确认真机上手指滑动、长按拖动、真实鼠标拖动分别编码成什么事件，但 TUI 没有可用的原始事件输出，只能靠猜。
+
+**变更后**: 设 PAR_TUI_EVENT_LOG=<path> 时，handle_mouse 把每个事件追加一行：时间戳、press/drag/release、按键类型、坐标、修饰键，以及当时是否 modal/picker；不设变量时完全不写文件、不改变行为。describe_mouse 是纯函数并有单测。
+
+**原因**: 设备类型无法从 SGR 事件推断，唯一可靠的办法是记录真实序列再决定默认手势；日志必须可选，避免日常运行产生无谓 IO 与隐私内容。
+
+**影响范围**: lib/par_code_screen.ml|.mli、test/test_par_code_screen.ml、CHANGES.md、lib/AGENTS.md。
+
+**回退方式**: 删掉日志函数与调用点，移除环境变量说明。
