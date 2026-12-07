@@ -3139,6 +3139,51 @@ let render (t : t) =
 (* v0.15.6: turn a mouse position into (transcript line, display column).
    [view] is set every frame; rows outside the body clamp to its edges so a
    drag can run past the bottom of the screen and still extend. *)
+(* v0.18.9: an optional gesture log for the touch/selection investigation.
+   SGR mouse events do not say whether they came from a finger, a mouse or a
+   pen, so the only reliable way to design the default gesture is to record
+   what a real device sends. Setting PAR_TUI_EVENT_LOG to a path appends one
+   line per event; leaving it unset writes nothing and changes nothing. *)
+let event_log_path = Sys.getenv_opt "PAR_TUI_EVENT_LOG"
+
+let button_name (b : Notty.Unescape.button) : string =
+  match b with
+  | `Left -> "left"
+  | `Middle -> "middle"
+  | `Right -> "right"
+  | `Scroll `Up -> "scroll-up"
+  | `Scroll `Down -> "scroll-down"
+
+let mods_name (mods : Notty.Unescape.mods) : string =
+  let one = function `Ctrl -> Some "ctrl" | `Shift -> Some "shift" | `Meta -> Some "meta" in
+  match List.filter_map one mods with
+  | [] -> "none"
+  | l -> String.concat "+" l
+
+let describe_mouse ~(now : float) ~(ui : string)
+    (((ev, (x, y), mods) : Notty.Unescape.mouse)) : string =
+  let what =
+    match ev with
+    | `Press b -> "press-" ^ button_name b
+    | `Drag -> "drag"
+    | `Release -> "release"
+  in
+  Printf.sprintf "%.3f event=%s x=%d y=%d mods=%s ui=%s" now what x y
+    (mods_name mods) ui
+
+let log_event (line : string) =
+  match event_log_path with
+  | None -> ()
+  | Some path ->
+    (try
+       let oc =
+         open_out_gen [ Open_wronly; Open_creat; Open_append ] 0o600 path
+       in
+       output_string oc line;
+       output_char oc '\n';
+       close_out oc
+     with Sys_error _ -> ())
+
 let body_point (t : t) (x, y) : Par_code_selection.point option =
   match t.view with
   | None -> None
@@ -3273,6 +3318,13 @@ let handle_click (t : t) ((x, y) : int * int) =
   | _ -> ()
 
 let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
+  let ui =
+    if t.modal <> None then "modal"
+    else if t.picker <> None then "picker"
+    else if t.editing then "composer"
+    else "idle"
+  in
+  log_event (describe_mouse ~now:(Unix.gettimeofday ()) ~ui m);
   (* v0.18.8: a modal or picker owns the pointer too. Previously a click or a
      drag went straight to the transcript, so a tap could scroll or open a
      tool block underneath the approval box. *)

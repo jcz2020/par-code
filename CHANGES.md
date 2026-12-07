@@ -1,5 +1,14 @@
 # CHANGES
 
+## Unreleased
+
+- **A gesture log for designing the touch behaviour**: with
+  `PAR_TUI_EVENT_LOG=<path>` set, every mouse event is appended as one line
+  (timestamp, press/drag/release, button, coordinates, modifiers, and whether
+  a modal or picker was open). Unset, nothing is written and behaviour is
+  unchanged. This is the first step of the touch/selection design: record what
+  a real phone actually sends before changing the default gesture.
+
 ## v0.18.8 — Honest approvals, kept drafts and streamed commands (released 2026-12-07)
 
 - **Approval modals say what they do**: Enter denies as the footer promises,

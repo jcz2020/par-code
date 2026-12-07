@@ -84,6 +84,11 @@ val drop_mouse_tail : string -> string
     without its escape sequence; such a tail used to be typed into the input
     line when a terminal delivered the report in pieces. *)
 
+val describe_mouse : now:float -> ui:string -> Notty.Unescape.mouse -> string
+(** v0.18.9: one line of the optional gesture log. Pure so the format is
+    testable without a terminal; [PAR_TUI_EVENT_LOG=<path>] turns the file
+    writing on. *)
+
 val append_tool_line : t -> name:string -> key:string -> Par_code_ui.image -> unit
 (** Collect a tool line for the current turn; folded into one block on flush.
     [key] is the call's task id, so its result can replace this exact row. *)

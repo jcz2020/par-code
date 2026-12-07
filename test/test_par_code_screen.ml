@@ -452,6 +452,25 @@ let blank_gap_row_exists () =
   Alcotest.(check int) "an empty text is no row" 0
     (List.length (Par_code_ui.lines (Par_code_ui.text "")))
 
+(* v0.18.9: the gesture log has a stable, testable line format. *)
+let mouse_events_describe () =
+  let d : Notty.Unescape.mouse = (`Press `Left, (12, 5), [ `Shift ]) in
+  Alcotest.(check string) "press left"
+    "1.500 event=press-left x=12 y=5 mods=shift ui=composer"
+    (Par_code_screen.describe_mouse ~now:1.5 ~ui:"composer" d);
+  let d : Notty.Unescape.mouse = (`Drag, (7, 3), [ `Ctrl; `Meta ]) in
+  Alcotest.(check string) "drag with mods"
+    "2.000 event=drag x=7 y=3 mods=ctrl+meta ui=idle"
+    (Par_code_screen.describe_mouse ~now:2.0 ~ui:"idle" d);
+  let d : Notty.Unescape.mouse = (`Press (`Scroll `Up), (1, 2), []) in
+  Alcotest.(check string) "scroll is a press"
+    "3.000 event=press-scroll-up x=1 y=2 mods=none ui=modal"
+    (Par_code_screen.describe_mouse ~now:3.0 ~ui:"modal" d);
+  let d : Notty.Unescape.mouse = (`Release, (9, 9), []) in
+  Alcotest.(check string) "release"
+    "4.000 event=release x=9 y=9 mods=none ui=picker"
+    (Par_code_screen.describe_mouse ~now:4.0 ~ui:"picker" d)
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -498,7 +517,9 @@ let () =
             styled_list_row_keeps_marker_space
         ] )
     ; ( "mouse",
-        [ Alcotest.test_case "tail_is_dropped" `Quick mouse_tail_is_dropped ] )
+        [ Alcotest.test_case "tail_is_dropped" `Quick mouse_tail_is_dropped
+        ; Alcotest.test_case "events_describe" `Quick mouse_events_describe
+        ] )
     ; ( "composer",
         [ Alcotest.test_case "cursor_split_keeps_cjk" `Quick
             cursor_split_keeps_cjk
