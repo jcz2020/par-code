@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased
+## v0.18.8 — Honest approvals, kept drafts and streamed commands (released 2026-12-07)
 
 - **Approval modals say what they do**: Enter denies as the footer promises,
   PgUp/PgDn and the wheel scroll a long diff, option rows are tappable, and
