@@ -16,7 +16,7 @@ par-code/
 ├── lib/              # 42 .ml + 27 .mli，~17k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
 ├── test/             # Alcotest 35 exe / 595 用例 → test/AGENTS.md
 │   └── integration/  # 14 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
-├── scripts/          # install.sh / build-macos.sh / checksums.sh / docker/linux-bundle.Dockerfile
+├── scripts/          # install.sh / build-macos.sh / checksums.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
 ├── spike/            # Notty 探针，仍在编译
 ├── examples/flows/   # flow JSON fixtures

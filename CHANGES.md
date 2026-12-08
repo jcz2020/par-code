@@ -1,5 +1,12 @@
 # CHANGES
 
+## Unreleased
+
+- **A one-command gesture recorder**: `scripts/gesture-log.sh` checks the par
+  version (tries `par upgrade` if needed), points `PAR_TUI_EVENT_LOG` at a fixed
+  file, starts par, and after quitting prints the log path, event count and the
+  last lines. On Termux it re-enters the Ubuntu proot when par is not on PATH.
+
 ## v0.18.9 — Gesture logging before the touch work (released 2026-12-07)
 
 - **A gesture log for designing the touch behaviour**: with
