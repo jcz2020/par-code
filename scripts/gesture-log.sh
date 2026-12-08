@@ -24,42 +24,78 @@ log_path="${PAR_GESTURE_LOG:-$HOME/par-gesture-events.log}"
 
 say() { printf '%s\n' "$*" >&2; }
 
+# Enter the Ubuntu proot once. proot resets HOME to /root and does not keep the
+# caller's environment, so the shared Termux home and the overrides are passed
+# explicitly.
+enter_proot() {
+  [ "${PAR_GESTURE_IN_PROOT:-}" = "1" ] && return 1
+  command -v proot-distro >/dev/null 2>&1 || return 1
+  local shared_home="/data/data/com.termux/files/home"
+  [ -d "$shared_home" ] || shared_home="$HOME"
+  local env_args=( "HOME=$shared_home" "PAR_GESTURE_IN_PROOT=1" )
+  [ -n "${PAR_GESTURE_LOG:-}" ] && env_args+=( "PAR_GESTURE_LOG=$PAR_GESTURE_LOG" )
+  [ -n "${PAR_BIN:-}" ] && env_args+=( "PAR_BIN=$PAR_BIN" )
+  [ -n "${PAR_GESTURE_SKIP_VERSION:-}" ] && env_args+=( "PAR_GESTURE_SKIP_VERSION=$PAR_GESTURE_SKIP_VERSION" )
+  say "entering the Ubuntu proot..."
+  exec proot-distro login ubuntu -- /usr/bin/env "${env_args[@]}" /bin/bash "$script_path" "$@"
+}
+
 # ── find par ────────────────────────────────────────────────────────────
-find_par() {
-  if [ -n "${PAR_BIN:-}" ] && [ -x "${PAR_BIN}" ]; then
-    printf '%s' "${PAR_BIN}"
-    return 0
-  fi
-  if command -v par >/dev/null 2>&1; then
-    command -v par
-    return 0
-  fi
-  if [ -x "$HOME/.par/bin/par" ]; then
-    printf '%s' "$HOME/.par/bin/par"
-    return 0
-  fi
+# Candidates in order; the first one that already reports the wanted version
+# wins, so a fresh repo build is preferred over an older installed par (which
+# would otherwise drag the user through a long upgrade).
+par_candidates() {
+  [ -n "${PAR_BIN:-}" ] && [ -x "${PAR_BIN}" ] && printf '%s\n' "${PAR_BIN}"
+  command -v par 2>/dev/null || true
+  [ -x "$HOME/.par/bin/par" ] && printf '%s\n' "$HOME/.par/bin/par"
   local project_bin
   project_bin="$(cd "$(dirname "$script_path")/.." && pwd)/_build/default/bin/main.exe"
-  if [ -x "$project_bin" ]; then
-    printf '%s' "$project_bin"
-    return 0
-  fi
+  [ -x "$project_bin" ] && printf '%s\n' "$project_bin"
+  return 0
+}
+
+runs_here() { "$1" --version >/dev/null 2>&1; }
+has_version() {
+  "$1" --version 2>/dev/null | head -n 1 | grep -q "$want_version"
+}
+
+find_par() {
+  local c fallback=""
+  while IFS= read -r c; do
+    [ -n "$c" ] || continue
+    if runs_here "$c"; then
+      if has_version "$c"; then
+        printf '%s' "$c"
+        return 0
+      fi
+      [ -z "$fallback" ] && fallback="$c"
+    fi
+  done <<EOF
+$(par_candidates)
+EOF
+  [ -n "$fallback" ] && { printf '%s' "$fallback"; return 0; }
   return 1
 }
 
 # Termux has no par of its own: hop into the Ubuntu proot once.
 if ! find_par >/dev/null 2>&1; then
-  if [ "${PAR_GESTURE_IN_PROOT:-}" != "1" ] && command -v proot-distro >/dev/null 2>&1; then
-    say "par not found here — entering the Ubuntu proot..."
-    export PAR_GESTURE_IN_PROOT=1
-    exec proot-distro login ubuntu -- /bin/bash "$script_path" "$@"
-  fi
+  if enter_proot; then :; fi
   say "ERROR: par not found."
   say "Install it first (par upgrade / install.sh) or pass PAR_BIN=/path/to/par."
   exit 1
 fi
 
 bin="$(find_par)"
+
+# The build artifact on the shared filesystem is a Linux binary; on Termux the
+# host cannot execute it. Probe once and hop into the Ubuntu proot instead of
+# misreading the failure as a stale version.
+if ! "$bin" --version >/dev/null 2>&1; then
+  if enter_proot; then :; fi
+  say "ERROR: cannot execute $bin here "
+  say "(and no proot-distro fallback). Pass PAR_BIN=/path/to/a working par."
+  exit 1
+fi
 
 # ── version check ───────────────────────────────────────────────────────
 version_line="$("$bin" --version 2>/dev/null | head -n 1)"
