@@ -108,6 +108,18 @@ val set_verbosity : t -> [ `Minimal | `Normal | `High ] -> unit
 (** Change the transcript density live; existing blocks re-render on the next
     frame. *)
 
+val mouse_drag_of_string : string -> [ `Select | `Scroll ]
+(** v0.18.10: ["scroll"] keeps drag-to-scroll for terminals that encode finger
+    drags as mouse drags; anything else (the default) makes a plain drag select
+    text. *)
+
+val set_mouse_drag : t -> string -> unit
+(** Apply the configured drag semantics to a screen. *)
+
+val drag_starts_selection :
+  mode:[ `Select | `Scroll ] -> select_mode:bool -> shift:bool -> bool
+(** Ctrl-X or Shift always selects; otherwise the configured mode decides. *)
+
 val summarize_tool_names : string list -> string
 (** v0.18: the breakdown shown on the folded-block line, e.g.
     ["5 reads, 3 commands"]. Unknown tool names are counted by their own name. *)

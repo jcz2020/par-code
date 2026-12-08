@@ -222,6 +222,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
     skill_sources = Par_code_config.default.skill_sources;
     snapshot_enabled = Par_code_config.default.snapshot_enabled;
     verbosity = Par_code_config.default.verbosity;
+    mouse_drag = Par_code_config.default.mouse_drag;
   } in
   Par_code_config.save cfg;
   render_notice ui (Printf.sprintf "\nSaved config to %s" (Par_code_config.config_path ()))

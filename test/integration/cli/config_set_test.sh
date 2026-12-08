@@ -28,10 +28,11 @@ declare -a FIELDS=(
   "default_mode plan plan"
   "bash_approval auto_project auto_project"
   "verbosity high verbosity.*high"
+  "mouse_drag scroll mouse_drag.*scroll"
   "goal_auto_chain false goal_auto_chain.*false"
 )
 
-test_all_23_fields_set_and_show() {
+test_all_24_fields_set_and_show() {
   setup_home; trap teardown_home EXIT
   for entry in "${FIELDS[@]}"; do
     local field value pattern
@@ -247,7 +248,7 @@ test_context_budget_tokens_500_rejected() {
   echo "$output" | assert_contains 'must be >= 1000'
 }
 
-test_case "all 23 fields set+show round-trip"  test_all_23_fields_set_and_show
+test_case "all 24 fields set+show round-trip"  test_all_24_fields_set_and_show
 
 test_case "set provider"                       test_set_provider
 test_case "set api_key"                        test_set_api_key

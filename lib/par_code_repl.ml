@@ -382,6 +382,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
        | None -> `Normal)
   in
   Par_code_screen.set_verbosity screen !verbosity;
+  (* v0.18.10: plain drag selects text by default; [mouse_drag = "scroll"]
+     restores drag-to-scroll for terminals that encode finger drags as drags. *)
+  Par_code_screen.set_mouse_drag screen
+    (match loaded_cfg with
+     | Some c -> c.Par_code_config.mouse_drag
+     | None -> Par_code_config.default.mouse_drag);
   let ckpt_enabled = match loaded_cfg with Some c -> c.Par_code_config.checkpoint_enabled | None -> true in
   let ckpt_interval = match loaded_cfg with Some c -> c.Par_code_config.checkpoint_interval | None -> 10 in
   let ctx_budget = match loaded_cfg with Some c -> c.Par_code_config.context_budget_tokens | None -> 100000 in

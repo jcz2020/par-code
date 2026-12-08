@@ -49,6 +49,7 @@ let test_json_roundtrip () =
     planner_max_iterations = 30;
     goal_auto_chain = false;
     verbosity = "minimal";
+    mouse_drag = "scroll";
   } in
   let json = to_json cfg in
   match of_json json with
@@ -69,7 +70,8 @@ let test_json_roundtrip () =
     Alcotest.(check int) "context_window_tokens roundtrip" 64000 loaded.context_window_tokens;
     Alcotest.(check int) "planner_max_iterations roundtrip" 30 loaded.planner_max_iterations;
     Alcotest.(check bool) "goal_auto_chain roundtrip" false loaded.goal_auto_chain;
-    Alcotest.(check string) "verbosity roundtrip" "minimal" loaded.verbosity
+    Alcotest.(check string) "verbosity roundtrip" "minimal" loaded.verbosity;
+    Alcotest.(check string) "mouse_drag roundtrip" "scroll" loaded.mouse_drag
 
 let test_json_optional_fields_missing () =
   let json_str = {|{"provider":"anthropic","api_key":"sk-xyz","model":"claude-3","persistence":"sqlite","temperature":0.8,"system_prompt":"hello","max_iterations":30,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":true,"embedding_dimension":1536,"checkpoint_enabled":true,"checkpoint_interval":10,"context_budget_tokens":100000}|} in
@@ -83,7 +85,8 @@ let test_json_optional_fields_missing () =
      | Some _ -> Alcotest.fail "top_p should be None");
     Alcotest.(check (option string)) "api_base missing → None" None loaded.api_base;
     Alcotest.(check (option string)) "db_uri missing → None" None loaded.db_uri;
-    Alcotest.(check string) "verbosity missing → normal" "normal" loaded.verbosity
+    Alcotest.(check string) "verbosity missing → normal" "normal" loaded.verbosity;
+    Alcotest.(check string) "mouse_drag missing → select" "select" loaded.mouse_drag
 
 let test_json_defaults_fallback () =
   let json_str = {|{"provider":"openai","api_key":"","model":"gpt-4o","persistence":"sqlite","temperature":0.7,"system_prompt":"","max_iterations":0,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":true,"embedding_dimension":1536,"checkpoint_enabled":true,"checkpoint_interval":10,"context_budget_tokens":100000}|} in
@@ -206,6 +209,13 @@ let test_update_string_api_key () =
   setup_test_home (fun _ ->
     let r = update_field ~field:"api_key" ~value:"sk-new-key" in
     Alcotest.(check string) "api_key set" "sk-new-key" r.api_key)
+
+let test_update_mouse_drag () =
+  setup_test_home (fun _ ->
+    let r = update_field ~field:"mouse_drag" ~value:"scroll" in
+    Alcotest.(check string) "mouse_drag set" "scroll" r.mouse_drag;
+    let r = update_field ~field:"mouse_drag" ~value:"select" in
+    Alcotest.(check string) "mouse_drag back" "select" r.mouse_drag)
 
 let test_update_optional_string_set () =
   setup_test_home (fun _ ->
@@ -667,6 +677,7 @@ let () =
       "update_field", [
         Alcotest.test_case "string_provider"            `Quick test_update_string_provider;
         Alcotest.test_case "string_api_key"             `Quick test_update_string_api_key;
+        Alcotest.test_case "mouse_drag"                  `Quick test_update_mouse_drag;
         Alcotest.test_case "optional_string_set"        `Quick test_update_optional_string_set;
         Alcotest.test_case "optional_string_empty"      `Quick test_update_optional_string_empty_clears;
         Alcotest.test_case "optional_string_none"       `Quick test_update_optional_string_none_clears;

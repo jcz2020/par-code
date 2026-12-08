@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **A plain drag now selects text**: the real Termux gesture log showed finger
+  swipes arrive as wheel events and no drag events at all, so drag-to-scroll
+  only ever hurt a real mouse. `mouse_drag` defaults to `select`; set it to
+  `scroll` for a terminal that encodes finger drags as mouse drags. Ctrl-X and
+  Shift always select.
 - **A one-command gesture recorder**: `scripts/gesture-log.sh` checks the par
   version (tries `par upgrade` if needed), points `PAR_TUI_EVENT_LOG` at a fixed
   file, starts par, and after quitting prints the log path, event count and the

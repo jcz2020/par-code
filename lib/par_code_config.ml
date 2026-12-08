@@ -69,6 +69,10 @@ type config = {
      folds every block to one line, "normal" keeps the head/tail fold, and
      "high" shows every row. *)
   verbosity : string;
+  (* v0.18.10: plain left-drag semantics — "select" (default) selects text,
+     "scroll" keeps drag-to-scroll for terminals that report a finger drag as
+     a mouse drag. Termux reports swipes as wheel events, so select is safe. *)
+  mouse_drag : string;
 }
 
 let default_system_prompt = {|
@@ -182,6 +186,7 @@ let default = {
   skill_sources = [];
   snapshot_enabled = true;
   verbosity = "normal";
+  mouse_drag = "select";
 }
 
 let config_dir () =
@@ -245,6 +250,7 @@ let to_json (cfg : config) : Yojson.Safe.t =
     , `List (List.map Par.Mcp_types.server_config_to_yojson cfg.mcp_servers) );
     ("snapshot_enabled", `Bool cfg.snapshot_enabled);
     ("verbosity", `String cfg.verbosity);
+    ("mouse_drag", `String cfg.mouse_drag);
     ("skill_sources", `List (List.map (fun s -> `String s) cfg.skill_sources));
   ]
 
@@ -352,6 +358,9 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
         (let v = get_s "verbosity" in
          if v = "minimal" || v = "high" || v = "normal" then v
          else default.verbosity);
+      mouse_drag =
+        (let v = get_s "mouse_drag" in
+         if v = "select" || v = "scroll" then v else default.mouse_drag);
       skill_sources =
         (match json |> member "skill_sources" with
          | `List items -> List.filter_map Yojson.Safe.Util.to_string_option items
@@ -478,6 +487,7 @@ let merge
     skill_sources = cfg.skill_sources;
     snapshot_enabled = cfg.snapshot_enabled;
     verbosity = cfg.verbosity;
+    mouse_drag = cfg.mouse_drag;
   }
 
 let require_config () =
@@ -736,6 +746,15 @@ let update_field ~field ~value =
            "Invalid value for verbosity: expected minimal|normal|high, got '%s'\n"
            other;
          exit 1)
+    | "mouse_drag" ->
+      (match String.lowercase_ascii (String.trim value) with
+       | "select" -> { cfg with mouse_drag = "select" }
+       | "scroll" -> { cfg with mouse_drag = "scroll" }
+       | other ->
+         Printf.eprintf
+           "Invalid value for mouse_drag: expected select|scroll, got '%s'\n"
+           other;
+         exit 1)
     | "max_candidates" ->
       (match int_of_string_opt (String.trim value) with
        | Some n when n >= 2 && n <= 5 -> { cfg with max_candidates = n }
@@ -768,7 +787,7 @@ let update_field ~field ~value =
           "judge_enabled"; "judge_model"; "judge_provider";
           "max_iterations"; "max_tokens"; "model";
           "parallel_tool_execution"; "persistence"; "planner_max_iterations";
-          "provider"; "snapshot_enabled"; "verbosity";
+          "provider"; "snapshot_enabled"; "verbosity"; "mouse_drag";
           "system_prompt"; "temperature"; "top_p" ];
       exit 1
   in
@@ -824,5 +843,6 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "max_candidates:" (string_of_int cfg.max_candidates);
     line "snapshot_enabled:" (string_of_bool cfg.snapshot_enabled);
     line "verbosity:" cfg.verbosity;
+    line "mouse_drag:" cfg.mouse_drag;
   ] in
   render_line ui image

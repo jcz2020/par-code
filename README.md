@@ -240,6 +240,7 @@ one. Typical fields:
 | `tool_output_retention_days` | How long spilled tool output is kept (default 7; `0` keeps forever) |
 | `max_candidates` | Default Best-of-N width |
 | `verbosity` | Transcript density: `minimal` (one line per tool block), `normal`, or `high` (never fold); `/verbosity` changes it live |
+| `mouse_drag` | Plain left-drag behaviour: `select` (default) selects text so a real mouse can copy; `scroll` keeps drag-to-scroll for terminals that report finger drags as mouse drags. Ctrl-X and Shift always select |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |
 | `skill_sources` | URLs to pull remote skills from |
 

@@ -200,6 +200,10 @@ type t = {
      one line, high never folds; normal is the head/tail fold. Changed live by
      [/verbosity]. *)
   mutable verbosity : [ `Minimal | `Normal | `High ];
+  (* v0.18.10: plain left-drag semantics. [Select] is the default so a real
+     mouse can copy text; [Scroll] is the compatibility mode for terminals that
+     report a finger drag as a mouse drag (this phone reports swipes as wheel). *)
+  mutable mouse_drag : [ `Select | `Scroll ];
   (* Name of the tool currently running, for the activity line. *)
   mutable activity : string;
 
@@ -332,6 +336,7 @@ let create () : t =
     partial = "";
     tool_block = [];
     verbosity = `Normal;
+    mouse_drag = `Select;
     pending_expanded = false;
     activity = "";
     header = "";
@@ -1014,6 +1019,21 @@ let verbosity_of_string (s : string) : [ `Minimal | `Normal | `High ] =
   | "minimal" -> `Minimal
   | "high" -> `High
   | _ -> `Normal
+
+(* v0.18.10: [select] (the default) starts a text selection on a plain drag;
+   [scroll] keeps the old drag-to-scroll for terminals that encode finger
+   drags as mouse drags. Ctrl-X and Shift always select. *)
+let mouse_drag_of_string (s : string) : [ `Select | `Scroll ] =
+  match String.lowercase_ascii (String.trim s) with
+  | "scroll" -> `Scroll
+  | _ -> `Select
+
+let drag_starts_selection ~(mode : [ `Select | `Scroll ])
+    ~(select_mode : bool) ~(shift : bool) : bool =
+  select_mode || shift || mode = `Select
+
+let set_mouse_drag (t : t) (s : string) : unit =
+  t.mouse_drag <- mouse_drag_of_string s
 
 let set_verbosity (t : t) (v : [ `Minimal | `Normal | `High ]) =
   t.verbosity <- v
@@ -3360,7 +3380,10 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
   | `Press (`Scroll `Up), _, _ -> t.scroll <- t.scroll + 3
   | `Press (`Scroll `Down), _, _ -> t.scroll <- max 0 (t.scroll - 3)
   | `Press `Left, pos, mods ->
-    if t.select_mode || List.mem `Shift mods then begin
+    if
+      drag_starts_selection ~mode:t.mouse_drag ~select_mode:t.select_mode
+        ~shift:(List.mem `Shift mods)
+    then begin
       (match body_point t pos with
        | Some p ->
          t.sel <- Some (p, p);

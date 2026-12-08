@@ -3769,3 +3769,16 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: lib/par_code_screen.ml|.mli、test/test_par_code_screen.ml、CHANGES.md、lib/AGENTS.md。
 
 **回退方式**: 删掉日志函数与调用点，移除环境变量说明。
+## [2026-12-08] 触摸方案：默认拖动改为选择，手势日志定案
+
+**Tag**: Fix
+
+**变更前**: 鼠标左键拖动默认按“滚动转录区”处理（v0.18.6 为手机手指拖动加的兼容行为）。真实手势日志显示：Termux 把手指滑动在终端层转成 `press-scroll-up/down` 脉冲（209 次）、整份日志 `event=drag` 为 0（长按拖动被 Termux 原生选择截获），轻点是 press-left/release 双事件。也就是说拖动分支只影响真实鼠标：用户想拖选文字时会变成滚动。
+
+**变更后**: 新增配置 `mouse_drag = select | scroll`，默认 `select`：普通左键拖动开始文本选择；`scroll` 保留旧的拖动滚动，给确实把手指拖动编码成鼠标拖动的终端。Ctrl-X 与 Shift+拖动始终选择。GUI 打开弹窗/选择器时仍由它们独占指针。
+
+**原因**: 默认手势必须服务于真实设备的行为；真机数据表明手指滚动已由滚轮覆盖，拖动留给选择没有任何冲突，反而修复鼠标不能拖选的问题。`scroll` 作为兼容模式保留，避免对其他终端一刀切。
+
+**影响范围**: `lib/par_code_config.ml`（字段/default/to_json/of_json/set/show/supported）、`lib/par_code_config_wizard.ml`（记录字面量）、`lib/par_code_screen.ml|.mli`（mouse_drag 字段、drag_starts_selection、set_mouse_drag）、`lib/par_code_repl.ml`（启动时应用配置）、`test/test_par_code_screen.ml`、`test/test_par_code_config.ml`、`test/integration/cli/config_set_test.sh`、`README.md`、`CHANGES.md`；无存储迁移。
+
+**回退方式**: `par config set mouse_drag scroll` 立即恢复旧手势；彻底回退则删除该字段与 screen 分支，恢复 `t.select_mode || shift` 判断。

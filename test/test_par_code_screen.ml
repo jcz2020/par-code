@@ -471,6 +471,25 @@ let mouse_events_describe () =
     "4.000 event=release x=9 y=9 mods=none ui=picker"
     (Par_code_screen.describe_mouse ~now:4.0 ~ui:"picker" d)
 
+(* v0.18.10: a plain drag selects text unless the user asked for scroll. *)
+let drag_mode_decides_selection () =
+  Alcotest.(check bool) "select mode selects" true
+    (Par_code_screen.drag_starts_selection ~mode:`Select ~select_mode:false
+       ~shift:false);
+  Alcotest.(check bool) "scroll mode scrolls" false
+    (Par_code_screen.drag_starts_selection ~mode:`Scroll ~select_mode:false
+       ~shift:false);
+  Alcotest.(check bool) "ctrl-x always selects" true
+    (Par_code_screen.drag_starts_selection ~mode:`Scroll ~select_mode:true
+       ~shift:false);
+  Alcotest.(check bool) "shift always selects" true
+    (Par_code_screen.drag_starts_selection ~mode:`Scroll ~select_mode:false
+       ~shift:true);
+  Alcotest.(check string) "config string maps to scroll"
+    "scroll"
+    (match Par_code_screen.mouse_drag_of_string " Scroll " with
+     | `Scroll -> "scroll" | `Select -> "select")
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -519,6 +538,7 @@ let () =
     ; ( "mouse",
         [ Alcotest.test_case "tail_is_dropped" `Quick mouse_tail_is_dropped
         ; Alcotest.test_case "events_describe" `Quick mouse_events_describe
+        ; Alcotest.test_case "drag_mode" `Quick drag_mode_decides_selection
         ] )
     ; ( "composer",
         [ Alcotest.test_case "cursor_split_keeps_cjk" `Quick
