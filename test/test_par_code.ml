@@ -99,6 +99,128 @@ let test_par_requirement () =
   Alcotest.(check (option string)) "missing" None
     (Par_code_upgrade.par_requirement "(lang dune 3.17)\n")
 
+(* v0.18.11 (#47 #48): upgrade payload transaction, uninstall list, and the
+   one comparison behind [--check]. *)
+let check_report_newer () =
+  let lines, code =
+    Par_code_upgrade.check_report ~current:"0.18.10" ~latest:"v0.18.11"
+  in
+  Alcotest.(check int) "newer exits 1" 1 code;
+  Alcotest.(check bool) "newer names latest" true
+    (List.exists (fun l -> Astring.String.is_infix ~affix:"v0.18.11" l) lines)
+
+let check_report_older () =
+  let lines, code =
+    Par_code_upgrade.check_report ~current:"0.18.10" ~latest:"v0.18.6"
+  in
+  Alcotest.(check int) "older exits 0" 0 code;
+  Alcotest.(check bool) "older says installed is newer" true
+    (List.exists (fun l -> Astring.String.is_infix ~affix:"installed is newer" l)
+       lines);
+  Alcotest.(check bool) "older is not called latest" false
+    (List.exists (fun l -> Astring.String.is_prefix ~affix:"latest:" l) lines)
+
+let check_report_same () =
+  let _, code =
+    Par_code_upgrade.check_report ~current:"0.18.10" ~latest:"v0.18.10"
+  in
+  Alcotest.(check int) "same exits 0" 0 code
+
+let with_temp_dir f =
+  let path = Filename.temp_file "par-pkg-" "" in
+  Sys.remove path;
+  Unix.mkdir path 0o700;
+  Fun.protect ~finally:(fun () ->
+      let rec rm p =
+        if Sys.is_directory p then begin
+          Array.iter (fun e -> rm (Filename.concat p e)) (Sys.readdir p);
+          Unix.rmdir p
+        end else if Sys.file_exists p then Sys.remove p
+      in
+      try rm path with _ -> ())
+    (fun () -> f path)
+
+let write_file path content =
+  let oc = open_out_bin path in
+  output_string oc content;
+  close_out oc
+
+let read_file path =
+  let ic = open_in_bin path in
+  let s = really_input_string ic (in_channel_length ic) in
+  close_in ic;
+  s
+
+let pkg_fixture root =
+  let staging = Filename.concat root "staging" in
+  let bin = Filename.concat root "bin" in
+  Unix.mkdir staging 0o700;
+  Unix.mkdir bin 0o700;
+  write_file (Filename.concat staging "par") "new-par";
+  write_file (Filename.concat staging "libsqlite3.so.0") "new-sqlite";
+  write_file (Filename.concat staging "libgmp.so.10") "new-gmp";
+  write_file (Filename.concat bin "par") "old-par";
+  write_file (Filename.concat bin "libsqlite3.so.0") "old-sqlite";
+  write_file (Filename.concat bin "libgmp.so.10") "old-gmp";
+  (staging, bin)
+
+let package_plan ~staging ~bin =
+  match Par_code_upgrade.package_files ~staging with
+  | None -> Alcotest.fail "fixture has no par binary"
+  | Some (main, libs) ->
+    (main, Filename.concat bin "par")
+    :: List.map (fun p -> (p, Filename.concat bin (Filename.basename p))) libs
+
+let test_package_success () =
+  with_temp_dir (fun root ->
+      let staging, bin = pkg_fixture root in
+      let files = package_plan ~staging ~bin in
+      Alcotest.(check int) "binary plus two libraries" 3 (List.length files);
+      match Par_code_upgrade.install_files_core ~files ~smoke:(fun () -> Ok ()) with
+      | Error (`Rename_failed m) -> Alcotest.fail m
+      | Error (`Smoke_test_failed m) -> Alcotest.fail m
+      | Ok () ->
+        Alcotest.(check string) "binary replaced" "new-par"
+          (read_file (Filename.concat bin "par"));
+        Alcotest.(check string) "sqlite replaced" "new-sqlite"
+          (read_file (Filename.concat bin "libsqlite3.so.0"));
+        Alcotest.(check string) "gmp replaced" "new-gmp"
+          (read_file (Filename.concat bin "libgmp.so.10"));
+        Alcotest.(check bool) "no backup left behind" false
+          (Sys.file_exists (Filename.concat bin "par.old")))
+
+let test_package_rollback () =
+  with_temp_dir (fun root ->
+      let staging, bin = pkg_fixture root in
+      let files = package_plan ~staging ~bin in
+      (match
+         Par_code_upgrade.install_files_core ~files
+           ~smoke:(fun () -> Error "version mismatch")
+       with
+       | Error (`Smoke_test_failed m) ->
+         Alcotest.(check string) "smoke reason kept" "version mismatch" m
+       | Ok () -> Alcotest.fail "a failed smoke test must not succeed"
+       | Error (`Rename_failed m) -> Alcotest.fail m);
+      Alcotest.(check string) "binary rolled back" "old-par"
+        (read_file (Filename.concat bin "par"));
+      Alcotest.(check string) "sqlite rolled back" "old-sqlite"
+        (read_file (Filename.concat bin "libsqlite3.so.0"));
+      Alcotest.(check string) "gmp rolled back" "old-gmp"
+        (read_file (Filename.concat bin "libgmp.so.10"));
+      Alcotest.(check bool) "no backup left behind" false
+        (Sys.file_exists (Filename.concat bin "libgmp.so.10.old")))
+
+let test_installed_files () =
+  with_temp_dir (fun bin ->
+      write_file (Filename.concat bin "par") "p";
+      write_file (Filename.concat bin "libsqlite3.so.0") "s";
+      write_file (Filename.concat bin "libgmp.10.dylib") "g";
+      write_file (Filename.concat bin "notes.txt") "n";
+      let files = Par_code_upgrade.installed_files ~bin_dir:bin in
+      Alcotest.(check (list string)) "par and bundled libraries only"
+        [ Filename.concat bin "par"; Filename.concat bin "libgmp.10.dylib";
+          Filename.concat bin "libsqlite3.so.0" ] files)
+
 let () =
   Alcotest.run "par"
     [ "version", [ Alcotest.test_case "version" `Quick test_version;
@@ -107,7 +229,13 @@ let () =
                    Alcotest.test_case "upgrade decision" `Quick test_upgrade_decision;
                    Alcotest.test_case "banner version" `Quick test_banner_version;
                    Alcotest.test_case "par requirement" `Quick test_par_requirement ];
-      "identity", [ Alcotest.test_case "agent_id" `Quick test_agent_id ];
+      "identity", [ Alcotest.test_case "agent_id" `Quick test_agent_id;
+                    Alcotest.test_case "check newer" `Quick check_report_newer;
+                    Alcotest.test_case "check older" `Quick check_report_older;
+                    Alcotest.test_case "check same" `Quick check_report_same;
+                    Alcotest.test_case "package install" `Quick test_package_success;
+                    Alcotest.test_case "package rollback" `Quick test_package_rollback;
+                    Alcotest.test_case "installed files" `Quick test_installed_files ];
       "config", [ Alcotest.test_case "paths are ~/.par" `Quick test_config_paths;
                   Alcotest.test_case "JSON round-trip" `Quick test_config_roundtrip;
                   Alcotest.test_case "api key mask" `Quick test_mask_api_key ] ]

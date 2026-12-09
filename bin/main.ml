@@ -194,10 +194,15 @@ let cmd_upgrade check_opt to_opt uninstall_opt purge_opt =
         exit 2
       end
     end;
-    let bin = Filename.concat (Filename.concat dir "bin") "par" in
+    let bin_dir = Filename.concat dir "bin" in
     let cache = Filename.concat dir ".latest-cache.json" in
-    Par_code_ui.render_notice ui (Printf.sprintf "Removing %s" bin);
-    (try Sys.remove bin with _ -> ());
+    let owned = Par_code_upgrade.installed_files ~bin_dir in
+    if owned = [] then Par_code_ui.render_notice ui "Nothing to remove.";
+    List.iter
+      (fun path ->
+         Par_code_ui.render_notice ui (Printf.sprintf "Removing %s" path);
+         (try Sys.remove path with _ -> ()))
+      owned;
     (try Sys.remove cache with _ -> ());
     if purge_opt then begin
       let rec rm_rf p =
@@ -214,7 +219,7 @@ let cmd_upgrade check_opt to_opt uninstall_opt purge_opt =
   if check_opt then begin
     let cur = Par_code_upgrade.current_version () in
     Par_code_ui.render_notice ui "Checking latest release...";
-    (match Par_code_upgrade.fetch_latest_tag ~timeout:2.0 () with
+    (match Par_code_upgrade.fetch_latest_tag ~force:true ~timeout:2.0 () with
      | Error `Offline ->
        Par_code_ui.render_notice ui (Printf.sprintf "current: %s" cur);
        Par_code_ui.render_notice ui "offline — could not check latest";
@@ -224,9 +229,11 @@ let cmd_upgrade check_opt to_opt uninstall_opt purge_opt =
        exit 1
       | Ok latest ->
         Par_code_ui.render_notice ui (Printf.sprintf "current: %s" cur);
-        Par_code_ui.render_notice ui (Printf.sprintf "latest:  %s" latest);
-        exit
-          (if Par_code_upgrade.is_newer ~latest ~current:cur then 1 else 0))
+        let lines, code =
+          Par_code_upgrade.check_report ~current:cur ~latest
+        in
+        List.iter (fun line -> Par_code_ui.render_notice ui line) lines;
+        exit code)
   end;
   match Par_code_upgrade.perform_upgrade ?target:to_opt () with
   | Ok (`Up_to_date ver) ->

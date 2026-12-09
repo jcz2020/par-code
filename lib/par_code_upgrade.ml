@@ -174,7 +174,7 @@ let http_get
   in
   follow 5 url
 
-let fetch_latest_tag_core ~net ~sw ~clock ?(timeout=2.0) () =
+let fetch_latest_tag_core ~net ~sw ~clock ?(force = false) ?(timeout=2.0) () =
   let now = Unix.gettimeofday () in
   if Sys.getenv_opt "PAR_NO_UPDATE_CHECK" = Some "1"
   || Sys.getenv_opt "PAR_NO_UPDATE_CHECK" = Some "true" then
@@ -182,9 +182,14 @@ let fetch_latest_tag_core ~net ~sw ~clock ?(timeout=2.0) () =
     | Some c -> Ok c.latest_tag
     | None -> Error `Offline
   else
-    match read_cache () with
-    | Some c when now -. c.last_checked < cache_ttl -> Ok c.latest_tag
-    | cached ->
+    let cached = read_cache () in
+    (* v0.18.11 (#48): the 24h TTL belongs to the startup hint. An explicit
+       [par update] / [--check] must ask the remote, or a release published
+       minutes ago stays invisible for a day. *)
+    match cached with
+    | Some c when (not force) && now -. c.last_checked < cache_ttl ->
+      Ok c.latest_tag
+    | _ ->
       let base = [
         ("User-Agent", user_agent);
         ("Accept", "application/vnd.github.v3+json");
@@ -219,12 +224,28 @@ let fetch_latest_tag_core ~net ~sw ~clock ?(timeout=2.0) () =
       | Failure m -> Error (`Http m)
       | exn -> Error (`Http (Printexc.to_string exn)))
 
-let fetch_latest_tag ?timeout () =
+(* v0.18.11 (#48): one place decides what [--check] says, so the printed tag
+   and the exit code can never contradict each other. *)
+let check_report ~(current : string) ~(latest : string) : string list * int =
+  if is_newer ~latest ~current then
+    ([ Printf.sprintf "latest:  %s" latest; "update available" ], 1)
+  else if is_newer ~latest:current ~current:latest then
+    ([ Printf.sprintf "remote:  %s" latest;
+       "installed is newer - nothing to update" ], 0)
+  else
+    ([ Printf.sprintf "latest:  %s" latest; "up to date" ], 0)
+
+(* A successful install makes the tag the cache's latest, so the next startup
+   hint or offline check cannot fall back to an older one. *)
+let record_latest_tag (tag : string) =
+  write_cache { last_checked = Unix.gettimeofday (); latest_tag = tag; etag = None }
+
+let fetch_latest_tag ?force ?timeout () =
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun sw ->
   let net = Eio.Stdenv.net env in
   let clock = Eio.Stdenv.clock env in
-  fetch_latest_tag_core ~net ~sw ~clock ?timeout ()
+  fetch_latest_tag_core ~net ~sw ~clock ?force ?timeout ()
 
 let detect_platform () =
   let uname_flag =
@@ -280,61 +301,198 @@ let banner_version output =
   | "par" :: version :: _ when version <> "" -> Some version
   | _ -> None
 
+(* v0.18.11 (#47): a release is more than the par binary. The archive ships
+   libsqlite3/libgmp beside it, and replacing only [par] leaves the old shared
+   libraries loading under a new binary. *)
+let bundled_lib_prefixes = [ "libsqlite3"; "libgmp" ]
+
+let is_bundled_lib name =
+  let name = String.lowercase_ascii name in
+  List.exists (fun p -> String.starts_with ~prefix:p name) bundled_lib_prefixes
+
+let bundled_libs_in dir =
+  if not (Sys.file_exists dir) then []
+  else
+    Sys.readdir dir |> Array.to_list
+    |> List.filter (fun e ->
+        is_bundled_lib e && not (Sys.is_directory (Filename.concat dir e)))
+    |> List.map (Filename.concat dir)
+    |> List.sort compare
+
+(* Every file the installer owns in [bin_dir]. Uninstall removes exactly these
+   and keeps config/db. *)
+let installed_files ~bin_dir =
+  let par = Filename.concat bin_dir "par" in
+  (if Sys.file_exists par then [ par ] else []) @ bundled_libs_in bin_dir
+
+(* The archive's payload: [par] at the top level or one directory down, plus
+   the bundled libraries beside it or beside the archive root. *)
+let package_files ~staging =
+  let main =
+    let direct = Filename.concat staging "par" in
+    if Sys.file_exists direct then Some direct else find_par_in staging
+  in
+  match main with
+  | None -> None
+  | Some main ->
+    let dir = Filename.dirname main in
+    let roots = if dir = staging then [ staging ] else [ dir; staging ] in
+    let libs =
+      List.concat_map (fun d -> bundled_libs_in d) roots
+      |> List.sort_uniq compare
+    in
+    Some (main, libs)
+
+let copy_into src dst =
+  let tmp = dst ^ ".new" in
+  let ic = open_in_bin src in
+  let oc = open_out_bin tmp in
+  (try
+     let buf = Bytes.create 65536 in
+     let rec copy () =
+       let n = input ic buf 0 (Bytes.length buf) in
+       if n > 0 then begin
+         output oc buf 0 n;
+         copy ()
+       end
+     in
+     copy ();
+     close_out oc;
+     close_in ic;
+     (try Unix.chmod tmp (Unix.stat src).Unix.st_perm with _ -> ());
+     Unix.rename tmp dst
+   with exn ->
+     (try close_out_noerr oc with _ -> ());
+     (try close_in_noerr ic with _ -> ());
+     (try Sys.remove tmp with _ -> ());
+     raise exn)
+
+let move_into src dst =
+  try Unix.rename src dst
+  with Unix.Unix_error (Unix.EXDEV, _, _) -> copy_into src dst
+
+(* v0.18.11 (#47): install a package as one transaction. Every destination is
+   backed up, every file is placed, the new binary is smoke-tested, and any
+   failure restores the old set completely - never a new binary over old
+   libraries. *)
+let install_files_core ~(files : (string * string) list)
+    ~(smoke : unit -> (unit, string) result) :
+    (unit, [> `Rename_failed of string | `Smoke_test_failed of string ])
+    result =
+  let backups = List.map (fun (_, dst) -> (dst, dst ^ ".old")) files in
+  let placed = ref [] in
+  let restore () =
+    List.iter (fun dst -> try Sys.remove dst with _ -> ()) !placed;
+    placed := [];
+    List.iter
+      (fun (dst, old) ->
+         if Sys.file_exists old then
+           (try Unix.rename old dst with _ -> ()))
+      backups
+  in
+  let rec backup = function
+    | [] -> Ok ()
+    | (_, dst) :: tl ->
+      let old = dst ^ ".old" in
+      if Sys.file_exists dst then
+        (try
+           if Sys.file_exists old then Sys.remove old;
+           Unix.rename dst old;
+           backup tl
+         with Unix.Unix_error (e, _, _) ->
+           Error
+             (`Rename_failed
+               (Printf.sprintf "cannot back up %s: %s" dst
+                  (Unix.error_message e))))
+      else backup tl
+  in
+  let rec place = function
+    | [] -> Ok ()
+    | (src, dst) :: tl ->
+      (try
+         move_into src dst;
+         placed := dst :: !placed;
+         place tl
+       with
+       | Unix.Unix_error (e, _, _) ->
+         Error
+           (`Rename_failed
+             (Printf.sprintf "cannot install %s from %s: %s" dst src
+                (Unix.error_message e)))
+       | Sys_error m -> Error (`Rename_failed m))
+  in
+  match backup files with
+  | Error e -> restore (); Error e
+  | Ok () ->
+    (match place files with
+     | Error e -> restore (); Error e
+     | Ok () ->
+       (match smoke () with
+        | Ok () ->
+          List.iter (fun (_, old) -> try Sys.remove old with _ -> ()) backups;
+          Ok ()
+        | Error msg ->
+          restore ();
+          Error (`Smoke_test_failed msg)))
+
+let smoke_binary ~expected ~env ~dst =
+  let clock = Eio.Stdenv.clock env in
+  let proc_mgr = Eio.Stdenv.process_mgr env in
+  let buf = Buffer.create 256 in
+  try
+    Eio.Switch.run (fun smoke_sw ->
+      let proc = Eio.Process.spawn ~sw:smoke_sw proc_mgr
+        ~stdout:(Eio.Flow.buffer_sink buf) [dst; "--version"] in
+      Eio.Fiber.first
+        (fun () ->
+          match Eio.Process.await proc with
+          | `Exited 0 ->
+            (match expected with
+             | None ->
+               if String.starts_with ~prefix:"par " (Buffer.contents buf)
+               then Ok ()
+               else Error "bad version output"
+             | Some expected ->
+               let expected =
+                 if String.length expected > 0 && expected.[0] = 'v'
+                 then String.sub expected 1 (String.length expected - 1)
+                 else expected in
+               (match banner_version (Buffer.contents buf) with
+                | Some v when String.equal v expected -> Ok ()
+                | Some v ->
+                  Error
+                    (Printf.sprintf
+                       "installed binary reports par %s, expected %s"
+                       v expected)
+                | None -> Error "bad version output"))
+          | `Exited n -> Error (Printf.sprintf "exit %d" n)
+          | `Signaled s -> Error (Printf.sprintf "signal %d" s))
+        (fun () ->
+          Eio.Time.sleep clock 3.0;
+          (try Eio.Process.signal proc Sys.sigkill with _ -> ());
+          Error "timeout after 3s")
+    )
+  with exn -> Error (Printexc.to_string exn)
+
 let atomic_replace_core ~expected ~env ~sw:_ ~src ~dst =
-  let old = dst ^ ".old" in
-  match Unix.rename dst old with
-  | exception Unix.Unix_error (e, _, _) ->
-    Error (`Rename_failed (Unix.error_message e))
-  | () ->
-    (match Unix.rename src dst with
-     | exception Unix.Unix_error (e, _, _) ->
-       (try Unix.rename old dst with _ -> ());
-       Error (`Rename_failed (Unix.error_message e))
-     | () ->
-       let clock = Eio.Stdenv.clock env in
-       let proc_mgr = Eio.Stdenv.process_mgr env in
-       let buf = Buffer.create 256 in
-       let smoke =
-         try
-           Eio.Switch.run (fun smoke_sw ->
-             let proc = Eio.Process.spawn ~sw:smoke_sw proc_mgr
-               ~stdout:(Eio.Flow.buffer_sink buf) [dst; "--version"] in
-             Eio.Fiber.first
-               (fun () ->
-                 match Eio.Process.await proc with
-                 | `Exited 0 ->
-                   (match expected with
-                    | None ->
-                      if String.starts_with ~prefix:"par " (Buffer.contents buf)
-                      then Ok ()
-                      else Error "bad version output"
-                    | Some expected ->
-                      let expected =
-                        if String.length expected > 0 && expected.[0] = 'v'
-                        then String.sub expected 1 (String.length expected - 1)
-                        else expected in
-                      (match banner_version (Buffer.contents buf) with
-                       | Some v when String.equal v expected -> Ok ()
-                       | Some v ->
-                         Error
-                           (Printf.sprintf
-                              "installed binary reports par %s, expected %s"
-                              v expected)
-                       | None -> Error "bad version output"))
-                 | `Exited n -> Error (Printf.sprintf "exit %d" n)
-                 | `Signaled s -> Error (Printf.sprintf "signal %d" s))
-               (fun () ->
-                 Eio.Time.sleep clock 3.0;
-                 (try Eio.Process.signal proc Sys.sigkill with _ -> ());
-                 Error "timeout after 3s"))
-         with exn -> Error (Printexc.to_string exn)
-       in
-       match smoke with
-       | Ok () -> (try Sys.remove old with _ -> ()); Ok ()
-       | Error msg ->
-         (try Sys.remove dst with _ -> ());
-         (try ignore (Unix.rename old dst) with _ -> ());
-         Error (`Smoke_test_failed msg))
+  install_files_core ~files:[ (src, dst) ]
+    ~smoke:(fun () -> smoke_binary ~expected ~env ~dst)
+
+(* Prebuilt install: install every file the archive carries in one go. *)
+let install_staged_core ~expected ~env ~sw:_ ~staging ~bin_dir =
+  match package_files ~staging with
+  | None -> Error (`Rename_failed "par binary not found in archive")
+  | Some (main, libs) ->
+    let dest = Filename.concat bin_dir "par" in
+    let files =
+      (main, dest)
+      :: List.map
+           (fun p -> (p, Filename.concat bin_dir (Filename.basename p)))
+           libs
+    in
+    (try Unix.chmod main 0o755 with _ -> ());
+    install_files_core ~files
+      ~smoke:(fun () -> smoke_binary ~expected ~env ~dst:dest)
 
 let atomic_replace ~expected ~src ~dst =
   Eio_main.run @@ fun env ->
@@ -573,7 +731,7 @@ let perform_upgrade_core ~env ~sw ?target () =
     | Some t -> info "installing requested version %s" t; Ok t
     | None ->
       info "checking latest release...";
-      fetch_latest_tag_core ~net ~sw ~clock ~timeout:10.0 ()
+      fetch_latest_tag_core ~net ~sw ~clock ~force:true ~timeout:10.0 ()
   ) |> Result.map_error (function
     | `Http m -> `Download_failed (Printf.sprintf "could not check the latest release (%s)" m)
     | `Offline -> `Download_failed "offline: could not reach GitHub") in
@@ -671,9 +829,8 @@ let perform_upgrade_core ~env ~sw ?target () =
         if new_bin = "" then
           Error (`Download_failed "par binary not found in archive")
         else begin
-          Unix.chmod new_bin 0o755;
-          info "installing to %s (smoke test runs after)..." bin;
-          match atomic_replace_core ~expected:(Some tag) ~env ~sw ~src:new_bin ~dst:bin with
+          info "installing package to %s (smoke test runs after)..." bin_dir;
+          match install_staged_core ~expected:(Some tag) ~env ~sw ~staging ~bin_dir with
           | Ok () -> Ok ()
           | Error (`Rename_failed m) -> Error (`Rename_failed m)
           | Error (`Smoke_test_failed m) -> Error (`Smoke_test_failed m)
@@ -690,11 +847,13 @@ let perform_upgrade_core ~env ~sw ?target () =
   | Newer_available t ->
     info "updating %s -> %s" current t;
     let* () = install t in
+    record_latest_tag t;
     info "installed %s at %s; run 'par --version' to verify" t bin;
     Ok (`Upgraded t)
   | Downgrade t ->
     info "downgrading %s -> %s (explicit --to)" current t;
     let* () = install t in
+    record_latest_tag t;
     info "installed %s at %s; run 'par --version' to verify" t bin;
     Ok (`Upgraded t)
 

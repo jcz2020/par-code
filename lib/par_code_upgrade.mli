@@ -25,13 +25,36 @@ val decide_upgrade :
   current:string -> resolved:string -> explicit:bool -> decision
 
 (** Fetch the latest release tag from GitHub.
-    Honors [PAR_MIRROR], [PAR_NO_UPDATE_CHECK], and cache at
-    [~/.par/.latest-cache.json] with 24h TTL.
+    Honors [PAR_MIRROR] and [PAR_NO_UPDATE_CHECK] (cache-only offline mode).
+    The 24h cache is only used when [force] is false; an explicit update or
+    check passes [~force:true] so a fresh cache cannot hide a new release.
     Default timeout 2.0s.
     Never call this on the startup path: it touches the network. *)
 val fetch_latest_tag :
-  ?timeout:float -> unit ->
+  ?force:bool -> ?timeout:float -> unit ->
   (string, [> `Http of string | `Offline ]) result
+
+(** v0.18.11 (#48): what [--check] prints and its exit code, from one
+    comparison. [1] means a newer release exists; older/equal is [0] and never
+    calls an older remote tag "latest". *)
+val check_report : current:string -> latest:string -> string list * int
+
+(** Every file the installer owns in [bin_dir]: [par] plus the bundled
+    libsqlite3/libgmp libraries. Uninstall removes exactly this list. *)
+val installed_files : bin_dir:string -> string list
+
+(** The payload of an extracted release archive: the [par] binary and the
+    bundled libraries that sit beside it. [None] when the archive has no
+    binary. *)
+val package_files : staging:string -> (string * string list) option
+
+(** Install [(src, dst)] pairs as one transaction: back up every destination,
+    move the new files in, run [smoke], and restore the old set completely on
+    any failure. Exposed so a fixture can prove the rollback without Eio. *)
+val install_files_core :
+  files:(string * string) list ->
+  smoke:(unit -> (unit, string) result) ->
+  (unit, [> `Rename_failed of string | `Smoke_test_failed of string ]) result
 
 (** Cache-only view for startup (no network).
     [Some tag] when the cached release tag is newer than [current]. *)
