@@ -5,7 +5,8 @@
 - **The chrome degrades instead of clipping**: the status bar drops fields in
   value order, ellipsizes the model and keeps a complete `build`/`plan` down to
   ten columns; Ctrl-R keeps the query and the current match visible on a phone
-  width; the picker says `too small` and refuses Enter when no option fits;
+  width; the picker says `too small` and refuses Enter when no option fits
+  (the title shortens to `tiny` when the box is only 18 columns);
   a three-row terminal keeps input, rule and status. (#50 #51 #53 #55)
 - **A tap is a tap again**: with the default `mouse_drag=select`, a press only
   starts a tentative selection; a release without movement becomes the click

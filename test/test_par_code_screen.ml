@@ -594,13 +594,35 @@ let picker_footer_shrinks () =  Alcotest.(check bool) "full legend at 80 columns
   Alcotest.(check string) "the narrow legend is the short one" "  Enter · Esc"
     (Par_code_screen.picker_footer ~inner_w:14)
 
-let resize_probe_ignores_unchanged () =
-  Alcotest.(check bool) "first size is news" true
+let resize_probe_ignores_unchanged () =  Alcotest.(check bool) "first size is news" true
     (Par_code_screen.resize_is_new ~seen:None (40, 20));
   Alcotest.(check bool) "same size is not" false
     (Par_code_screen.resize_is_new ~seen:(Some (40, 20)) (40, 20));
   Alcotest.(check bool) "a moved size is" true
     (Par_code_screen.resize_is_new ~seen:(Some (20, 6)) (40, 20))
+
+let picker_title_fits_the_box () =
+  let fits s = Par_code_text.text_width s <= 18 in
+  let command =
+    Par_code_screen.picker_title ~title:"Command" ~query:"" ~too_small:true
+      ~inner_w:18
+  in
+  Alcotest.(check bool) "command title fits sixteen columns" true (fits command);
+  Alcotest.(check bool) "no half word before the border" true
+    (String.ends_with ~suffix:"small" command
+     || String.ends_with ~suffix:"tiny" command);
+  let model =
+    Par_code_screen.picker_title ~title:"Model" ~query:"" ~too_small:true
+      ~inner_w:18
+  in
+  Alcotest.(check string) "model keeps the full warning" " Model · too small"
+    model;
+  let filtered =
+    Par_code_screen.picker_title ~title:"Model" ~query:"a-very-long-filter"
+      ~too_small:false ~inner_w:18
+  in
+  Alcotest.(check bool) "a long filter falls back to the title" true
+    (Par_code_text.text_width filtered <= 18)
 
 let () =
   Alcotest.run "par_screen"
@@ -686,6 +708,7 @@ let () =
         ; Alcotest.test_case "mouse_release" `Quick click_needs_movement
         ; Alcotest.test_case "picker_footer" `Quick picker_footer_shrinks
         ; Alcotest.test_case "resize_probe" `Quick resize_probe_ignores_unchanged
+        ; Alcotest.test_case "picker_title" `Quick picker_title_fits_the_box
         ] )
     ; ( "history",
         [ Alcotest.test_case "navigation_steps" `Quick history_navigation_steps

@@ -607,6 +607,28 @@ let picker_footer ~(inner_w : int) : string =
   |> List.find_opt (fun s -> text_width s <= inner_w)
   |> Option.value ~default:" Enter \xc2\xb7 Esc"
 
+(* v0.18.11 (#51): a picker title must fit the box. " Command · too small"
+   is wider than " Model · too small" and used to lose its last word to the
+   border, so pick the longest complete variant that fits, then ellipsize. *)
+let picker_title ~(title : string) ~(query : string) ~(too_small : bool)
+    ~(inner_w : int) : string =
+  let fits s = text_width s <= inner_w in
+  let candidates =
+    if too_small then
+      [ " " ^ title ^ " \xc2\xb7 too small";
+        " " ^ title ^ " \xc2\xb7 tiny";
+        " too small" ]
+    else if query = "" then [ " " ^ title ]
+    else
+      [ Printf.sprintf " %s \xc2\xb7 filter: %s" title query; " " ^ title ]
+  in
+  match List.find_opt fits candidates with
+  | Some s -> s
+  | None ->
+    (match List.rev candidates with
+     | last :: _ -> truncate_to_width ~width:inner_w last
+     | [] -> "")
+
 (* v0.18.11: a release is a click only when the pointer did not move. A
    selection that never moved must not swallow the tap that expands a block. *)
 (* v0.18.11 (#49): a resize event is only news when the size actually moved;
@@ -2786,13 +2808,8 @@ let frame (t : t) : Notty.image =
                    Par_code_ui.style ~bold:true () ))
       in
       let title =
-        if p.p_query = "" then " " ^ p.p_title
-        else Printf.sprintf " %s \xc2\xb7 filter: %s" p.p_title p.p_query
-      in
-      (* A tiny window must say why no option is drawn; the filter text is
-         dropped because the warning is the actionable part. *)
-      let title =
-        if cap_rows = 0 then " " ^ p.p_title ^ " \xc2\xb7 too small" else title
+        picker_title ~title:p.p_title ~query:p.p_query ~too_small:(cap_rows = 0)
+          ~inner_w:(modal_inner_width ~width:w)
       in
       let footer =
         if footer_h <= 0 then []

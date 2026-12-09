@@ -99,6 +99,12 @@ val resize_is_new : seen:(int * int) option -> int * int -> bool
     probes the tty size with a periodic self-SIGWINCH, so unchanged sizes
     arrive regularly and must not repaint. *)
 
+val picker_title :
+  title:string -> query:string -> too_small:bool -> inner_w:int -> string
+(** v0.18.11 (#51): a box title that fits [inner_w] columns. "too small"
+    falls back to "tiny", then to the shortest warning, and a long filter is
+    dropped before any half-word reaches the border. *)
+
 val mouse_release : selecting:bool -> moved:bool -> [ `Click | `Copy | `None ]
 (** v0.18.11: a release without movement is a click even when the press
     started a tentative text selection. *)
