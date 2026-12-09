@@ -3373,17 +3373,24 @@ let render (t : t) =
   try
     let size = Notty_unix.Term.size t.term in
     log_resize (Printf.sprintf "render %dx%d" (fst size) (snd size));
-    Notty_unix.Term.image t.term (frame t);
+    let img = frame t in
+    let iw, ih = Notty.I.(width img, height img) in
+    log_resize (Printf.sprintf "frame %dx%d" iw ih);
+    Notty_unix.Term.image t.term img;
+    log_resize "painted";
     t.last_size <- Some size;
     t.last_render_error <- ""
   with exn ->
     let message = Printexc.to_string exn in
+    log_resize (Printf.sprintf "render failed: %s" message);
     if message <> t.last_render_error then
       Printf.eprintf "[tui] render: %s\n%!" message;
     t.last_render_error <- message;
     t.last_sig <- "";
-    (try Notty_unix.Term.image t.term (render_error_frame t exn)
-     with _ -> ())
+    (try
+       Notty_unix.Term.image t.term (render_error_frame t exn);
+       log_resize "error frame painted"
+     with e -> log_resize (Printf.sprintf "error frame failed: %s" (Printexc.to_string e)))
 
 (** During a turn the REPL's own reader is not running. This drains pending
     events and reports an interrupt key (Esc, or Ctrl-C) without touching the
