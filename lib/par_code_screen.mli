@@ -94,6 +94,11 @@ val picker_footer : inner_w:int -> string
 (** v0.18.11: the longest picker legend that fits the box, instead of a full
     legend cut mid-word. *)
 
+val resize_is_new : seen:(int * int) option -> int * int -> bool
+(** v0.18.11: a Resize event counts only when the size moved. The reader
+    probes the tty size with a periodic self-SIGWINCH, so unchanged sizes
+    arrive regularly and must not repaint. *)
+
 val mouse_release : selecting:bool -> moved:bool -> [ `Click | `Copy | `None ]
 (** v0.18.11: a release without movement is a click even when the press
     started a tentative text selection. *)

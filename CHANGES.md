@@ -11,8 +11,9 @@
   starts a tentative selection; a release without movement becomes the click
   that expands `tap to expand` or a tool row, while a real drag still copies. (#52)
 - **Resize repaints on its own**: the frame signature includes the terminal
-  size and a resize keeps repainting for half a second, covering a winsize that
-  lands just after SIGWINCH. (#49; macOS confirmation pending)
+  size and a resize keeps repainting for half a second. Because macOS can drop
+  the SIGWINCH around a key (the `/help` + Ctrl-O case), the reader also asks
+  notty to re-read the tty size every 300ms; an unchanged size never repaints. (#49)
 - **An upgrade replaces the whole package**: the archive's `par` and bundled
   `libsqlite3`/`libgmp` install as one transaction with a smoke test; any
   failure restores the old files. `update --uninstall` removes the same list. (#47)

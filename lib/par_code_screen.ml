@@ -312,6 +312,12 @@ type t = {
      new winsize lands a moment after SIGWINCH, and the stale dims would leave
      the grown area blank until the next key. *)
   mutable resize_until : float;
+  (* v0.18.11 (#49): the size of the last painted frame and when the next
+     tty-size probe is due. Some terminals deliver SIGWINCH late or lose it
+     around an unrelated key; a periodic self-SIGWINCH makes notty re-read the
+     winsize, and an unchanged size is ignored. *)
+  mutable last_size : (int * int) option;
+  mutable next_size_probe : float;
   (* v0.18.7: keep the last frame-build error so a broken frame is visible and
      logged once, instead of silently leaving the terminal blank. *)
   mutable last_render_error : string;
@@ -396,6 +402,8 @@ let create () : t =
     queued = [];
     last_sig = "";
     resize_until = 0.0;
+    last_size = None;
+    next_size_probe = 0.0;
     last_render_error = "";
     last_total = 0;
     last_body_h = 0 }
@@ -601,6 +609,11 @@ let picker_footer ~(inner_w : int) : string =
 
 (* v0.18.11: a release is a click only when the pointer did not move. A
    selection that never moved must not swallow the tap that expands a block. *)
+(* v0.18.11 (#49): a resize event is only news when the size actually moved;
+   the periodic probe below fires SIGWINCH even when nothing changed. *)
+let resize_is_new ~(seen : (int * int) option) (dim : int * int) : bool =
+  seen <> Some dim
+
 let mouse_release ~(selecting : bool) ~(moved : bool) :
     [ `Click | `Copy | `None ] =
   if selecting && moved then `Copy
@@ -3317,7 +3330,9 @@ let render (t : t) =
      session. Keep a visible diagnostic frame and log distinct failures once
      so a bad transcript cannot turn into a silent blank terminal. *)
   try
+    let size = Notty_unix.Term.size t.term in
     Notty_unix.Term.image t.term (frame t);
+    t.last_size <- Some size;
     t.last_render_error <- ""
   with exn ->
     let message = Printexc.to_string exn in
@@ -3730,6 +3745,15 @@ let pump (t : t) ~(tick : t -> unit) =
      instead of a spin. *)
   let read_fd, _ = Notty_unix.Term.fds t.term in
   let changed = ref false in
+  (* v0.18.11 (#49): on macOS a SIGWINCH can be lost while the reader is busy
+     with a key (the reported case: /help then Ctrl-O, then grow the window).
+     Ask notty to re-read the tty size every 300ms; a real change surfaces as
+     the usual Resize event, an unchanged size is dropped below. *)
+  let now0 = Unix.gettimeofday () in
+  if t.running && now0 >= t.next_size_probe then begin
+    t.next_size_probe <- now0 +. 0.3;
+    (try Unix.kill (Unix.getpid ()) Sys.sigwinch with _ -> ())
+  end;
   let ready =
     if t.running && not (Notty_unix.Term.pending t.term) then
       select_ready read_fd 0.05
@@ -3756,14 +3780,19 @@ let pump (t : t) ~(tick : t -> unit) =
     && (Notty_unix.Term.pending t.term || select_ready read_fd 0.0)
   do
     incr drained;
-    changed := true;
     (try
        match Notty_unix.Term.event t.term with
-    | `End -> t.running <- false
-    | `Resize _ ->
-      t.resize_until <- Unix.gettimeofday () +. 0.5;
-      Option.iter (fun f -> f ()) t.on_resize
+    | `End ->
+      changed := true;
+      t.running <- false
+    | `Resize dim ->
+      if resize_is_new ~seen:t.last_size dim then begin
+        changed := true;
+        t.resize_until <- Unix.gettimeofday () +. 0.5;
+        Option.iter (fun f -> f ()) t.on_resize
+      end
     | `Key (k, mods) ->
+      changed := true;
       (match t.picker with
        | Some p ->
          (match k with
@@ -3777,9 +3806,15 @@ let pump (t : t) ~(tick : t -> unit) =
          let _, h = Notty_unix.Term.size t.term in
          handle_key t ~page:(max 1 (h / 2)) (k, mods);
          refresh_menu t)
-    | `Mouse m -> handle_mouse t m
-    | `Paste `Start -> begin_paste t
-    | `Paste `End -> finish_paste t
+    | `Mouse m ->
+      changed := true;
+      handle_mouse t m
+    | `Paste `Start ->
+      changed := true;
+      begin_paste t
+    | `Paste `End ->
+      changed := true;
+      finish_paste t
      with Unix.Unix_error (Unix.EINTR, _, _) -> ())
   done;
   if t.running then begin

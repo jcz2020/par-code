@@ -3789,7 +3789,7 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 
 **变更前**: 状态栏用 `max 20 (width-2)` 的预算，10 列仍按 20 列选字段，最后被 `hsnap` 硬切成半个单词并留下悬空 `│`；Ctrl-R 固定拼 `(reverse-i-search)` 前缀，窄屏只看得到标签；picker 在 body 容量为 0 时仍把 `visible` 抬到 1，按 Enter 会确认一个不可见的选项；`layout_heights` 的 `room`/`body` 都 `max 1`，三行窗口画四行而把状态栏挤没；默认 `mouse_drag=select` 的 Press 直接进入选择态，从未设置 `press_at`，Release 走不到 `handle_click`，`tap to expand` 点不开。
 
-**变更后**: `status_bar_text` 按 width 依次丢弃 extras（branch→ctx→tok→dir）、再省略模型名、最后才把模式缩成首字母；`search_line` 先丢标签再保留查询与匹配尾部；picker 记录 `p_visible`，容量为 0 时标题显示 `too small` 且 Enter 不生效；`layout_heights` 允许 body=0，2/3 行窗口分别保留输入+状态、输入+规则+状态；`mouse_release` 纯函数让“未移动的 Release = 点击”，`frame_sig` 纳入终端尺寸并在 Resize 后 0.5s 内持续重绘。
+**变更后**: `status_bar_text` 按 width 依次丢弃 extras（branch→ctx→tok→dir）、再省略模型名、最后才把模式缩成首字母；`search_line` 先丢标签再保留查询与匹配尾部；picker 记录 `p_visible`，容量为 0 时标题显示 `too small` 且 Enter 不生效；`layout_heights` 允许 body=0，2/3 行窗口分别保留输入+状态、输入+规则+状态；`mouse_release` 纯函数让“未移动的 Release = 点击”，`frame_sig` 纳入终端尺寸并在 Resize 后 0.5s 内持续重绘；macOS 可能丢掉按键前后的 SIGWINCH（#49 报的 `/help`+Ctrl-O 场景），所以 reader 每 300ms 向自己发一次 SIGWINCH 让 notty 重读 winsize，`resize_is_new` 保证尺寸未变时不重绘。
 
 **原因**: 手机与分屏是真实使用场景，ephemeral 的窗口比桌面窄得多；任何交互控件都不应“看得到却点不开”，也不应“看不见却能被我确认”。点击与拖选必须由移动距离区分，而不是由按下动作预先决定。
 
