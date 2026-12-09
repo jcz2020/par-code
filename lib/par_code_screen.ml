@@ -324,6 +324,7 @@ type t = {
      macOS kept showing the old canvas; a stateless full render bypasses that
      path. *)
   mutable direct_paint_pending : bool;
+  mutable tty_logged : bool;
   (* v0.18.7: keep the last frame-build error so a broken frame is visible and
      logged once, instead of silently leaving the terminal blank. *)
   mutable last_render_error : string;
@@ -411,6 +412,7 @@ let create () : t =
     last_size = None;
     next_size_probe = 0.0;
     direct_paint_pending = false;
+    tty_logged = false;
     last_render_error = "";
     last_total = 0;
     last_body_h = 0 }
@@ -3373,6 +3375,20 @@ let tty_winsize () : (int * int) option =
 (* v0.18.11 (#49): a raw fd write that reports exactly how many bytes the pty
    accepted. Notty's channel can claim success while the bytes never reach the
    pty on macOS. *)
+(* v0.18.11 (#49): one build that tests every remaining write-path hypothesis
+   at once: fd 1, the controlling tty, and an explicit alternate-screen swap
+   that forces tmux to repaint the pane. Opt-in while we learn which one
+   matters. *)
+let resize_hard () = Sys.getenv_opt "PAR_TUI_RESIZE_HARD"
+let hard_tty () = (match resize_hard () with Some ("1" | "tty") -> true | _ -> false)
+let hard_toggle () =
+  (match resize_hard () with Some ("1" | "toggle") -> true | _ -> false)
+
+let tty_name () =
+  if Unix.isatty Unix.stdout then
+    Printf.sprintf "isatty rdev=%d" (Unix.fstat Unix.stdout).Unix.st_rdev
+  else "not a tty"
+
 let write_all_fd fd s =
   let total = String.length s in
   let rec go off =
@@ -3393,6 +3409,10 @@ let render (t : t) =
      so a bad transcript cannot turn into a silent blank terminal. *)
   try
     let size = Notty_unix.Term.size t.term in
+    if not t.tty_logged then begin
+      t.tty_logged <- true;
+      log_resize (Printf.sprintf "startup %s" (tty_name ()))
+    end;
     log_resize (Printf.sprintf "render %dx%d" (fst size) (snd size));
     let img = frame t in
     let iw, ih = Notty.I.(width img, height img) in
@@ -3407,7 +3427,35 @@ let render (t : t) =
          let body = "\027[1;1H" ^ Buffer.contents buf in
          let n = write_all_fd Unix.stdout body in
          log_resize
-           (Printf.sprintf "direct write %d/%d" n (String.length body))
+           (Printf.sprintf "direct write %d/%d tty=%s" n (String.length body)
+              (tty_name ()));
+         if hard_tty () then begin
+           (try
+              let fd =
+                Unix.openfile "/dev/tty" [ Unix.O_WRONLY; Unix.O_NOCTTY ] 0
+              in
+              let n2 =
+                Fun.protect
+                  ~finally:(fun () -> try Unix.close fd with _ -> ())
+                  (fun () -> write_all_fd fd body)
+              in
+              log_resize
+                (Printf.sprintf "tty write %d/%d" n2 (String.length body))
+            with e ->
+              log_resize
+                (Printf.sprintf "tty write failed: %s" (Printexc.to_string e)))
+         end;
+         if hard_toggle () then begin
+           (try
+              let toggle = "\027[?1049l\027[?1049h" ^ body in
+              let n3 = write_all_fd Unix.stdout toggle in
+              log_resize
+                (Printf.sprintf "toggle write %d/%d" n3 (String.length toggle))
+            with e ->
+              log_resize
+                (Printf.sprintf "toggle write failed: %s"
+                   (Printexc.to_string e)))
+         end
        with e ->
          log_resize
            (Printf.sprintf "direct write failed: %s" (Printexc.to_string e)))
