@@ -72,12 +72,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       | `Normal -> mode
     in
     (* v0.15.1: fit the bar to the terminal instead of letting it clip
-       mid-word. Lower-value fields drop first — branch, then context, then
-       tokens — and the model name is truncated only as a last resort. *)
-    let budget = Stdlib.max 20 (Par_code_screen.width s - 2) in
-    let render parts =
-      String.concat " │ " (List.filter (fun x -> x <> "") parts)
-    in
+       mid-word. v0.18.11: [status_bar_text] owns the degradation; the REPL
+       only orders the fields by value (branch, context, tokens, then dir). *)
     (* v0.15.2: the bar says where you are. The directory survives longer
        than the token count because it answers "which project am I in". *)
     let dir =
@@ -90,37 +86,18 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         "…" ^ String.sub name (String.length name - 23) 23
       else name
     in
-    let options =
-      [ ([ dir; Printf.sprintf "%d tok" tokens; !ctx_part ], true);
-        ([ dir; Printf.sprintf "%d tok" tokens ], true);
-        ([ dir ], true);
-        (* The branch is the first thing to go; where you are is not. *)
-        ([ dir ], false);
-        ([], false) ]
-    in
-    let rec pick = function
-      | [] ->
-        let room = Stdlib.max 4 (budget - String.length mode - 5) in
-        let m = !model_name in
-        let m =
-          if String.length m > room then String.sub m 0 (Stdlib.max 1 (room - 1)) ^ "\xe2\x80\xa6"
-          else m
-        in
-        render [ m; mode ]
-      | (extras, with_branch) :: rest ->
-        let parts =
-          [ !model_name; mode ] @ extras
-          @ (if with_branch then [ git_branch ] else [])
-        in
-        let text = render parts in
-        if String.length text <= budget then text else pick rest
+    let extras =
+      List.filter (fun x -> x <> "")
+        [ dir; Printf.sprintf "%d tok" tokens; !ctx_part; git_branch ]
     in
     (* v0.15.3: the frame is a window now — a title line names the build and the
        project, and the composer carries the mode on its top border. *)
     Par_code_screen.set_header s
       (Printf.sprintf "par %s \xc2\xb7 %s" Par_code_version.version dir);
     Par_code_screen.set_composer_label s mode;
-    Par_code_screen.set_status s (pick options)
+    Par_code_screen.set_status s
+      (Par_code_screen.status_bar_text ~width:(Par_code_screen.width s)
+         ~model:!model_name ~mode ~extras)
   in
   let screen =
     let s = Par_code_screen.create () in

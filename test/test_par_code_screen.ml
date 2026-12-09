@@ -490,6 +490,111 @@ let drag_mode_decides_selection () =
     (match Par_code_screen.mouse_drag_of_string " Scroll " with
      | `Scroll -> "scroll" | `Select -> "select")
 
+(* v0.18.11: narrow-window degradation (#50 #51 #53 #55). *)
+let narrow_status_bar () =
+  let extras = [ "par-code"; "123 tok"; "ctx 45%" ] in
+  let wide =
+    Par_code_screen.status_bar_text ~width:80 ~model:"gpt-4o" ~mode:"build"
+      ~extras
+  in
+  Alcotest.(check string) "wide keeps every field"
+    "gpt-4o │ build │ par-code │ 123 tok │ ctx 45%" wide;
+  let medium =
+    Par_code_screen.status_bar_text ~width:20 ~model:"kimi-k3-256k"
+      ~mode:"build" ~extras
+  in
+  Alcotest.(check bool) "medium fits its columns" true
+    (Par_code_text.text_width medium <= 18);
+  Alcotest.(check bool) "mode stays whole at twenty columns" true
+    (String.ends_with ~suffix:"│ build" medium);
+  let narrow =
+    Par_code_screen.status_bar_text ~width:10 ~model:"kimi-k3-256k"
+      ~mode:"build" ~extras
+  in
+  Alcotest.(check string) "ten columns keep the mode" "build" narrow;
+  let tiny =
+    Par_code_screen.status_bar_text ~width:6 ~model:"kimi-k3-256k" ~mode:"plan"
+      ~extras
+  in
+  Alcotest.(check string) "six columns still fit the mode" "plan" tiny;
+  let two =
+    Par_code_screen.status_bar_text ~width:4 ~model:"kimi-k3-256k" ~mode:"plan"
+      ~extras
+  in
+  Alcotest.(check string) "four columns fall back to one letter" "p" two;
+  let sixteen =
+    Par_code_screen.status_bar_text ~width:16 ~model:"kimi-k3-256k"
+      ~mode:"build" ~extras
+  in
+  Alcotest.(check bool) "no dangling separator" true
+    (not (String.ends_with ~suffix:" │" sixteen)
+     && not (String.starts_with ~prefix:"│" sixteen));
+  Alcotest.(check bool) "model is ellipsized" true
+    (String.contains sixteen '\xe2')
+
+let narrow_search_line () =
+  let wide =
+    Par_code_screen.search_line ~width:40 ~query:"he" ~current:"/help"
+  in
+  Alcotest.(check bool) "wide shows the label" true
+    (String.starts_with ~prefix:" (reverse-i-search)" wide);
+  let medium =
+    Par_code_screen.search_line ~width:14 ~query:"he" ~current:"/help"
+  in
+  Alcotest.(check bool) "medium keeps query and match" true
+    (String.contains medium 'h'
+     && String.ends_with ~suffix:"/help" medium);
+  let narrow =
+    Par_code_screen.search_line ~width:8 ~query:"he" ~current:"/help"
+  in
+  Alcotest.(check bool) "narrow keeps the query" true
+    (String.contains narrow 'h');
+  Alcotest.(check bool) "narrow truncates the match's head" true
+    (String.starts_with ~prefix:"\xe2\x80\xa6"
+       (List.nth (String.split_on_char ' ' narrow) 2))
+
+let tiny_layout_keeps_status () =
+  let heights height =
+    let h, c, q, m, b =
+      Par_code_screen.layout_heights ~height ~input_h:1
+        ~header_wanted:true ~composer_wanted:true ~menu_wanted:6
+        ~queue_wanted:3
+    in
+    [ h; c; q; m; b ]
+  in
+  Alcotest.(check (list int)) "three rows: input, rule, status" [ 0; 0; 0; 0; 0 ]
+    (heights 3);
+  Alcotest.(check (list int)) "two rows: input and status" [ 0; 0; 0; 0; 0 ]
+    (heights 2);
+  Alcotest.(check bool) "three rows show a status bar" true
+    (Par_code_screen.status_row_visible ~height:3);
+  Alcotest.(check bool) "two rows show a rule" false
+    (Par_code_screen.rule_row_visible ~height:2);
+  Alcotest.(check (list int)) "four rows keep one body row" [ 0; 0; 0; 0; 1 ]
+    (heights 4)
+
+let click_needs_movement () =
+  Alcotest.(check string) "a tap stays a click" "click"
+    (match Par_code_screen.mouse_release ~selecting:true ~moved:false with
+     | `Click -> "click" | `Copy -> "copy" | `None -> "none");
+  Alcotest.(check string) "a drag copies" "copy"
+    (match Par_code_screen.mouse_release ~selecting:true ~moved:true with
+     | `Click -> "click" | `Copy -> "copy" | `None -> "none");
+  Alcotest.(check string) "a scroll drag does nothing on release" "none"
+    (match Par_code_screen.mouse_release ~selecting:false ~moved:true with
+     | `Click -> "click" | `Copy -> "copy" | `None -> "none");
+  Alcotest.(check string) "a plain press is a click" "click"
+    (match Par_code_screen.mouse_release ~selecting:false ~moved:false with
+     | `Click -> "click" | `Copy -> "copy" | `None -> "none")
+
+let picker_footer_shrinks () =
+  Alcotest.(check bool) "full legend at 80 columns" true
+    (Par_code_text.text_width (Par_code_screen.picker_footer ~inner_w:78) <= 78);
+  Alcotest.(check bool) "short legend at 40 columns" true
+    (Par_code_text.text_width (Par_code_screen.picker_footer ~inner_w:38) <= 38);
+  Alcotest.(check string) "the narrow legend is the short one" "  Enter · Esc"
+    (Par_code_screen.picker_footer ~inner_w:14)
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -566,6 +671,13 @@ let () =
         ; Alcotest.test_case "copy_strips_code_decoration" `Quick
             copy_strips_code_decoration
         ; Alcotest.test_case "blank_gap_row_exists" `Quick blank_gap_row_exists
+        ] )
+    ; ( "narrow",
+        [ Alcotest.test_case "status_bar" `Quick narrow_status_bar
+        ; Alcotest.test_case "search_line" `Quick narrow_search_line
+        ; Alcotest.test_case "tiny_layout" `Quick tiny_layout_keeps_status
+        ; Alcotest.test_case "mouse_release" `Quick click_needs_movement
+        ; Alcotest.test_case "picker_footer" `Quick picker_footer_shrinks
         ] )
     ; ( "history",
         [ Alcotest.test_case "navigation_steps" `Quick history_navigation_steps

@@ -69,7 +69,34 @@ val layout_heights :
   queue_wanted:int ->
   int * int * int * int * int
 (** Allocate (header, composer, queue, menu, body) rows without pushing the
-    input line or status bar off-screen. *)
+    input line or status bar off-screen. v0.18.11: on a terminal of three rows
+    or fewer the body shrinks to zero instead of cropping the status bar. *)
+
+val status_row_visible : height:int -> bool
+(** v0.18.11: the status bar has a row whenever the terminal is at least two
+    rows tall. *)
+
+val rule_row_visible : height:int -> bool
+(** v0.18.11: the rule below the composer needs three rows. *)
+
+val status_bar_text :
+  width:int -> model:string -> mode:string -> extras:string list -> string
+(** v0.18.11: the status bar with fields dropped from the end of [extras]
+    until it fits, then the model ellipsized. A too-narrow bar keeps a
+    complete mode word (short form as a last resort) and never ends with a
+    separator. *)
+
+val search_line : width:int -> query:string -> current:string -> string
+(** v0.18.11: Ctrl-R's line. On a narrow terminal the label goes first, then
+    the query, while the current match keeps its tail visible. *)
+
+val picker_footer : inner_w:int -> string
+(** v0.18.11: the longest picker legend that fits the box, instead of a full
+    legend cut mid-word. *)
+
+val mouse_release : selecting:bool -> moved:bool -> [ `Click | `Copy | `None ]
+(** v0.18.11: a release without movement is a click even when the press
+    started a tentative text selection. *)
 
 val placeholder_text : lead_w:int -> width:int -> string
 (** Pick the longest composer hint that fits the available width. *)

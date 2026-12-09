@@ -93,6 +93,9 @@ type picker = {
   mutable p_query : string;   (* v0.18.4: typed filter, case-insensitive substring *)
   mutable p_index : int;
   mutable p_answer : string option;
+  (* v0.18.11: rows the last frame actually painted. Zero means the window is
+     too short to show any option, so Enter must not confirm one. *)
+  mutable p_visible : int;
 }
 
 (* v0.18.4: a list with a hundred entries needs a filter, not just arrows.
@@ -305,6 +308,10 @@ type t = {
      50ms; repainting an unchanged frame made the TUI flicker on a phone, so a
      render only happens when this signature changes. *)
   mutable last_sig : string;
+  (* v0.18.11: after a resize, keep repainting briefly: on some terminals the
+     new winsize lands a moment after SIGWINCH, and the stale dims would leave
+     the grown area blank until the next key. *)
+  mutable resize_until : float;
   (* v0.18.7: keep the last frame-build error so a broken frame is visible and
      logged once, instead of silently leaving the terminal blank. *)
   mutable last_render_error : string;
@@ -388,6 +395,7 @@ let create () : t =
     turn_active = false;
     queued = [];
     last_sig = "";
+    resize_until = 0.0;
     last_render_error = "";
     last_total = 0;
     last_body_h = 0 }
@@ -463,6 +471,148 @@ let text_width = Par_code_selection.text_width
 let cluster_before = Par_code_text.cluster_before
 let cluster_after = Par_code_text.cluster_after
 
+(* v0.18.11: narrow terminals degrade the chrome instead of clipping it. A
+   truncation keeps the budget in display columns and ends with an ellipsis. *)
+let truncate_to_width ~(width : int) (s : string) : string =
+  if width <= 0 then ""
+  else if text_width s <= width then s
+  else begin
+    let buf = Buffer.create (String.length s) in
+    let used = ref 0 in
+    let limit = width - 1 in
+    let i = ref 0 in
+    while !i < String.length s && !used < limit do
+      let dec = String.get_utf_8_uchar s !i in
+      let len = Uchar.utf_decode_length dec in
+      let w =
+        if Uchar.utf_decode_is_valid dec then
+          Par_code_text.width_of (Uchar.utf_decode_uchar dec)
+        else 1
+      in
+      if !used + w > limit then i := String.length s
+      else begin
+        Buffer.add_substring buf s !i len;
+        used := !used + w;
+        i := !i + len
+      end
+    done;
+    Buffer.contents buf ^ "\xe2\x80\xa6"
+  end
+
+(* Keep the tail instead of the head, for a match whose end is the useful
+   part on a narrow screen. *)
+let truncate_from_left ~(width : int) (s : string) : string =
+  if width <= 0 then ""
+  else if text_width s <= width then s
+  else begin
+    let pieces = ref [] in
+    let i = ref 0 in
+    while !i < String.length s do
+      let dec = String.get_utf_8_uchar s !i in
+      let len = Uchar.utf_decode_length dec in
+      let w =
+        if Uchar.utf_decode_is_valid dec then
+          Par_code_text.width_of (Uchar.utf_decode_uchar dec)
+        else 1
+      in
+      pieces := (String.sub s !i len, w) :: !pieces;
+      i := !i + len
+    done;
+    let budget = ref (width - 1) in
+    let acc = ref [] in
+    List.iter
+      (fun (piece, w) ->
+         if w <= !budget then begin
+           budget := !budget - w;
+           acc := piece :: !acc
+         end)
+      !pieces;
+    "\xe2\x80\xa6" ^ String.concat "" !acc
+  end
+
+let bar_join parts = String.concat " \xe2\x94\x82 " parts
+
+(* v0.18.11: the status bar drops low-value fields first, then ellipsizes the
+   model, and always keeps a complete mode word while it fits. The result has
+   no trailing separator and never exceeds [width] columns. *)
+let status_bar_text ~(width : int) ~(model : string) ~(mode : string)
+    ~(extras : string list) : string =
+  let width = max 0 (width - 2) in
+  let fits s = text_width s <= width in
+  let rec drop = function
+    | [] -> None
+    | extras ->
+      let s = bar_join (List.filter (fun x -> x <> "") (model :: mode :: extras)) in
+      if fits s then Some s
+      else
+        match List.rev extras with
+        | [] -> None
+        | _ :: tl -> drop (List.rev tl)
+  in
+  match drop extras with
+  | Some s -> s
+  | None ->
+    let base_mode =
+      match String.index_opt mode '\xc2' with
+      | Some i -> String.sub mode 0 i
+      | None -> mode
+    in
+    let mode =
+      if fits base_mode then base_mode
+      else if width >= 1 && base_mode <> "" then String.sub base_mode 0 1
+      else ""
+    in
+    if mode = "" then ""
+    else begin
+      let room = width - text_width mode - 3 in
+      if model <> "" && room >= 2 then
+        truncate_to_width ~width:room model ^ " \xe2\x94\x82 " ^ mode
+      else mode
+    end
+
+(* v0.18.11: Ctrl-R's label is the first thing to give up on a narrow screen;
+   the query and the current match stay visible, tail first. *)
+let search_line ~(width : int) ~(query : string) ~(current : string) : string =
+  let width = max 1 (width - 1) in
+  let full = Printf.sprintf " (reverse-i-search) `%s': %s" query current in
+  if text_width full <= width then full
+  else
+    let medium = Printf.sprintf " `%s': %s" query current in
+    if text_width medium <= width then medium
+    else
+      let label = if query = "" then " " else " " ^ query ^ ": " in
+      let room = width - text_width label in
+      if room >= 1 then
+        let current =
+          if text_width current <= room then current
+          else truncate_from_left ~width:room current
+        in
+        label ^ current
+      else if query <> "" then truncate_to_width ~width query
+      else truncate_from_left ~width current
+
+(* v0.18.11: a picker footer that fits the box instead of being cut mid-word. *)
+let picker_footer ~(inner_w : int) : string =
+  [ "  type to filter \xc2\xb7 \xe2\x86\x91/\xe2\x86\x93 move \xc2\xb7 Enter select \xc2\xb7 Esc close";
+    "  filter \xc2\xb7 Enter \xc2\xb7 Esc";
+    "  Enter \xc2\xb7 Esc" ]
+  |> List.find_opt (fun s -> text_width s <= inner_w)
+  |> Option.value ~default:" Enter \xc2\xb7 Esc"
+
+(* v0.18.11: a release is a click only when the pointer did not move. A
+   selection that never moved must not swallow the tap that expands a block. *)
+let mouse_release ~(selecting : bool) ~(moved : bool) :
+    [ `Click | `Copy | `None ] =
+  if selecting && moved then `Copy
+  else if selecting then `Click
+  else if moved then `None
+  else `Click
+
+(* v0.18.11: a terminal shorter than four rows still keeps the input and the
+   status bar; the frame stops drawing rows it cannot afford. *)
+let status_row_visible ~(height : int) : bool = height >= 2
+let rule_row_visible ~(height : int) : bool = height >= 3
+
 let modal_inner_width ~(width : int) : int =
   max 1 (min 84 (max 1 (width - 2)))
 
@@ -500,17 +650,19 @@ let modal_enter_answer ~(options : (string * string) list) : string option =
 let layout_heights ~(height : int) ~(input_h : int) ~(header_wanted : bool)
     ~(composer_wanted : bool) ~(menu_wanted : int) ~(queue_wanted : int) :
     int * int * int * int * int =
-  let room = max 1 (height - input_h - 2) in
+  let status_h = if status_row_visible ~height then 1 else 0 in
+  let rule_h = if rule_row_visible ~height then 1 else 0 in
+  let room = max 0 (height - input_h - status_h - rule_h) in
   let header_h = if header_wanted && room >= 6 then 2 else 0 in
   let composer_h =
     if composer_wanted && room - header_h >= 4 then 1 else 0
   in
-  let available = max 1 (room - header_h - composer_h) in
+  let available = max 0 (room - header_h - composer_h) in
   let menu_h = min (max 0 menu_wanted) (max 0 (available - 1)) in
   let queue_h =
     min (max 0 queue_wanted) (max 0 (available - menu_h - 1))
   in
-  let body_h = max 1 (available - menu_h - queue_h) in
+  let body_h = max 0 (available - menu_h - queue_h) in
   (header_h, composer_h, queue_h, menu_h, body_h)
 
 let placeholder_text ~(lead_w : int) ~(width : int) : string =
@@ -2307,6 +2459,10 @@ let frame (t : t) : Notty.image =
       ~composer_wanted:(t.composer_label <> "")
       ~menu_wanted ~queue_wanted
   in
+  (* v0.18.11: on a terminal too short for the full frame, the fixed rows
+     themselves shrink; a body of zero rows is legal here. *)
+  let status_visible = status_row_visible ~height:h in
+  let rule_visible = rule_row_visible ~height:h in
   let menu_rows =
     let n = List.length t.menu in
     let visible = min n menu_h in
@@ -2370,6 +2526,10 @@ let frame (t : t) : Notty.image =
   let max_top = max 0 (total - body_h) in
   if t.scroll > max_top then t.scroll <- max_top;
   let body =
+    if body_h <= 0 then begin
+      t.view <- None;
+      I.empty
+    end else begin
     let start, lines = visible_runs t ~height:body_h in
     (* v0.15.6: remember which transcript lines this frame shows, so a mouse
        row maps back to the line the pointer is over. *)
@@ -2385,12 +2545,13 @@ let frame (t : t) : Notty.image =
        followed the widest line of whatever was on screen, which made it drift
        left as new content arrived. *)
     |> fun img -> I.hsnap ~align:`Left (max 1 (w - 1)) img
+    end
   in
   (* v0.15.1 visual pass 2: a one-column scroll indicator on the right edge.
      It only appears when the transcript is taller than the view, so the frame
      stays quiet in the common case. *)
   let body =
-    if total <= body_h then body
+    if total <= body_h || body_h <= 0 then body
     else begin
       let thumb = max 1 (body_h * body_h / total) in
       let top =
@@ -2413,8 +2574,8 @@ let frame (t : t) : Notty.image =
         (I.hsnap ~align:`Left w
            (I.string A.(fg cyan)
               (sanitize_text
-                 (Printf.sprintf " (reverse-i-search) `%s': %s" s.s_query
-                    (search_current t)))))
+                 (search_line ~width:w ~query:s.s_query
+                    ~current:(search_current t)))))
     | None ->
     let indent = " " ^ t.prompt in
     let cont_indent = String.make (String.length indent) ' ' in
@@ -2521,6 +2682,9 @@ let frame (t : t) : Notty.image =
          ; I.string A.empty (String.make gap ' ')
          ; I.string A.(fg lightblack) (sanitize_text right) ])
   in
+  (* v0.18.11: a two-row terminal still has room for the status bar; the
+     frame drops it only when the input itself would lose a row. *)
+  let status = if status_visible then status else I.empty in
   let rule =
     I.string A.(fg lightblack) (String.concat "" (List.init w (fun _ -> "─")))
   in
@@ -2586,10 +2750,12 @@ let frame (t : t) : Notty.image =
       let all = picker_items p in
       let total = List.length all in
       (* v0.18.8: the box names the row budget; the picker must not assume it
-         can paint 12 rows and then be cropped. The selected row stays in the
-         window that actually fits. *)
-      let _, _, _, cap = box_capacity ~body_h ~title_h:1 ~footer_h:1 in
-      let visible = max 1 (min 12 (min total (max 1 cap))) in
+         can paint 12 rows and then be cropped. v0.18.11: when the window fits
+         no row at all, say so and make Enter refuse the hidden selection. *)
+      let _, _, footer_h, cap = box_capacity ~body_h ~title_h:1 ~footer_h:1 in
+      let cap_rows = max 0 cap in
+      p.p_visible <- cap_rows;
+      let visible = min 12 (min total (max 1 cap_rows)) in
       let last = max 0 (total - 1) in
       let p_index = min (max 0 p.p_index) last in
       let first =
@@ -2598,6 +2764,7 @@ let frame (t : t) : Notty.image =
       let items =
         if total = 0 then
           [ ("   (no match)", Par_code_ui.style ~dim:true ()) ]
+        else if cap_rows = 0 then []
         else
           List.filteri (fun i _ -> i >= first && i < first + visible) all
           |> List.mapi (fun j s ->
@@ -2607,15 +2774,23 @@ let frame (t : t) : Notty.image =
       in
       let title =
         if p.p_query = "" then " " ^ p.p_title
-        else Printf.sprintf " %s · filter: %s" p.p_title p.p_query
+        else Printf.sprintf " %s \xc2\xb7 filter: %s" p.p_title p.p_query
+      in
+      (* A tiny window must say why no option is drawn; the filter text is
+         dropped because the warning is the actionable part. *)
+      let title =
+        if cap_rows = 0 then " " ^ p.p_title ^ " \xc2\xb7 too small" else title
+      in
+      let footer =
+        if footer_h <= 0 then []
+        else
+          [ (picker_footer ~inner_w:(modal_inner_width ~width:w),
+             Par_code_ui.style ~dim:true ()) ]
       in
       let img, _, _, _, _ =
         box
           ~title:[ (title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ()) ]
-          ~rows:items
-          ~footer:
-            [ ("  type to filter · ↑/↓ move · Enter select · Esc close",
-               Par_code_ui.style ~dim:true ()) ]
+          ~rows:items ~footer
       in
       img
     | Some m, _ ->
@@ -2754,7 +2929,8 @@ let frame (t : t) : Notty.image =
   (* The composer's top border opens the box; the rule below the input closes
      it, so the input sits inside the frame instead of floating under a rule. *)
   let bottom_rule =
-    if composer_h = 0 then rule
+    if not rule_visible then I.empty
+    else if composer_h = 0 then rule
     else
       I.hsnap ~align:`Left w
         (I.string A.(fg lightblack)
@@ -3097,13 +3273,14 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
   end
 
 let frame_sig (t : t) : string =
+  let w, h = Notty_unix.Term.size t.term in
   let sel =
     match t.sel with
     | None -> ""
     | Some ((a, b), (c, d)) -> Printf.sprintf "%d,%d:%d,%d" a b c d
   in
-  Printf.sprintf "%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b"
-    t.t_used (String.length t.partial) t.scroll
+  Printf.sprintf "%dx%d|%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b"
+    w h t.t_used (String.length t.partial) t.scroll
     (List.length t.tool_block) t.status t.menu_index (List.length t.menu)
     t.activity t.header t.composer_label (t.picker <> None)
     (Option.value (toast_message t) ~default:"")
@@ -3380,6 +3557,11 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
   | `Press (`Scroll `Up), _, _ -> t.scroll <- t.scroll + 3
   | `Press (`Scroll `Down), _, _ -> t.scroll <- max 0 (t.scroll - 3)
   | `Press `Left, pos, mods ->
+    (* v0.18.11: remember the press either way. In select mode it starts a
+       tentative selection; a release without movement turns it back into a
+       click, so a tap still opens a folded block. *)
+    t.press_at <- Some pos;
+    t.press_moved <- false;
     if
       drag_starts_selection ~mode:t.mouse_drag ~select_mode:t.select_mode
         ~shift:(List.mem `Shift mods)
@@ -3389,10 +3571,10 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
          t.sel <- Some (p, p);
          t.selecting <- true;
          t.drag_y <- None
-       | None -> ())
+       | None ->
+         t.selecting <- false;
+         t.drag_y <- None)
     end else begin
-      t.press_at <- Some pos;
-      t.press_moved <- false;
       (match t.drag_y with
        | Some last ->
          let delta = snd pos - last in
@@ -3401,12 +3583,14 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
       t.drag_y <- Some (snd pos)
     end
   | `Drag, pos, _ ->
+    (match t.press_at with
+     | Some p when pos <> p -> t.press_moved <- true
+     | _ -> ());
     if t.selecting then begin
       (match t.sel, body_point t pos with
        | Some (a, _), Some p -> t.sel <- Some (a, p)
        | _ -> ())
-    end else begin
-      t.press_moved <- true;
+    end else if not t.select_mode && t.mouse_drag = `Scroll then begin
       (match t.drag_y with
        | Some last ->
          let delta = snd pos - last in
@@ -3415,17 +3599,19 @@ let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
       t.drag_y <- Some (snd pos)
     end
   | `Release, _, _ ->
-    if t.selecting then begin
-      t.selecting <- false;
-      copy_selection t
-    end else begin
-      (match t.press_at with
-       | Some pos when not t.press_moved -> handle_click t pos
-       | _ -> ());
-      t.press_at <- None;
-      t.press_moved <- false;
-      t.drag_y <- None
-    end
+    let action =
+      mouse_release ~selecting:t.selecting ~moved:t.press_moved
+    in
+    t.selecting <- false;
+    (match action with
+     | `Copy -> copy_selection t
+     | `Click ->
+       (match t.press_at with Some pos -> handle_click t pos | None -> ());
+       t.sel <- None
+     | `None -> ());
+    t.press_at <- None;
+    t.press_moved <- false;
+    t.drag_y <- None
   | _ -> ()
 
 (* v0.15.4: a font-size change makes the terminal send SIGWINCH, and an
@@ -3530,7 +3716,10 @@ let picker_key (p : picker) (k : Notty.Unescape.special)
   | `Backspace ->
     if p.p_query <> "" then picker_backspace p else set_answer None
   | `Enter ->
-    (match List.nth_opt items p.p_index with Some v -> set_answer (Some v) | None -> ())
+    if p.p_visible > 0 then
+      (match List.nth_opt items p.p_index with
+       | Some v -> set_answer (Some v)
+       | None -> ())
   | `Escape -> set_answer None
   | _ -> ()
 
@@ -3571,7 +3760,9 @@ let pump (t : t) ~(tick : t -> unit) =
     (try
        match Notty_unix.Term.event t.term with
     | `End -> t.running <- false
-    | `Resize _ -> Option.iter (fun f -> f ()) t.on_resize
+    | `Resize _ ->
+      t.resize_until <- Unix.gettimeofday () +. 0.5;
+      Option.iter (fun f -> f ()) t.on_resize
     | `Key (k, mods) ->
       (match t.picker with
        | Some p ->
@@ -3596,7 +3787,9 @@ let pump (t : t) ~(tick : t -> unit) =
     (* v0.15.4: repaint only when the frame actually changed. The loop wakes
        every 50ms, so an unconditional render redrew the same picture ~20 times
        a second — that is the flicker seen on a phone. *)
-    if !changed || frame_sig t <> t.last_sig then render t
+    let now = Unix.gettimeofday () in
+    if !changed || frame_sig t <> t.last_sig || now < t.resize_until then
+      render t
   end
 
 let run (t : t) ~(tick : t -> unit) : unit =
@@ -3615,7 +3808,8 @@ let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int) :
         p_items = items;
         p_query = "";
         p_index = max 0 (min initial (List.length items - 1));
-        p_answer = None }
+        p_answer = None;
+        p_visible = 0 }
     in
     t.picker <- Some p;
     let rec loop () =
