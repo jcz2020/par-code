@@ -319,6 +319,11 @@ type t = {
      winsize, and an unchanged size is ignored. *)
   mutable last_size : (int * int) option;
   mutable next_size_probe : float;
+  (* v0.18.11 (#49): the first frame after a resize is also written straight to
+     stdout with [Notty_unix.output_image]. Tmachine could report success while
+     macOS kept showing the old canvas; a stateless full render bypasses that
+     path. *)
+  mutable direct_paint_pending : bool;
   (* v0.18.7: keep the last frame-build error so a broken frame is visible and
      logged once, instead of silently leaving the terminal blank. *)
   mutable last_render_error : string;
@@ -405,6 +410,7 @@ let create () : t =
     resize_until = 0.0;
     last_size = None;
     next_size_probe = 0.0;
+    direct_paint_pending = false;
     last_render_error = "";
     last_total = 0;
     last_body_h = 0 }
@@ -3378,6 +3384,17 @@ let render (t : t) =
     log_resize (Printf.sprintf "frame %dx%d" iw ih);
     Notty_unix.Term.image t.term img;
     log_resize "painted";
+    if t.direct_paint_pending then begin
+      t.direct_paint_pending <- false;
+      (try
+         output_string stdout "\027[1;1H";
+         Notty_unix.output_image img;
+         flush stdout;
+         log_resize (Printf.sprintf "direct paint %dx%d" iw ih)
+       with e ->
+         log_resize
+           (Printf.sprintf "direct paint failed: %s" (Printexc.to_string e)))
+    end;
     t.last_size <- Some size;
     t.last_render_error <- ""
   with exn ->
@@ -3867,7 +3884,8 @@ let pump (t : t) ~(tick : t -> unit) =
            fresh);
       if fresh then begin
         changed := true;
-        t.resize_until <- Unix.gettimeofday () +. 0.5;
+        t.resize_until <- Unix.gettimeofday () +. 0.8;
+        t.direct_paint_pending <- true;
         Option.iter (fun f -> f ()) t.on_resize
       end
     | `Key (k, mods) ->
