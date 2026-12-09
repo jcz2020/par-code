@@ -3370,6 +3370,21 @@ let tty_winsize () : (int * int) option =
   if code <= 0 then None
   else Some ((code lsr 16) land 0xffff, code land 0xffff)
 
+(* v0.18.11 (#49): a raw fd write that reports exactly how many bytes the pty
+   accepted. Notty's channel can claim success while the bytes never reach the
+   pty on macOS. *)
+let write_all_fd fd s =
+  let total = String.length s in
+  let rec go off =
+    if off >= total then total
+    else
+      match Unix.write_substring fd s off (total - off) with
+      | 0 -> off
+      | n -> go (off + n)
+      | exception Unix.Unix_error (Unix.EINTR, _, _) -> go off
+  in
+  go 0
+
 let render (t : t) =
   t.last_sig <- frame_sig t;
   (* v0.15.4: a SIGWINCH arriving mid-write interrupts the terminal write, and
@@ -3387,13 +3402,15 @@ let render (t : t) =
     if t.direct_paint_pending then begin
       t.direct_paint_pending <- false;
       (try
-         output_string stdout "\027[1;1H";
-         Notty_unix.output_image img;
-         flush stdout;
-         log_resize (Printf.sprintf "direct paint %dx%d" iw ih)
+         let buf = Buffer.create 4096 in
+         Notty.Render.to_buffer buf Notty.Cap.ansi (0, 0) (iw, ih) img;
+         let body = "\027[1;1H" ^ Buffer.contents buf in
+         let n = write_all_fd Unix.stdout body in
+         log_resize
+           (Printf.sprintf "direct write %d/%d" n (String.length body))
        with e ->
          log_resize
-           (Printf.sprintf "direct paint failed: %s" (Printexc.to_string e)))
+           (Printf.sprintf "direct write failed: %s" (Printexc.to_string e)))
     end;
     t.last_size <- Some size;
     t.last_render_error <- ""

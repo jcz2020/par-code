@@ -17,8 +17,9 @@
   notty to re-read the tty size every 300ms; an unchanged size never repaints,
   and if notty still disagrees with the kernel winsize the reader rebuilds the
   terminal once so it cannot stay on the old size. The first frame after a
-  resize is also written straight to stdout with `output_image`, bypassing
-  Tmachine when macOS reports a successful paint that never reaches the pty.
+  resize is also written straight to fd 1 with a raw `Unix.write`, logging the
+  accepted byte count, so a successful paint that never reaches the pty is
+  visible in the trace.
   Set `PAR_TUI_RESIZE_LOG=<path>` to trace probe / Resize / frame / paint /
   rebuild. (#49)
 - **An upgrade replaces the whole package**: the archive's `par` and bundled
