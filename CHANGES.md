@@ -1,5 +1,28 @@
 # CHANGES
 
+## v0.18.11 — Narrow-window TUI and whole-package upgrades (unreleased 2026-12-09)
+
+- **The chrome degrades instead of clipping**: the status bar drops fields in
+  value order, ellipsizes the model and keeps a complete `build`/`plan` down to
+  ten columns; Ctrl-R keeps the query and the current match visible on a phone
+  width; the picker says `too small` and refuses Enter when no option fits;
+  a three-row terminal keeps input, rule and status. (#50 #51 #53 #55)
+- **A tap is a tap again**: with the default `mouse_drag=select`, a press only
+  starts a tentative selection; a release without movement becomes the click
+  that expands `tap to expand` or a tool row, while a real drag still copies. (#52)
+- **Resize repaints on its own**: the frame signature includes the terminal
+  size and a resize keeps repainting for half a second, covering a winsize that
+  lands just after SIGWINCH. (#49; macOS confirmation pending)
+- **An upgrade replaces the whole package**: the archive's `par` and bundled
+  `libsqlite3`/`libgmp` install as one transaction with a smoke test; any
+  failure restores the old files. `update --uninstall` removes the same list. (#47)
+- **`par update` always asks the remote**: the 24h startup cache no longer
+  hides a release from an explicit update or `--check`; `--check` says
+  `installed is newer` instead of calling an older tag latest, and a successful
+  install refreshes the cache. `PAR_NO_UPDATE_CHECK=1` remains the offline mode. (#48)
+- **Integration tests survive a checkout with a space**: `tmux_spawn` quotes
+  `HOME` and `PAR_BIN`, with a regression test that launches from such a path. (#54)
+
 ## v0.18.10 — Drag defaults from real gestures (released 2026-12-08)
 
 - **A plain drag now selects text**: the real Termux gesture log showed finger

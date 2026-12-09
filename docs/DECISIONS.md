@@ -3782,3 +3782,31 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_config.ml`（字段/default/to_json/of_json/set/show/supported）、`lib/par_code_config_wizard.ml`（记录字面量）、`lib/par_code_screen.ml|.mli`（mouse_drag 字段、drag_starts_selection、set_mouse_drag）、`lib/par_code_repl.ml`（启动时应用配置）、`test/test_par_code_screen.ml`、`test/test_par_code_config.ml`、`test/integration/cli/config_set_test.sh`、`README.md`、`CHANGES.md`；无存储迁移。
 
 **回退方式**: `par config set mouse_drag scroll` 立即恢复旧手势；彻底回退则删除该字段与 screen 分支，恢复 `t.select_mode || shift` 判断。
+
+## [2026-12-09] 窄窗口界面按价值降级，点击不再被选择吞掉
+
+**Tag**: Fix
+
+**变更前**: 状态栏用 `max 20 (width-2)` 的预算，10 列仍按 20 列选字段，最后被 `hsnap` 硬切成半个单词并留下悬空 `│`；Ctrl-R 固定拼 `(reverse-i-search)` 前缀，窄屏只看得到标签；picker 在 body 容量为 0 时仍把 `visible` 抬到 1，按 Enter 会确认一个不可见的选项；`layout_heights` 的 `room`/`body` 都 `max 1`，三行窗口画四行而把状态栏挤没；默认 `mouse_drag=select` 的 Press 直接进入选择态，从未设置 `press_at`，Release 走不到 `handle_click`，`tap to expand` 点不开。
+
+**变更后**: `status_bar_text` 按 width 依次丢弃 extras（branch→ctx→tok→dir）、再省略模型名、最后才把模式缩成首字母；`search_line` 先丢标签再保留查询与匹配尾部；picker 记录 `p_visible`，容量为 0 时标题显示 `too small` 且 Enter 不生效；`layout_heights` 允许 body=0，2/3 行窗口分别保留输入+状态、输入+规则+状态；`mouse_release` 纯函数让“未移动的 Release = 点击”，`frame_sig` 纳入终端尺寸并在 Resize 后 0.5s 内持续重绘。
+
+**原因**: 手机与分屏是真实使用场景，ephemeral 的窗口比桌面窄得多；任何交互控件都不应“看得到却点不开”，也不应“看不见却能被我确认”。点击与拖选必须由移动距离区分，而不是由按下动作预先决定。
+
+**影响范围**: `lib/par_code_screen.ml|.mli`、`lib/par_code_repl.ml`、`test/test_par_code_screen.ml`；无配置与存储变化。
+
+**回退方式**: 回退本提交，状态栏回到 REPL 内预算选择，picker 回到强制 1 行可见，鼠标回到按下即选择。
+
+## [2026-12-09] 升级按整包事务，显式 update 不信启动缓存
+
+**Tag**: Fix
+
+**变更前**: 预编译升级只 rename `par`，archive 里的 `libsqlite3`/`libgmp` 永远停在旧版，冒烟失败也只回滚主程序；`--uninstall` 只删 `par` 与 cache。`update` 与 `--check` 复用启动用的 24h 缓存，发布后一天内发现不了新版，缓存 tag 比当前旧时还会把它称作 latest 并 exit 0。
+
+**变更后**: `package_files` 找出 archive 里全部运行文件，`install_files_core` 先逐个备份再落位、冒烟失败整体恢复；`installed_files` 供卸载删除 `par`+`bundled libs`。`fetch_latest_tag ~force:true` 供显式 update/check，`check_report` 统一文案与退出码（远端更老输出 `installed is newer`），安装成功后 `record_latest_tag` 回写缓存；`PAR_NO_UPDATE_CHECK=1` 仍是唯一离线读缓存入口。
+
+**原因**: “升级成功但仍在跑旧 SQLite”会让安全修复静默失效；用户显式执行 update 时，24 小时的启动优化不能变成新的真相来源。
+
+**影响范围**: `lib/par_code_upgrade.ml|.mli`、`bin/main.ml`、`test/test_par_code.ml`、`test/integration/cli/update_cache_test.sh`、`test/integration/lib/harness.sh`、`test/integration/repl/path_space_test.sh`；cache 文件字段未变。
+
+**回退方式**: 回退本提交；已安装的旧布局无需迁移，卸载回到只删主二进制。
