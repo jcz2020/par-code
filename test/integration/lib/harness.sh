@@ -35,8 +35,10 @@ tmux_spawn() {
   command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
   SESSION_ID="par-$$-$RANDOM"
   tmux kill-session -t "$SESSION_ID" 2>/dev/null || true
+  # v0.18.11: quote both paths. A checkout under "Mobile Documents" made every
+  # REPL test time out because the unquoted command split at the first space.
   tmux new-session -d -s "$SESSION_ID" -x 200 -y 50 \
-    "env TERM=screen-256color HOME=$HOME PAR_NO_UPDATE_CHECK=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 $PAR_BIN"
+    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 $(printf '%q' "$PAR_BIN")"
 }
 
 tmux_wait_for() {
