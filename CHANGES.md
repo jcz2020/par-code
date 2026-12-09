@@ -14,7 +14,10 @@
 - **Resize repaints on its own**: the frame signature includes the terminal
   size and a resize keeps repainting for half a second. Because macOS can drop
   the SIGWINCH around a key (the `/help` + Ctrl-O case), the reader also asks
-  notty to re-read the tty size every 300ms; an unchanged size never repaints. (#49)
+  notty to re-read the tty size every 300ms; an unchanged size never repaints,
+  and if notty still disagrees with the kernel winsize the reader rebuilds the
+  terminal once so it cannot stay on the old size. Set
+  `PAR_TUI_RESIZE_LOG=<path>` to trace probe / Resize / render / rebuild. (#49)
 - **An upgrade replaces the whole package**: the archive's `par` and bundled
   `libsqlite3`/`libgmp` install as one transaction with a smoke test; any
   failure restores the old files. `update --uninstall` removes the same list. (#47)
