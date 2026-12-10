@@ -431,19 +431,20 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                | _ -> [])
         in
         if models <> [] then models_cache := models;
-        (match models with
-         | [] ->
-           Par_code_ui.render_warning ui
-             "[model] list not available during a turn; it will open after the turn";
-           false
-         | models ->
-           (match
-              Par_code_screen.pick screen ~title:"Model" ~items:models
-                ~initial:0
-            with
-            | Some m -> apply_model_now m
-            | None -> ());
-           true)
+        let models =
+          if !model_name = "" || List.mem !model_name models then models
+          else !model_name :: models
+        in
+        (if models = [] || models = [ !model_name ] then
+           Par_code_ui.render_notice ui
+             "[model] provider list unavailable; type a model name and press Enter");
+        (match
+           Par_code_screen.pick screen ~title:"Model" ~items:models
+             ~initial:0 ~allow_custom:true ()
+         with
+         | Some m -> apply_model_now m
+         | None -> ());
+        true
       end
     | "/verbosity" :: rest ->
       let arg =
@@ -1347,31 +1348,45 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            (* v0.15.3: the SDK lists models itself now (par#42 fixed in PAR
               0.17.3), so the config list is only a fallback for endpoints that
               do not implement the listing route. *)
-           let listed = with_progress ~handle_keys:false (fun () -> Runtime.list_models rt ()) in
+           let listed =
+             with_progress ~handle_keys:false (fun () ->
+                 match Par_code_setup.clock () with
+                 | Some clock ->
+                   (try
+                      Some
+                        (Eio.Time.with_timeout_exn clock 1.5 (fun () ->
+                             Runtime.list_models rt ()))
+                    with _ -> None)
+                 | None -> Some (Runtime.list_models rt ()))
+           in
            let models =
              match listed with
-             | Ok (_ :: _ as l) -> l
+             | Some (Ok (_ :: _ as l)) -> l
              | _ ->
                (match loaded_cfg with
                 | Some c -> c.Par_code_config.models
                 | None -> [])
            in
            (match models with
-            | [] ->
+            | models ->
+              (if models <> [] then models_cache := models);
               let why =
                 match listed with
-                | Error e -> Types.string_of_error_category e
-                | Ok _ -> "the endpoint returned no models"
+                | Some (Error e) -> Types.string_of_error_category e
+                | Some (Ok _) -> "the endpoint returned no models"
+                | None -> "the listing timed out"
               in
-              Par_code_ui.render_warning ui
-                (Printf.sprintf
-                   "[model] no list available (%s); add \"models\": [\"…\"] to ~/.par/config.json"
-                   why)
-            | models ->
-              models_cache := models;
+              let models =
+                if !model_name = "" || List.mem !model_name models then models
+                else !model_name :: models
+              in
+              (if models = [] || models = [ !model_name ] then
+                 Par_code_ui.render_notice ui
+                   (Printf.sprintf
+                      "[model] no list from provider (%s); type a model name" why));
               (match
                  Par_code_screen.pick screen ~title:"Model" ~items:models
-                   ~initial:0
+                   ~initial:0 ~allow_custom:true ()
                with
                | None -> Par_code_ui.render_notice ui "[model] unchanged"
                | Some m -> apply_model_now m));
@@ -1408,7 +1423,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               in
               (match
                  Par_code_screen.pick screen ~title:"Sessions" ~items
-                   ~initial:0
+                   ~initial:0 ()
                with
                | None -> ()
                | Some label ->

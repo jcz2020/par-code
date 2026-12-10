@@ -1,5 +1,13 @@
 # CHANGES
 
+## v0.18.13 — Model picker works without a listing route (unreleased 2026-12-10)
+
+- **`/model` no longer dead-ends when the provider cannot list models**: the
+  picker always opens (current model plus any configured ones) and lets you
+  type a model name and press Enter; the listing attempt is bounded to 1.5s
+  (0.8s mid-turn). Previously an endpoint without `/models` produced only a
+  warning and no way forward.
+
 ## v0.18.12 — Settings apply during a turn (released 2026-12-10)
 
 - **Settings apply immediately during a turn**: `/model` (picker or

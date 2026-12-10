@@ -317,9 +317,18 @@ val load_history : t -> path:string -> unit
 (** Load prompt history from [path] (oldest line first on disk) and remember it
     so later entries are saved back there. *)
 
-val pick : t -> title:string -> items:string list -> initial:int -> string option
+val pick :
+  t ->
+  title:string ->
+  items:string list ->
+  initial:int ->
+  ?allow_custom:bool ->
+  unit ->
+  string option
 (** A scrollable list picker: Up/Down move, Enter selects (returns the item),
-    Esc returns [None]. Blocks until answered. *)
+    Esc returns [None]. With [allow_custom], a typed query that matches no
+    item is returned as the answer, so a model name can be entered directly.
+    Blocks until answered. *)
 
 val close : t -> unit
 (** Release the terminal (alt-screen off, cursor restored). [run] does this

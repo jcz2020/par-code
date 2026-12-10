@@ -93,6 +93,9 @@ type picker = {
   mutable p_query : string;   (* v0.18.4: typed filter, case-insensitive substring *)
   mutable p_index : int;
   mutable p_answer : string option;
+  (* v0.18.12: a provider without a listing route still lets the user type a
+     model name; Enter on a query that matches nothing returns the query. *)
+  p_allow_custom : bool;
   (* v0.18.11: rows the last frame actually painted. Zero means the window is
      too short to show any option, so Enter must not confirm one. *)
   mutable p_visible : int;
@@ -3794,7 +3797,9 @@ let picker_key (p : picker) (k : Notty.Unescape.special)
     if p.p_visible > 0 then
       (match List.nth_opt items p.p_index with
        | Some v -> set_answer (Some v)
-       | None -> ())
+       | None ->
+         let typed = String.trim p.p_query in
+         if p.p_allow_custom && typed <> "" then set_answer (Some typed))
   | `Escape -> set_answer None
   | _ -> ()
 
@@ -3885,9 +3890,10 @@ let run (t : t) ~(tick : t -> unit) : unit =
 
 (* Read one line through the frame. Returns [None] when the screen is closing. *)
 (** A scrollable list picker: [Some item] on Enter, [None] on Esc. *)
-let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int) :
+let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int)
+    ?(allow_custom = false) () :
     string option =
-  if items = [] then None
+  if items = [] && not allow_custom then None
   else begin
     let p =
       { p_title = title;
@@ -3895,7 +3901,8 @@ let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int) :
         p_query = "";
         p_index = max 0 (min initial (List.length items - 1));
         p_answer = None;
-        p_visible = 0 }
+        p_visible = 0;
+        p_allow_custom = allow_custom }
     in
     t.picker <- Some p;
     let rec loop () =
@@ -3954,7 +3961,7 @@ let read_line (t : t) ~(prompt : string) : string option =
               (fun (cmd, desc) -> Printf.sprintf "%-14s %s" cmd desc)
               Par_code_ui.commands
           in
-          (match pick t ~title:"Command" ~items ~initial:0 with
+          (match pick t ~title:"Command" ~items ~initial:0 () with
            | Some line ->
              let cmd =
                match String.index_opt line ' ' with

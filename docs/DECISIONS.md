@@ -3824,3 +3824,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_screen.ml|.mli`、`lib/par_code_repl.ml`、`test/test_par_code_screen.ml`、`CHANGES.md`、`lib/AGENTS.md`；无存储变化。
 
 **回退方式**: 回退本提交，回合中的输入回到 `queue_prompt` 并由 `Runtime.steer` 投递。
+
+## [2026-12-10] /model 在没有 listing 路由时允许手输模型名
+
+**Tag**: Fix
+
+**变更前**: 代理端点不实现 `/models`（或超时）时，`/model` 只打印 `no list available`，既无 picker 也无办法切换；回合中的即时路径也只能提示等待。
+
+**变更后**: `pick ~allow_custom:true` 允许在 query 无匹配时把输入当作答案；`/model` 的候选来自 `models_cache` → 配置 `models` → 限时 listing（1.5s，回合中 0.8s），并总是并入当前模型；listing 失败先提示后仍开 picker，用户直接键入模型名回车即可切换。
+
+**原因**: 列表路由是增强而不是前提；没有它时用户仍应该有可走的路径，否则 `/model` 就是死路。
+
+**影响范围**: `lib/par_code_screen.ml|.mli`（picker `allow_custom`）、`lib/par_code_repl.ml`、`CHANGES.md`、`lib/AGENTS.md`；无存储变化。
+
+**回退方式**: 回退本提交，`/model` 在没有列表时回到 warning-only 行为。
