@@ -83,6 +83,28 @@ let test_ab_ba_pattern_detected () =
   Alcotest.(check bool) "A-B-A-B alternating pattern detected" true
     (match r with Nudge _ | Force_judge _ | Abort _ -> true | Continue -> false)
 
+let test_identical_info_calls_nudge () =
+  (* #57: an audit skill stuck with only read/find/grep repeated the same call
+     forever and no signal fired. New queries still reset the streak; the same
+     read with the same arguments counts like any other repeated call. *)
+  let d = create ~bash_retries:100 ~edit_matches:100 ~action_streak:4 () in
+  for _ = 1 to 3 do
+    ignore (record d (make_evt "read" ~args:(`Assoc [ "path", `String "README.md" ])))
+  done;
+  let r =
+    record d (make_evt "read" ~args:(`Assoc [ "path", `String "README.md" ]))
+  in
+  Alcotest.(check bool) "4 identical reads nudge" true
+    (match r with Nudge _ -> true | _ -> false)
+
+let test_distinct_info_calls_continue () =
+  let d = create ~bash_retries:100 ~edit_matches:100 ~action_streak:2 () in
+  let r = ref Continue in
+  for i = 1 to 6 do
+    r := record d (make_evt "read" ~args:(`Assoc [ "path", `String (Printf.sprintf "f%d" i) ]))
+  done;
+  Alcotest.(check bool) "new queries keep making progress" true (!r = Continue)
+
 let test_action_streak_nudge () =
   let d = create ~bash_retries:100 ~edit_matches:100 ~action_streak:4 () in
   for _ = 1 to 3 do
@@ -235,6 +257,8 @@ let () =
         Alcotest.test_case "failed edits ignored" `Quick test_failed_edits_never_abort ];
       "action_streak",
       [ Alcotest.test_case "4 identical calls nudge" `Quick test_action_streak_nudge;
+        Alcotest.test_case "identical info calls nudge" `Quick test_identical_info_calls_nudge;
+        Alcotest.test_case "distinct info calls continue" `Quick test_distinct_info_calls_continue;
         Alcotest.test_case "info resets streak" `Quick test_info_resets_action_streak;
         Alcotest.test_case "bash is exempt" `Quick test_action_streak_ignores_bash;
         Alcotest.test_case "edits are exempt" `Quick test_action_streak_ignores_edits;

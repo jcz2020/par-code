@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 _test_files=()
 while IFS= read -r f; do
   _test_files+=("$f")
-done < <(find test/integration/cli test/integration/repl -name '*_test.sh' 2>/dev/null | sort)
+done < <(find test/integration/cli test/integration/repl test/integration/lib -name '*_test.sh' 2>/dev/null | sort)
 
 if [ ${#_test_files[@]} -eq 0 ]; then
   echo "No integration test files found."

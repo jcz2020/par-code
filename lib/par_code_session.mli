@@ -27,6 +27,10 @@ val migrate_legacy_scopes : Sqlite3.db -> unit
     Idempotent — no-op when no legacy rows exist. Called automatically
     by [list_sessions]. *)
 
+val list_sessions_from_db : Sqlite3.db -> scope:string -> limit:int -> session_info list
+(** List sessions from an already-open database, newest first. Starts from
+    [conversations] so a forked session with no events still appears. *)
+
 val list_sessions : limit:int -> (session_info list, string) result
 (** List sessions for the current project, newest first.
     Errors include DB failures. Returns empty list if no sessions. *)

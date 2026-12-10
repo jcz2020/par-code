@@ -73,8 +73,6 @@ let jaccard (a : string list) (b : string list) : float =
   if String_set.is_empty union then 1.0
   else float_of_int (String_set.cardinal inter) /. float_of_int (String_set.cardinal union)
 
-let verify_re = Str.regexp "\\(pytest\\|make test\\|cargo test\\|go test\\|npm test\\|tsc\\|ruff\\|flake8\\|dune build\\)"
-
 (* Every tool that changes a file counts as an edit for loop detection: the
    single-spot `edit`, the whole-file `write`, and the unified-diff
    `apply_patch` the SDK added in 0.11. Missing the third one would leave a
@@ -82,36 +80,6 @@ let verify_re = Str.regexp "\\(pytest\\|make test\\|cargo test\\|go test\\|npm t
 let is_edit_tool name =
   name = "edit" || name = "write" || name = "apply_patch"
 
-(* Read-only lookups are the point of a research turn, not a loop. The
-   hard-coded four covered the file tools; MCP brings its own (web_search,
-   fetch_url, …), and a dozen distinct searches used to abort a legitimate
-   turn with "12 consecutive other actions". A name that carries a read verb
-   resets the streak instead of feeding it. *)
-let info_tool_re =
-  Str.regexp_case_fold
-    "\\(^\\|_\\)\\(read\\|grep\\|find\\|ls\\|glob\\|search\\|fetch\\|browse\\|lookup\\|query\\)\\(_\\|$\\)"
-
-let is_info_tool name =
-  name = "read" || name = "grep" || name = "find" || name = "ls"
-  || (try
-        ignore (Str.search_forward info_tool_re name 0);
-        true
-      with Not_found -> false)
-
-let classify_tool ~tool_name ~args_json ~is_bash =
-  if is_edit_tool tool_name then "edit"
-  else if is_bash then
-    let cmd =
-      match args_json with
-      | `String s -> s
-      | _ ->
-        (try Yojson.Safe.Util.to_string args_json with _ -> "")
-    in
-    let normalized = normalize_bash_cmd cmd in
-    if Str.string_match verify_re normalized 0 then "verify"
-    else "other"
-  else if is_info_tool tool_name then "info"
-  else "other"
 
 let create ?(bash_retries = 3) ?(edit_matches = 2) ?(action_streak = 4) () = {
   bash_fail_streak = [];
@@ -214,8 +182,6 @@ let record (t : t) (evt : tool_event) : action =
   in
 
   let action_action =
-    let kind = classify_tool ~tool_name:evt.tool_name ~args_json:evt.args_json
-      ~is_bash:(evt.tool_name = "bash") in
     (* bash and the edit tools already have dedicated signals (bash_retry /
        edit_repeat). Counting them here made four routine bash calls or four
        distinct file edits look like a loop, so they reset the streak. *)
@@ -223,11 +189,13 @@ let record (t : t) (evt : tool_event) : action =
       t.action_kind <- "";
       t.action_count <- 0;
       Continue
-    end else if kind = "info" then begin
-      t.action_kind <- kind;
-      t.action_count <- 0;
-      Continue
     end else begin
+      (* v0.18.14 (#57): read-only tools no longer reset the streak outright.
+         A research turn issuing *different* queries is still progress (the
+         key includes the arguments, so a new query resets the count), but the
+         same read/grep/find called over and over was invisible to every
+         signal — an audit skill stuck on three read-only tools looped forever.
+         Identical repeats now count exactly like any other repeated call. *)
       (* v0.15.7: a streak means *the same call again*, not simply "a tool that
          is neither bash nor edit". Testing a handful of distinct utilities
          (echo, get_time, calculator, …) used to read as four consecutive

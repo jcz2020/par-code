@@ -48,7 +48,11 @@ tmux_wait_for() {
     if (( SECONDS >= deadline )); then
       echo "FAIL: timeout waiting for: $pattern" >&2
       tmux capture-pane -t "$SESSION_ID" -p >&2 2>/dev/null || true
-      return 1
+      # #58: `return 1` was invisible to a test function called from an
+      # `if` condition (errexit is suppressed there), so a timed-out wait let
+      # the rest of the test run and the runner counted it PASS. `fail` exits
+      # the subshell, which the runner now also checks by exit status.
+      fail "timeout waiting for: $pattern"
     fi
     sleep "$POLL_INTERVAL"
   done
@@ -173,12 +177,23 @@ run_tests() {
     fi
     total=$((total + 1))
     printf "  %-50s " "$name"
-    if ( "$func" ) 2>&1; then
+    # #58: run the case with its output captured and judge the EXIT STATUS.
+    # The old `if ( "$func" )` form suppressed errexit inside the function, so
+    # a helper that only did `return 1` (tmux_wait_for) let the rest of the
+    # case run and a later success made the runner print PASS after a FAIL:
+    # line. A FAIL: marker in the output is treated as failure too.
+    local out rc
+    out="$( ( set -e; "$func" ) 2>&1 )"
+    rc=$?
+    if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^FAIL:'; then
       echo "PASS"
       passed=$((passed + 1))
     else
       echo "FAIL"
       failed=$((failed + 1))
+      if [ -n "$out" ]; then
+        printf '%s\n' "$out" | sed 's/^/    /'
+      fi
     fi
   done
   echo ""

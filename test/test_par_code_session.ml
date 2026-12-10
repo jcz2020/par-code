@@ -176,6 +176,39 @@ let test_migrate_multi_checkpoint_latest_wins () =
   ignore (Sqlite3.db_close db);
   Sys.remove path
 
+let test_list_sessions_includes_fork_without_events () =
+  let path = Filename.temp_file "test_session_list" ".db" in
+  Sys.remove path;
+  let db = Sqlite3.db_open path in
+  ignore (Sqlite3.exec db
+    "CREATE TABLE conversations (session_id TEXT PRIMARY KEY, messages_json TEXT NOT NULL DEFAULT '', metadata_json TEXT NOT NULL DEFAULT '', updated_at REAL NOT NULL, turn_count INTEGER NOT NULL DEFAULT 0, scope TEXT)");
+  ignore (Sqlite3.exec db
+    "CREATE TABLE events (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, timestamp REAL NOT NULL, payload TEXT)");
+  (* The source session wrote events; the fork copied the conversation row
+     and wrote none (it is listed the moment it exists, like `/sessions`). *)
+  ignore (Sqlite3.exec db
+    "INSERT INTO conversations VALUES ('source', '', '', 100.0, 1, '/proj')");
+  ignore (Sqlite3.exec db
+    "INSERT INTO conversations VALUES ('fork', '', '', 200.0, 1, '/proj')");
+  ignore (Sqlite3.exec db
+    "INSERT INTO conversations VALUES ('other', '', '', 300.0, 1, '/elsewhere')");
+  ignore (Sqlite3.exec db
+    "INSERT INTO events (session_id, timestamp) VALUES ('source', 90.0), ('source', 110.0)");
+  let got = Par_code_session.list_sessions_from_db db ~scope:"/proj" ~limit:10 in
+  Alcotest.(check int) "both project sessions listed" 2 (List.length got);
+  Alcotest.(check (list string)) "newest first" [ "fork"; "source" ]
+    (List.map (fun (s : Par_code_session.session_info) -> s.id) got);
+  let fork = List.find (fun (s : Par_code_session.session_info) -> s.id = "fork") got in
+  Alcotest.(check int) "fork has no events" 0 fork.event_count;
+  Alcotest.(check (float 0.001)) "fork uses conversation updated_at" 200.0
+    fork.last_event_at;
+  let source = List.find (fun (s : Par_code_session.session_info) -> s.id = "source") got in
+  Alcotest.(check int) "source event count kept" 2 source.event_count;
+  Alcotest.(check (float 0.001)) "source uses last event" 110.0
+    source.last_event_at;
+  ignore (Sqlite3.db_close db);
+  Sys.remove path
+
 let () =
   Alcotest.run "par_session"
     [ "format_age", [
@@ -201,5 +234,9 @@ let () =
         Alcotest.test_case "backfill_from_checkpoints" `Quick test_migrate_legacy_scopes;
         Alcotest.test_case "no_checkpoints_leaves_empty" `Quick test_migrate_no_checkpoints;
         Alcotest.test_case "multi_checkpoint_latest_wins" `Quick test_migrate_multi_checkpoint_latest_wins;
+      ];
+      "list_sessions", [
+        Alcotest.test_case "fork_without_events_is_listed" `Quick
+          test_list_sessions_includes_fork_without_events;
       ];
     ]

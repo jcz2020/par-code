@@ -3838,3 +3838,45 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_screen.ml|.mli`（picker `allow_custom`）、`lib/par_code_repl.ml`、`CHANGES.md`、`lib/AGENTS.md`；无存储变化。
 
 **回退方式**: 回退本提交，`/model` 在没有列表时回到 warning-only 行为。
+
+## [2026-12-10] session list 从 conversations 出发，fork 立即可见
+
+**Tag**: Fix
+
+**变更前**: `list_sessions` 以 `events e JOIN conversations c` 为主表，fork 只复制会话行不写事件，因此新 fork 的会话在 `par session list` 里完全消失（`session show` 与 TUI `/sessions` 都能看到），直到它产生第一条事件。
+
+**变更后**: 查询改为 `conversations c LEFT JOIN events e`，事件数为 0 也列出；没有事件时 `first/last` 取 `conversations.updated_at`，排序仍按最后活动。查询抽成 `list_sessions_from_db` 以便用临时库直接测试。
+
+**原因**: `conversations` 才是“会话存在”的事实来源，`events` 只是活动记录；用内连接把存储事实和活动统计耦合在一起，正是 #56 的成因。
+
+**影响范围**: `lib/par_code_session.ml|.mli`、`test/test_par_code_session.ml`、`CHANGES.md`；不迁移数据。
+
+**回退方式**: 回退本提交，恢复 events 内连接（fork 重新隐藏）。
+
+## [2026-12-10] 内置 demo skill 休眠注册，只读重复调用纳入 doom-loop
+
+**Tag**: Fix
+
+**变更前**: `Builtin_skills.builtin_skills` 原样注册：`summarizer`/`rag-assistant` 是 `Auto`（每轮都参与合成），`code-reviewer`/`translator` 是 `Keyword`。消息里出现 “audit” 或 “review” 就会激活 `code-reviewer`，其 `Only [read; grep; find]` 与手动技能求交，把 bash 和编辑工具从这一轮剥掉（#57：审计技能只拿到 3 个只读工具、无限循环）。同一轮里 read/grep/find 还会重置 action-streak，循环没有任何信号可用。
+
+**变更后**: 内置 demo skill 以 `Manual` + `All_tools` 注册（id 仍保留给 `/distill` 冲突校验），不再自动激活、也永远不会裁剪工具；action-streak 对只读工具也生效，但键是“工具名+参数”，相同调用连发才累加，不同查询照旧重置。
+
+**原因**: “技能只增强提示词，不该静默拿走工具集”是产品承诺；把 demo skill 的演示性 `Only` 过滤器叠加到真实技能上，会让一次正常审计变成无法完成任务的三工具循环。保留只读工具的调研豁免，但“同一个调用再发一次”不是调研。
+
+**影响范围**: `lib/par_code_setup.ml`（注册前降级）、`lib/par_code_doom_loop.ml`、`test/test_par_code_doom_loop.ml`、`CHANGES.md`、`lib/AGENTS.md`。
+
+**回退方式**: 回退本提交（内置 skill 恢复原 descriptor，info 工具恢复无条件重置）。
+
+## [2026-12-10] 集成 harness 以退出码为准，超时即失败
+
+**Tag**: Fix
+
+**变更前**: `run_tests` 用 `if ( "$func" )` 运行用例，bash 在该上下文抑制 `errexit`，`tmux_wait_for` 超时只 `return 1` 时用例会继续跑完并返回 0，于是日志里出现 `FAIL:` 仍计 PASS（#58）。
+
+**变更后**: `tmux_wait_for` 超时改调 `fail`（`exit 1`）；`run_tests` 改用 `out="$( ( set -e; "$func" ) 2>&1 )"` 并看退出码，输出里出现 `^FAIL:` 也判失败；新增 `lib/harness_self_test.sh`（由 `run.sh` 一并发现）专门验证“helper 只 `return 1` 也算失败”。
+
+**原因**: 绿的前提是“测过且通过”，而不是“没来得及失败”；用一个不可能失败的外层判断包着用例，等于把超时当成通过。
+
+**影响范围**: `test/integration/lib/harness.sh`、`test/integration/run.sh`、`test/integration/lib/harness_self_test.sh`、`CHANGES.md`。
+
+**回退方式**: 回退本提交，恢复 `if ( "$func" )` 与 `return 1`。

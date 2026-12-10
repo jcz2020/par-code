@@ -73,6 +73,45 @@ let migrate_legacy_scopes db =
         migrated count
   end
 
+(* Listing starts from [conversations], not [events]: a fork copies the
+   conversation row and writes no events, so an inner join hid it from
+   `par session list` until the fork's first turn (#56). A session with no
+   events uses its [updated_at] as both timestamps. *)
+let list_sessions_from_db (raw_db : Sqlite3.db) ~(scope : string) ~(limit : int) :
+    session_info list =
+  migrate_legacy_scopes raw_db;
+  let stmt =
+    Sqlite3.prepare raw_db
+      "SELECT c.session_id, COUNT(e.session_id) AS cnt, \
+       COALESCE(MIN(e.timestamp), c.updated_at), \
+       COALESCE(MAX(e.timestamp), c.updated_at) \
+       FROM conversations c \
+       LEFT JOIN events e ON e.session_id = c.session_id \
+       WHERE c.scope = ? \
+       GROUP BY c.session_id \
+       ORDER BY 4 DESC \
+       LIMIT ?"
+  in
+  ignore (Sqlite3.bind_text stmt 1 scope);
+  ignore (Sqlite3.bind_int stmt 2 limit);
+  let results = ref [] in
+  let rec fetch () =
+    match Sqlite3.step stmt with
+    | Sqlite3.Rc.ROW ->
+      let sid = Sqlite3.column_text stmt 0 in
+      let cnt = Sqlite3.column_int stmt 1 in
+      let first_at = Sqlite3.column_double stmt 2 in
+      let last_at = Sqlite3.column_double stmt 3 in
+      results := { id = sid; event_count = cnt;
+                   first_event_at = first_at; last_event_at = last_at } :: !results;
+      fetch ()
+    | Sqlite3.Rc.DONE -> ()
+    | _ -> ()
+  in
+  fetch ();
+  ignore (Sqlite3.finalize stmt);
+  List.rev !results
+
 let list_sessions ~limit : (session_info list, string) result =
   (* v0.5.5 P0 #2: PAR SDK's [Sqlite_persistence.load_sessions] filters by
      [events.scope], but events don't carry scope in our pipeline (only
@@ -83,36 +122,7 @@ let list_sessions ~limit : (session_info list, string) result =
   with_persistence (fun db ->
     let scope = Par_code_memory.resolve_project_id () in
     let raw_db = Sqlite_persistence.raw_sqlite3_db db in
-    migrate_legacy_scopes raw_db;
-    let stmt =
-      Sqlite3.prepare raw_db
-        "SELECT e.session_id, COUNT(*) AS cnt, MIN(e.timestamp), MAX(e.timestamp) \
-         FROM events e \
-         JOIN conversations c ON c.session_id = e.session_id \
-         WHERE c.scope = ? \
-         GROUP BY e.session_id \
-         ORDER BY MAX(e.timestamp) DESC \
-         LIMIT ?"
-    in
-    ignore (Sqlite3.bind_text stmt 1 scope);
-    ignore (Sqlite3.bind_int stmt 2 limit);
-    let results = ref [] in
-    let rec fetch () =
-      match Sqlite3.step stmt with
-      | Sqlite3.Rc.ROW ->
-        let sid = Sqlite3.column_text stmt 0 in
-        let cnt = Sqlite3.column_int stmt 1 in
-        let first_at = Sqlite3.column_double stmt 2 in
-        let last_at = Sqlite3.column_double stmt 3 in
-        results := { id = sid; event_count = cnt;
-                     first_event_at = first_at; last_event_at = last_at } :: !results;
-        fetch ()
-      | Sqlite3.Rc.DONE -> ()
-      | _ -> ()
-    in
-    fetch ();
-    ignore (Sqlite3.finalize stmt);
-    Ok (List.rev !results))
+    Ok (list_sessions_from_db raw_db ~scope ~limit))
 
 let load (session_id : string) : (Types.conversation option, string) result =
   with_persistence (fun db ->

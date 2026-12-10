@@ -7,6 +7,20 @@
   type a model name and press Enter; the listing attempt is bounded to 1.5s
   (0.8s mid-turn). Previously an endpoint without `/models` produced only a
   warning and no way forward.
+- **A forked session is listed immediately**: `par session list` now starts
+  from `conversations` and left-joins events, so a fork (which copies the
+  conversation and writes no events) appears with `0` events instead of
+  staying hidden until its first turn. (#56)
+- **Activating a skill can no longer take tools away**: the SDK's demo skills
+  are registered dormant (`Manual`, `All_tools`), so a message containing
+  "audit"/"review" no longer activates `code-reviewer`'s
+  `Only[read; grep; find]` filter and strips `bash` and the editing tools for
+  the whole turn; identical repeated read/grep/find calls now count as an
+  action streak instead of resetting it, so a stuck research loop is caught. (#57)
+- **The integration harness can no longer go green after a timeout**: a
+  `tmux_wait_for` timeout now calls `fail`, test cases run under an explicit
+  `set -e` subshell judged by exit status, a `FAIL:` line in the output always
+  fails the case, and `lib/harness_self_test.sh` locks the behaviour in. (#58)
 
 ## v0.18.12 — Settings apply during a turn (released 2026-12-10)
 

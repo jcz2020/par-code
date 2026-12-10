@@ -987,8 +987,19 @@ This is the LAST thing you do. The user will be asked to confirm.
                           ask_user ~suffix:(Printf.sprintf " \xe2\x80\x94 outside project: %s"
                             (String.concat ", " paths)) ()))
                | _ -> ask_user ())) Runtime.default_bash_confirm);
+    (* SDK demo skills are registered dormant: their Auto trigger ran every
+       turn and their Keyword triggers fire on ordinary words ("audit",
+       "review"), after which [code-reviewer]'s Only [read; grep; find] filter
+       intersected with the manual skill and stripped bash for the whole turn
+       (#57). Manual + All_tools keeps the ids reserved for /distill
+       validation without ever touching the agent's prompt or toolset. *)
+    let dormant (desc : Types.skill_descriptor) =
+      { desc with Types.trigger = Types.Manual;
+                   tool_filter = Types.All_tools }
+    in
     List.iter (fun (desc : Types.skill_descriptor) ->
-      ignore (Runtime.register_skill rt desc : (Types.skill_binding, _) result)
+      ignore (Runtime.register_skill rt (dormant desc)
+              : (Types.skill_binding, _) result)
     ) Builtin_skills.builtin_skills;
     Par_code_skills.set_remote_env ~net ~sw:switch;
     (match Par_code_skills.sync_remote cfg.Par_code_config.skill_sources with
