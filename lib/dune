@@ -2,7 +2,6 @@
  (name par_code)
  (public_name par_code)
  (wrapped false)
- (foreign_stubs (language c) (names par_winsize_stubs))
   (libraries par par.memory yojson eio eio_main mirage-crypto-rng.unix sqlite3 logs
              cohttp-eio tls-eio digestif uuidm domain-name notty-community.unix
              uutf uucp cstruct))

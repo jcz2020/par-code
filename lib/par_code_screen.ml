@@ -174,8 +174,7 @@ and tool_row = {
 }
 
 type t = {
-  (* Notty's size only follows its SIGWINCH handler; this is the tty itself. *)
-  mutable term : Notty_unix.Term.t;
+  term : Notty_unix.Term.t;
   (* Oldest first. A turn's tool lines travel as one foldable entry so Ctrl-O
      can bring the hidden ones back without rebuilding the transcript. *)
   mutable transcript : entry array;
@@ -313,18 +312,6 @@ type t = {
      new winsize lands a moment after SIGWINCH, and the stale dims would leave
      the grown area blank until the next key. *)
   mutable resize_until : float;
-  (* v0.18.11 (#49): the size of the last painted frame and when the next
-     tty-size probe is due. Some terminals deliver SIGWINCH late or lose it
-     around an unrelated key; a periodic self-SIGWINCH makes notty re-read the
-     winsize, and an unchanged size is ignored. *)
-  mutable last_size : (int * int) option;
-  mutable next_size_probe : float;
-  (* v0.18.11 (#49): the first frame after a resize is also written straight to
-     stdout with [Notty_unix.output_image]. Tmachine could report success while
-     macOS kept showing the old canvas; a stateless full render bypasses that
-     path. *)
-  mutable direct_paint_pending : bool;
-  mutable tty_logged : bool;
   (* v0.18.7: keep the last frame-build error so a broken frame is visible and
      logged once, instead of silently leaving the terminal blank. *)
   mutable last_render_error : string;
@@ -409,10 +396,6 @@ let create () : t =
     queued = [];
     last_sig = "";
     resize_until = 0.0;
-    last_size = None;
-    next_size_probe = 0.0;
-    direct_paint_pending = false;
-    tty_logged = false;
     last_render_error = "";
     last_total = 0;
     last_body_h = 0 }
@@ -640,11 +623,6 @@ let picker_title ~(title : string) ~(query : string) ~(too_small : bool)
 
 (* v0.18.11: a release is a click only when the pointer did not move. A
    selection that never moved must not swallow the tap that expands a block. *)
-(* v0.18.11 (#49): a resize event is only news when the size actually moved;
-   the periodic probe below fires SIGWINCH even when nothing changed. *)
-let resize_is_new ~(seen : (int * int) option) (dim : int * int) : bool =
-  seen <> Some dim
-
 let mouse_release ~(selecting : bool) ~(moved : bool) :
     [ `Click | `Copy | `None ] =
   if selecting && moved then `Copy
@@ -3349,9 +3327,8 @@ let render_error_frame (t : t) (exn : exn) : Notty.image =
   |> fun img -> I.pad ~l:1 ~t:0 ~r:1 img
   |> fun img -> I.vsnap ~align:`Middle (max 1 h) img
 
-(* v0.18.11 (#49): a small, opt-in resize trace. The macOS report shows the key
-   path repairs the frame while a periodic self-SIGWINCH does not; this log
-   tells which link fails (probe, event, or paint) without guessing. *)
+(* v0.18.11 (#49): an opt-in trace for a terminal that keeps an old frame
+   after a resize; leaving the variable unset writes nothing. *)
 let resize_log_path = Sys.getenv_opt "PAR_TUI_RESIZE_LOG"
 
 let log_resize s =
@@ -3364,48 +3341,10 @@ let log_resize s =
        close_out oc
      with _ -> ())
 
-external tty_winsize_code : unit -> int = "par_tty_winsize"
-
-(* v0.18.11 (#49): the kernel's winsize for stdout, independent of notty. *)
-let tty_winsize () : (int * int) option =
-  let code = tty_winsize_code () in
-  if code <= 0 then None
-  else Some ((code lsr 16) land 0xffff, code land 0xffff)
-
-(* v0.18.11 (#49): a raw fd write that reports exactly how many bytes the pty
-   accepted. Notty's channel can claim success while the bytes never reach the
-   pty on macOS. *)
-(* v0.18.11 (#49): one build that tests every remaining write-path hypothesis
-   at once: fd 1, the controlling tty, and an explicit alternate-screen swap
-   that forces tmux to repaint the pane. Opt-in while we learn which one
-   matters. *)
-let resize_hard () = Sys.getenv_opt "PAR_TUI_RESIZE_HARD"
-let hard_tty () = (match resize_hard () with Some ("1" | "tty") -> true | _ -> false)
-let hard_toggle () =
-  (match resize_hard () with Some ("1" | "toggle") -> true | _ -> false)
-let hard_rebuild () = resize_hard () = Some "rebuild"
-
-let tty_name () =
-  if Unix.isatty Unix.stdout then
-    Printf.sprintf "isatty rdev=%d" (Unix.fstat Unix.stdout).Unix.st_rdev
-  else "not a tty"
-
-let write_all_fd fd s =
-  let total = String.length s in
-  let rec go off =
-    if off >= total then total
-    else
-      match Unix.write_substring fd s off (total - off) with
-      | 0 -> off
-      | n -> go (off + n)
-      | exception Unix.Unix_error (Unix.EINTR, _, _) -> go off
-  in
-  go 0
-
-(* v0.18.11 (#49): after a key whose frame produced no bytes, macOS has been
-   seen to leave the pty's output stopped; every later write is accepted but
-   the master reads nothing until another input event. TCOON is a no-op on a
-   healthy pty and resumes a stopped one. *)
+(* v0.18.11 (#49): on macOS a key whose frame produced no bytes can leave the
+   pty's output stopped - later writes are accepted but the master reads
+   nothing until another input event. TCOON is a no-op on a healthy pty and
+   resumes a stopped one, so every paint clears that state first. *)
 let resume_output () =
   (try Unix.tcflow Unix.stdout Unix.TCOON with _ -> ())
 
@@ -3418,58 +3357,9 @@ let render (t : t) =
      so a bad transcript cannot turn into a silent blank terminal. *)
   try
     let size = Notty_unix.Term.size t.term in
-    if not t.tty_logged then begin
-      t.tty_logged <- true;
-      log_resize (Printf.sprintf "startup %s" (tty_name ()))
-    end;
     log_resize (Printf.sprintf "render %dx%d" (fst size) (snd size));
-    let img = frame t in
-    let iw, ih = Notty.I.(width img, height img) in
-    log_resize (Printf.sprintf "frame %dx%d" iw ih);
-    Notty_unix.Term.image t.term img;
+    Notty_unix.Term.image t.term (frame t);
     log_resize "painted";
-    if t.direct_paint_pending then begin
-      t.direct_paint_pending <- false;
-      (try
-         let buf = Buffer.create 4096 in
-         Notty.Render.to_buffer buf Notty.Cap.ansi (0, 0) (iw, ih) img;
-         let body = "\027[1;1H" ^ Buffer.contents buf in
-         let n = write_all_fd Unix.stdout body in
-         log_resize
-           (Printf.sprintf "direct write %d/%d tty=%s" n (String.length body)
-              (tty_name ()));
-         if hard_tty () then begin
-           (try
-              let fd =
-                Unix.openfile "/dev/tty" [ Unix.O_WRONLY; Unix.O_NOCTTY ] 0
-              in
-              let n2 =
-                Fun.protect
-                  ~finally:(fun () -> try Unix.close fd with _ -> ())
-                  (fun () -> write_all_fd fd body)
-              in
-              log_resize
-                (Printf.sprintf "tty write %d/%d" n2 (String.length body))
-            with e ->
-              log_resize
-                (Printf.sprintf "tty write failed: %s" (Printexc.to_string e)))
-         end;
-         if hard_toggle () then begin
-           (try
-              let toggle = "\027[?1049l\027[?1049h" ^ body in
-              let n3 = write_all_fd Unix.stdout toggle in
-              log_resize
-                (Printf.sprintf "toggle write %d/%d" n3 (String.length toggle))
-            with e ->
-              log_resize
-                (Printf.sprintf "toggle write failed: %s"
-                   (Printexc.to_string e)))
-         end
-       with e ->
-         log_resize
-           (Printf.sprintf "direct write failed: %s" (Printexc.to_string e)))
-    end;
-    t.last_size <- Some size;
     t.last_render_error <- ""
   with exn ->
     let message = Printexc.to_string exn in
@@ -3481,7 +3371,8 @@ let render (t : t) =
     (try
        Notty_unix.Term.image t.term (render_error_frame t exn);
        log_resize "error frame painted"
-     with e -> log_resize (Printf.sprintf "error frame failed: %s" (Printexc.to_string e)))
+     with e ->
+       log_resize (Printf.sprintf "error frame failed: %s" (Printexc.to_string e)))
 
 (** During a turn the REPL's own reader is not running. This drains pending
     events and reports an interrupt key (Esc, or Ctrl-C) without touching the
@@ -3884,38 +3775,6 @@ let pump (t : t) ~(tick : t -> unit) =
      the loop immediately, and an idle prompt costs one wakeup every 50ms
      instead of a spin. *)
   let changed = ref false in
-  (* v0.18.11 (#49): on macOS a SIGWINCH can be lost while the reader is busy
-     with a key (the reported case: /help then Ctrl-O, then grow the window).
-     Ask notty to re-read the tty size every 300ms; if notty still disagrees
-     with the kernel after that, rebuild the terminal so it cannot stay on the
-     old size. *)
-  let now0 = Unix.gettimeofday () in
-  if t.running && now0 >= t.next_size_probe then begin
-    t.next_size_probe <- now0 +. 0.3;
-    (match tty_winsize () with
-     | Some actual when resize_is_new ~seen:t.last_size actual ->
-       let reported = Notty_unix.Term.size t.term in
-       if reported <> actual then begin
-         log_resize
-           (Printf.sprintf "tty %dx%d != notty %dx%d" (fst actual) (snd actual)
-              (fst reported) (snd reported));
-         if not t.turn_active then begin
-           (* A stranded SIGWINCH leaves notty on the old size forever; a
-              fresh terminal re-reads the tty and the next frame is right. *)
-           (try Notty_unix.Term.release t.term with _ -> ());
-           t.term <- Notty_unix.Term.create ~mouse:true ~bpaste:true ();
-           changed := true;
-           t.resize_until <- now0 +. 0.5;
-           log_resize "rebuilt terminal";
-           Option.iter (fun f -> f ()) t.on_resize
-         end else
-           (try Unix.kill (Unix.getpid ()) Sys.sigwinch with _ -> ())
-       end else
-         log_resize
-           (Printf.sprintf "probe tty=%dx%d notty agrees" (fst actual)
-              (snd actual))
-     | _ -> ())
-  end;
   let read_fd, _ = Notty_unix.Term.fds t.term in
   let ready =
     if t.running && not (Notty_unix.Term.pending t.term) then
@@ -3949,28 +3808,13 @@ let pump (t : t) ~(tick : t -> unit) =
       changed := true;
       t.running <- false
     | `Resize dim ->
-      let fresh = resize_is_new ~seen:t.last_size dim in
+      changed := true;
+      t.resize_until <- Unix.gettimeofday () +. 0.5;
       log_resize
-        (Printf.sprintf "resize %dx%d last=%s fresh=%b" (fst dim) (snd dim)
-           (match t.last_size with
-            | Some (w, h) -> Printf.sprintf "%dx%d" w h
-            | None -> "none")
-           fresh);
-      if fresh then begin
-        changed := true;
-        t.resize_until <- Unix.gettimeofday () +. 0.8;
-        t.direct_paint_pending <- true;
-        if hard_rebuild () && not t.turn_active then begin
-          (try Notty_unix.Term.release t.term with _ -> ());
-          t.term <- Notty_unix.Term.create ~mouse:true ~bpaste:true ();
-          log_resize "forced rebuild"
-        end;
-        Option.iter (fun f -> f ()) t.on_resize
-      end
+        (Printf.sprintf "resize %dx%d" (fst dim) (snd dim));
+      Option.iter (fun f -> f ()) t.on_resize
     | `Key (k, mods) ->
       changed := true;
-      let dw, dh = Notty_unix.Term.size t.term in
-      log_resize (Printf.sprintf "key size=%dx%d" dw dh);
       (match t.picker with
        | Some p ->
          (match k with

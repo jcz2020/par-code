@@ -11,17 +11,13 @@
 - **A tap is a tap again**: with the default `mouse_drag=select`, a press only
   starts a tentative selection; a release without movement becomes the click
   that expands `tap to expand` or a tool row, while a real drag still copies. (#52)
-- **Resize repaints on its own**: the frame signature includes the terminal
-  size and a resize keeps repainting for half a second. Because macOS can drop
-  the SIGWINCH around a key (the `/help` + Ctrl-O case), the reader also asks
-  notty to re-read the tty size every 300ms; an unchanged size never repaints,
-  and if notty still disagrees with the kernel winsize the reader rebuilds the
-  terminal once so it cannot stay on the old size. The first frame after a
-  resize is also written straight to fd 1 with a raw `Unix.write`, logging the
-  accepted byte count, so a successful paint that never reaches the pty is
-  visible in the trace.
-  Set `PAR_TUI_RESIZE_LOG=<path>` to trace probe / Resize / frame / paint /
-  rebuild. (#49)
+- **A resize no longer leaves the old frame on macOS**: a key whose frame
+  painted nothing (`/help` then Ctrl-O) could leave the pty's output stopped,
+  so later frames were accepted but never reached the terminal. Every paint
+  now resumes output with `tcflow(TCOON)` first; the frame signature carries
+  the terminal size and a resize keeps repainting briefly. Set
+  `PAR_TUI_RESIZE_LOG=<path>` to trace render/paint while diagnosing a
+  terminal. (#49)
 - **An upgrade replaces the whole package**: the archive's `par` and bundled
   `libsqlite3`/`libgmp` install as one transaction with a smoke test; any
   failure restores the old files. `update --uninstall` removes the same list. (#47)
