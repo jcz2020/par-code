@@ -3402,7 +3402,15 @@ let write_all_fd fd s =
   in
   go 0
 
+(* v0.18.11 (#49): after a key whose frame produced no bytes, macOS has been
+   seen to leave the pty's output stopped; every later write is accepted but
+   the master reads nothing until another input event. TCOON is a no-op on a
+   healthy pty and resumes a stopped one. *)
+let resume_output () =
+  (try Unix.tcflow Unix.stdout Unix.TCOON with _ -> ())
+
 let render (t : t) =
+  resume_output ();
   t.last_sig <- frame_sig t;
   (* v0.15.4: a SIGWINCH arriving mid-write interrupts the terminal write, and
      any frame-building fault is just a lost frame. Neither is worth the
