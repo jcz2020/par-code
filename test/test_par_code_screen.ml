@@ -617,6 +617,16 @@ let picker_title_fits_the_box () =
   Alcotest.(check bool) "a long filter falls back to the title" true
     (Par_code_text.text_width filtered <= 18)
 
+let command_lines_are_recognized () =
+  Alcotest.(check bool) "known command" true
+    (Par_code_screen.is_command_line "/model");
+  Alcotest.(check bool) "command with an argument" true
+    (Par_code_screen.is_command_line "  /model  x");
+  Alcotest.(check bool) "plain text" false
+    (Par_code_screen.is_command_line "hello");
+  Alcotest.(check bool) "unknown slash text" false
+    (Par_code_screen.is_command_line "/not-a-command")
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -701,6 +711,7 @@ let () =
         ; Alcotest.test_case "mouse_release" `Quick click_needs_movement
         ; Alcotest.test_case "picker_footer" `Quick picker_footer_shrinks
         ; Alcotest.test_case "picker_title" `Quick picker_title_fits_the_box
+        ; Alcotest.test_case "command_lines" `Quick command_lines_are_recognized
         ] )
     ; ( "history",
         [ Alcotest.test_case "navigation_steps" `Quick history_navigation_steps

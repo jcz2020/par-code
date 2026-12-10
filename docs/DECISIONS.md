@@ -3810,3 +3810,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_upgrade.ml|.mli`、`bin/main.ml`、`test/test_par_code.ml`、`test/integration/cli/update_cache_test.sh`、`test/integration/lib/harness.sh`、`test/integration/repl/path_space_test.sh`；cache 文件字段未变。
 
 **回退方式**: 回退本提交；已安装的旧布局无需迁移，卸载回到只删主二进制。
+
+## [2026-12-10] 回合中输入的 slash 命令延迟到回合结束执行
+
+**Tag**: Fix
+
+**变更前**: 回合进行中 `turn_active` 时，Enter 一律进 `queue_prompt`；工具边界或收尾时 `take_queued` 的行全部 `Runtime.steer` 进会话。用户在一轮回答进行中输入 `/model`，它会被当成用户消息发给模型，而不是执行命令。
+
+**变更后**: `is_command_line` 用 `Par_code_ui.commands` 判断首 token；回合中命中命令的行进 `queue_line`/`pending_lines`，不显示为待发消息。回合结束后 `read_line` 直接返回这些行，REPL 照常分发（`/model` 正常弹 picker）。`deliver_or_defer` 仍在工具边界与收尾兜底，未知 `/text` 保持普通输入。
+
+**原因**: slash 命令不是对话内容；把它 steer 给模型既浪费一轮，又让用户以为命令失效。延迟执行保留了“回合中可以先打字”的体验，同时不改变命令语义。
+
+**影响范围**: `lib/par_code_screen.ml|.mli`、`lib/par_code_repl.ml`、`test/test_par_code_screen.ml`、`CHANGES.md`、`lib/AGENTS.md`；无存储变化。
+
+**回退方式**: 回退本提交，回合中的输入回到 `queue_prompt` 并由 `Runtime.steer` 投递。

@@ -304,6 +304,9 @@ type t = {
      runtime as soon as the next tool boundary (or the end of the turn) comes. *)
   mutable turn_active : bool;
   mutable queued : string list;
+  (* v0.18.12: slash commands typed during a turn are not model messages; they
+     wait here and are handed to the next idle read as if just typed. *)
+  mutable pending_lines : string list;
   (* v0.15.4: the last frame we actually painted. The idle loop wakes every
      50ms; repainting an unchanged frame made the TUI flicker on a phone, so a
      render only happens when this signature changes. *)
@@ -394,6 +397,7 @@ let create () : t =
     view = None;
     turn_active = false;
     queued = [];
+    pending_lines = [];
     last_sig = "";
     resize_until = 0.0;
     last_render_error = "";
@@ -1458,6 +1462,19 @@ let take_queued (t : t) : string list =
   let q = t.queued in
   t.queued <- [];
   q
+
+(* v0.18.12: a command typed during a turn is kept for the idle reader
+   instead of being steered into the conversation. *)
+let queue_line (t : t) (line : string) =
+  if String.trim line <> "" then t.pending_lines <- t.pending_lines @ [ line ]
+
+(* v0.18.12: a line starting with a known slash command is not a model
+   message when typed mid-turn; it waits for the idle reader. *)
+let is_command_line (line : string) : bool =
+  match String.split_on_char ' ' (String.trim line) with
+  | cmd :: _ ->
+    cmd <> "" && List.exists (fun (c, _) -> c = cmd) Par_code_ui.commands
+  | [] -> false
 
 let withdraw_queued (t : t) : string option =
   match List.rev t.queued with
@@ -3155,7 +3172,8 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
           t.running <- false;
           t.submitted <- None;
           note_turn_interrupt t
-        end else queue_prompt t expanded
+        end else if is_command_line expanded then queue_line t expanded
+        else queue_prompt t expanded
       end
     | `Enter ->
       let line = t.input in
@@ -3903,6 +3921,12 @@ let read_line (t : t) ~(prompt : string) : string option =
   let rec loop () =
     if not t.running then None
     else
+      match t.pending_lines with
+      | line :: rest ->
+        t.pending_lines <- rest;
+        history_push t line;
+        Some line
+      | [] ->
       match t.submitted with
       | Some line ->
         t.editing <- false;

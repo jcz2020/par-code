@@ -224,6 +224,13 @@ val queue_prompt : t -> string -> unit
 val take_queued : t -> string list
 (** Remove and return every queued prompt, oldest first. *)
 
+val queue_line : t -> string -> unit
+(** v0.18.12: hold a slash command typed during a turn for the next idle
+    read; it is never steered into the conversation as a model message. *)
+
+val is_command_line : string -> bool
+(** v0.18.12: true when the first token is a known slash command. *)
+
 val withdraw_queued : t -> string option
 (** Remove and return the newest queued prompt (Ctrl-U). *)
 

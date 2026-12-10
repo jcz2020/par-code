@@ -467,6 +467,20 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         | _ -> ()) ()
   in
   let on_tool_event_base = make_tool_event ~rt () in
+  (* v0.18.12: a slash command typed during a turn must not be steered into
+     the conversation as a user message. Hold it for the idle reader; only
+     ordinary text goes to the runtime. *)
+  let is_command_line line =
+    match String.split_on_char ' ' (String.trim line) with
+    | cmd :: _ ->
+      cmd <> "" && List.exists (fun (c, _) -> c = cmd) Par_code_ui.commands
+    | [] -> false
+  in
+  let deliver_or_defer lines =
+    let cmds, msgs = List.partition is_command_line lines in
+    List.iter (Par_code_screen.queue_line screen) cmds;
+    List.iter (Runtime.steer rt) msgs
+  in
   (* v0.15.6: a tool boundary is the cheapest point to hand queued prompts to
      the runtime: the engine drains steering at the start of the next loop, and
      the screen no longer needs to know about the runtime. *)
@@ -474,7 +488,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     on_tool_event_base ev;
     (match ev with
      | Types.Tool_invoked _ | Types.Tool_completed _ | Types.Tool_failed _ ->
-       List.iter (Runtime.steer rt) (Par_code_screen.take_queued screen)
+       deliver_or_defer (Par_code_screen.take_queued screen)
      | _ -> ())
   in
   (* Replaying the winning candidate's events must render them (and feed the
@@ -1136,7 +1150,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   let rec deliver_queued_turns (fuel : int) : unit =
     if fuel > 0 then begin
       let local = Par_code_screen.take_queued screen in
-      List.iter (Runtime.steer rt) local;
+      deliver_or_defer local;
       match Runtime.drain_steering rt with
       | [] -> ()
       | msgs ->
