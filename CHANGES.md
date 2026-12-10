@@ -1,6 +1,6 @@
 # CHANGES
 
-## v0.18.12 — Commands typed during a turn wait for idle (unreleased 2026-12-10)
+## v0.18.12 — Settings apply during a turn (released 2026-12-10)
 
 - **Settings apply immediately during a turn**: `/model` (picker or
   `/model <name>`) and `/verbosity` run while a turn is streaming, the way
