@@ -1,6 +1,6 @@
 # CHANGES
 
-## v0.18.11 — Narrow-window TUI and whole-package upgrades (unreleased 2026-12-09)
+## v0.18.11 — Narrow-window TUI and whole-package upgrades (released 2026-12-10)
 
 - **The chrome degrades instead of clipping**: the status bar drops fields in
   value order, ellipsizes the model and keeps a complete `build`/`plan` down to
