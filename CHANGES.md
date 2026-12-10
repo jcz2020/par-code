@@ -1,12 +1,16 @@
 # CHANGES
 
-## v0.18.13 — Model picker works without a listing route (unreleased 2026-12-10)
+## v0.18.13 — Model picker works without a listing route (released 2026-12-10)
 
+- **The composer box closes**: the input's top border gains its right corner and
+the rule below ends in a corner too, so the composer reads as a framed box on
+wide and narrow terminals alike.
 - **`/model` no longer dead-ends when the provider cannot list models**: the
   picker always opens (current model plus any configured ones) and lets you
   type a model name and press Enter; the listing attempt is bounded to 1.5s
   (0.8s mid-turn). Previously an endpoint without `/models` produced only a
-  warning and no way forward.
+  warning and no way forward, and typing `/model` during a turn was queued to
+the model as an ordinary message.
 - **A forked session is listed immediately**: `par session list` now starts
   from `conversations` and left-joins events, so a fork (which copies the
   conversation and writes no events) appears with `0` events instead of
