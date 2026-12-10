@@ -2955,21 +2955,24 @@ let frame (t : t) : Notty.image =
   let composer =
     if composer_h = 0 then I.empty
     else
+      let border_w = Stdlib.max 1 (w - 1) in
       let top = "╭─ " in
-      let label = t.composer_label in
+      let label =
+        truncate_to_width ~width:(Stdlib.max 0 (border_w - 5)) t.composer_label
+      in
       let label_attr =
         if String.starts_with ~prefix:"plan" label then A.(fg yellow ++ st bold)
         else A.(fg green ++ st bold)
       in
       let rest = " " in
       let used = text_width (top ^ label ^ rest) in
-      let pad = Stdlib.max 0 (w - used) in
-      I.hsnap ~align:`Left w
+      let pad = Stdlib.max 0 (border_w - used - 1) in
+      I.hsnap ~align:`Left border_w
         (I.hcat
            [ I.string A.(fg lightblack) top
            ; I.string label_attr (sanitize_text label)
            ; I.string A.(fg lightblack)
-               (rest ^ String.concat "" (List.init pad (fun _ -> "─"))) ])
+               (rest ^ String.concat "" (List.init pad (fun _ -> "─")) ^ "╮") ])
   in
   (* The composer's top border opens the box; the rule below the input closes
      it, so the input sits inside the frame instead of floating under a rule. *)
@@ -2977,9 +2980,12 @@ let frame (t : t) : Notty.image =
     if not rule_visible then I.empty
     else if composer_h = 0 then rule
     else
-      I.hsnap ~align:`Left w
+      let border_w = Stdlib.max 1 (w - 1) in
+      I.hsnap ~align:`Left border_w
         (I.string A.(fg lightblack)
-           ("\xe2\x95\xb0" ^ String.concat "" (List.init w (fun _ -> "\xe2\x94\x80"))))
+           ("\xe2\x95\xb0"
+            ^ String.concat "" (List.init (Stdlib.max 0 (border_w - 2)) (fun _ -> "\xe2\x94\x80"))
+            ^ "\xe2\x95\xaf"))
   in
   header <-> I.vsnap ~align:`Top body_h body <-> composer <-> I.vcat menu_rows
   <-> I.vcat queue_rows
