@@ -3383,6 +3383,7 @@ let resize_hard () = Sys.getenv_opt "PAR_TUI_RESIZE_HARD"
 let hard_tty () = (match resize_hard () with Some ("1" | "tty") -> true | _ -> false)
 let hard_toggle () =
   (match resize_hard () with Some ("1" | "toggle") -> true | _ -> false)
+let hard_rebuild () = resize_hard () = Some "rebuild"
 
 let tty_name () =
   if Unix.isatty Unix.stdout then
@@ -3951,6 +3952,11 @@ let pump (t : t) ~(tick : t -> unit) =
         changed := true;
         t.resize_until <- Unix.gettimeofday () +. 0.8;
         t.direct_paint_pending <- true;
+        if hard_rebuild () && not t.turn_active then begin
+          (try Notty_unix.Term.release t.term with _ -> ());
+          t.term <- Notty_unix.Term.create ~mouse:true ~bpaste:true ();
+          log_resize "forced rebuild"
+        end;
         Option.iter (fun f -> f ()) t.on_resize
       end
     | `Key (k, mods) ->
