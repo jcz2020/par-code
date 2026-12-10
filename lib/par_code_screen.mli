@@ -212,6 +212,10 @@ val set_status : t -> string -> unit
 val set_resize_hook : t -> (unit -> unit) option -> unit
 (** Rebuild width-dependent chrome after the terminal resizes. *)
 
+val set_command_hook : t -> (string -> bool) option -> unit
+(** v0.18.12: handle a slash command typed during a turn immediately. The hook
+    returns true when it ran the command; false leaves it for the idle reader. *)
+
 val set_turn_active : t -> bool -> unit
 (** v0.15.6: mark a turn as running. While it is, the input line stays
     editable and Enter queues the line instead of submitting to the REPL

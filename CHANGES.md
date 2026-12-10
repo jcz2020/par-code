@@ -2,10 +2,11 @@
 
 ## v0.18.12 — Commands typed during a turn wait for idle (unreleased 2026-12-10)
 
-- **A slash command typed while a turn is running is no longer sent to the
-  model**: `/model`, `/sessions` and the rest are held for the idle reader and
-  run as soon as the turn ends, instead of being steered into the conversation
-  as a user message. Unknown `/text` is still ordinary input.
+- **Settings apply immediately during a turn**: `/model` (picker or
+  `/model <name>`) and `/verbosity` run while a turn is streaming, the way
+  Claude Code runs `/model`. Other slash commands are still held for the idle
+  reader after the turn (never steered in as messages), and ordinary text
+  still queues as a message.
 
 ## v0.18.11 — Narrow-window TUI and whole-package upgrades (released 2026-12-10)
 

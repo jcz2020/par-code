@@ -258,6 +258,10 @@ type t = {
   mutable last_ctrl_c : float option;
   (* Width-dependent chrome is rebuilt after SIGWINCH. *)
   mutable on_resize : (unit -> unit) option;
+  (* v0.18.12: setting commands that may run in the middle of a turn. The hook
+     returns true when it handled the line; false falls back to the deferred
+     command queue. *)
+  mutable on_command : (string -> bool) option;
   (* A terminal can deliver an escape sequence in several writes; when notty
      has already turned the leading ESC into a key, the rest arrives as text
      ([<65;83;39M for a mouse wheel). These two fields let the key handler
@@ -378,6 +382,7 @@ let create () : t =
     editing = false;
     last_ctrl_c = None;
     on_resize = None;
+    on_command = None;
     modal = None;
     modal_answer = None;
     modal_option_rows = [];
@@ -1447,6 +1452,9 @@ let end_line (t : t) =
 let set_status (t : t) (s : string) = t.status <- s
 
 let set_resize_hook (t : t) (f : (unit -> unit) option) = t.on_resize <- f
+
+let set_command_hook (t : t) (f : (string -> bool) option) =
+  t.on_command <- f
 
 (** v0.15.6: while a turn runs, the input line stays editable and Enter
     steers instead of submitting to the (idle) REPL reader. *)
@@ -3172,7 +3180,10 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
           t.running <- false;
           t.submitted <- None;
           note_turn_interrupt t
-        end else if is_command_line expanded then queue_line t expanded
+        end else if is_command_line expanded then
+          (match t.on_command with
+           | Some run when run expanded -> ()
+           | _ -> queue_line t expanded)
         else queue_prompt t expanded
       end
     | `Enter ->

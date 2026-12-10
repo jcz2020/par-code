@@ -54,6 +54,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
        | Some c -> c.Par_code_config.model
        | None -> "")
   in
+  (* v0.18.12: models listed once are reusable, so /model can open its picker
+     during a turn without waiting on the provider's listing route. *)
+  let models_cache = ref [] in
   (* v0.15.1: "ctx N%" in the status bar, refreshed with every prompt; the
      updater lives after [conv] is declared. *)
   let ctx_part = ref "" in
@@ -365,6 +368,109 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     (match loaded_cfg with
      | Some c -> c.Par_code_config.mouse_drag
      | None -> Par_code_config.default.mouse_drag);
+  (* v0.18.12: setting commands apply during a turn, the way Claude Code runs
+     /model and /effort immediately. Interactive pickers keep working because
+     the turn's ticker yields while the picker owns the frame. *)
+  let apply_model_now (m : string) : unit =
+    match Par_code_setup.set_model m with
+    | Error e -> Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
+    | Ok () ->
+      (match Par_code_config.load () with
+       | Some c -> Par_code_config.save { c with Par_code_config.model = m }
+       | None -> ());
+      model_name := m;
+      refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
+      Par_code_ui.render_success ui (Printf.sprintf "model \xe2\x86\x92 %s" m)
+  in
+  let verbosity_label = function
+    | `Minimal -> "minimal"
+    | `Normal -> "normal"
+    | `High -> "high"
+  in
+  let apply_verbosity_now (v : [ `Minimal | `Normal | `High ]) : unit =
+    verbosity := v;
+    Par_code_screen.set_verbosity screen v;
+    (match Par_code_config.load () with
+     | Some c ->
+       Par_code_config.save { c with Par_code_config.verbosity = verbosity_label v }
+     | None -> ());
+    refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
+    Par_code_ui.render_success ui
+      (Printf.sprintf "verbosity \xe2\x86\x92 %s" (verbosity_label v))
+  in
+  let immediate_command (line : string) : bool =
+    let trimmed = String.trim line in
+    match String.split_on_char ' ' trimmed with
+    | "/model" :: rest ->
+      let arg = String.trim (String.concat " " rest) in
+      if arg <> "" then (apply_model_now arg; true)
+      else begin
+        let models =
+          let cached =
+            if !models_cache <> [] then !models_cache
+            else
+              match loaded_cfg with
+              | Some c -> c.Par_code_config.models
+              | None -> []
+          in
+          if cached <> [] then cached
+          else
+            match Par_code_setup.clock () with
+            | Some clock ->
+              (try
+                 match
+                   Eio.Time.with_timeout_exn clock 0.8 (fun () ->
+                       Runtime.list_models rt ())
+                 with
+                 | Ok (_ :: _ as l) -> l
+                 | _ -> []
+               with _ -> [])
+            | None ->
+              (match Runtime.list_models rt () with
+               | Ok (_ :: _ as l) -> l
+               | _ -> [])
+        in
+        if models <> [] then models_cache := models;
+        (match models with
+         | [] ->
+           Par_code_ui.render_warning ui
+             "[model] list not available during a turn; it will open after the turn";
+           false
+         | models ->
+           (match
+              Par_code_screen.pick screen ~title:"Model" ~items:models
+                ~initial:0
+            with
+            | Some m -> apply_model_now m
+            | None -> ());
+           true)
+      end
+    | "/verbosity" :: rest ->
+      let arg =
+        String.lowercase_ascii (String.trim (String.concat " " rest))
+      in
+      let next =
+        match arg with
+        | "minimal" -> Some `Minimal
+        | "normal" -> Some `Normal
+        | "high" -> Some `High
+        | "" ->
+          Some
+            (match !verbosity with
+             | `Minimal -> `Normal
+             | `Normal -> `High
+             | `High -> `Minimal)
+        | _ -> None
+      in
+      (match next with
+       | None ->
+         Par_code_ui.render_warning ui
+           "[verbosity] usage: /verbosity [minimal|normal|high]"
+       | Some v -> apply_verbosity_now v);
+      true
+    | _ -> false
+  in
+  Par_code_screen.set_command_hook screen (Some immediate_command);
   let ckpt_enabled = match loaded_cfg with Some c -> c.Par_code_config.checkpoint_enabled | None -> true in
   let ckpt_interval = match loaded_cfg with Some c -> c.Par_code_config.checkpoint_interval | None -> 10 in
   let ctx_budget = match loaded_cfg with Some c -> c.Par_code_config.context_budget_tokens | None -> 100000 in
@@ -1262,25 +1368,13 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    "[model] no list available (%s); add \"models\": [\"…\"] to ~/.par/config.json"
                    why)
             | models ->
+              models_cache := models;
               (match
                  Par_code_screen.pick screen ~title:"Model" ~items:models
                    ~initial:0
                with
                | None -> Par_code_ui.render_notice ui "[model] unchanged"
-               | Some m ->
-                 (match Par_code_setup.set_model m with
-                  | Error e ->
-                    Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
-                  | Ok () ->
-                    (match Par_code_config.load () with
-                     | Some c ->
-                       Par_code_config.save { c with Par_code_config.model = m }
-                     | None -> ());
-                    model_name := m;
-                    refresh_status screen
-                      ~tokens:!cost.Par_code_repl_io.total_tokens;
-                    Par_code_ui.render_success ui
-                      (Printf.sprintf "model \xe2\x86\x92 %s" m))));
+               | Some m -> apply_model_now m));
            loop ()
          | "/sessions" ->
            (match Par_code_session.list_sessions ~limit:20 with
@@ -1390,11 +1484,6 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              let n = String.length "/verbosity" in
              String.trim (String.sub trimmed n (String.length trimmed - n))
            in
-           let label = function
-             | `Minimal -> "minimal"
-             | `Normal -> "normal"
-             | `High -> "high"
-           in
            let next =
              match String.lowercase_ascii arg with
              | "minimal" -> Some `Minimal
@@ -1412,16 +1501,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             | None ->
               Par_code_ui.render_warning ui
                 "[verbosity] usage: /verbosity [minimal|normal|high]"
-            | Some v ->
-              verbosity := v;
-              Par_code_screen.set_verbosity screen v;
-              (match Par_code_config.load () with
-               | Some c ->
-                 Par_code_config.save
-                   { c with Par_code_config.verbosity = label v }
-               | None -> ());
-              Par_code_ui.render_success ui
-                (Printf.sprintf "verbosity \xe2\x86\x92 %s" (label v)));
+            | Some v -> apply_verbosity_now v);
            loop ()
          | "/health" -> format_health ui (Runtime.health rt)
          | "/reset" -> conv := None; Par_code_ui.render_notice ui "[conversation reset]"
