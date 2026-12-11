@@ -133,6 +133,76 @@ let test_in_tail_pairs_preserved () =
   Alcotest.(check bool) "tool result follows assistant"
     ((List.nth tail 1).role = Tool) true
 
+let test_with_summary_appends_one_message () =
+  let msgs = [ user_msg (); assistant_msg () ] in
+  let out = Par_code_context.with_summary (conv msgs) ~summary:"kept-for-later" in
+  Alcotest.(check int) "one summary appended" 3 (List.length out.messages);
+  match List.nth out.messages 2 with
+  | { role = System;
+      content_blocks = [ Text_block { text; _ } ]; _ } ->
+    Alcotest.(check bool) "summary marker" true
+      (String.starts_with ~prefix:"[Session context summary]" text)
+  | _ -> Alcotest.fail "last message is not a summary System message"
+
+let test_merge_lenient_after_engine_decoration () =
+  let a = user_msg () and b = user_msg () in
+  let summary = Par_code_context.summary_message "s" in
+  let decorated =
+    { summary with
+      content_blocks =
+        [ Text_block { text = "[Session context summary]\ns\n## Bash tool";
+                       cache_control = None } ] }
+  in
+  let new1 = assistant_msg () in
+  let full = conv [ a; b ] in
+  let compacted = conv [ a; summary ] in
+  let returned = conv [ a; decorated; new1 ] in
+  let strict =
+    Par_code_context.merge_after_compaction ~strict:true ~full ~compacted
+      ~returned
+  in
+  Alcotest.(check int) "strict tolerates engine decoration" 3
+    (List.length strict.messages);
+  Alcotest.(check bool) "tail is kept" true
+    (List.nth strict.messages 2 == new1)
+
+let test_merge_keeps_full_history () =
+  let a = user_msg () and b = user_msg () in
+  let c = user_msg () and d = user_msg () in
+  let n1 = assistant_msg () and n2 = tool_msg ~tcid:"t" ~content:"r" () in
+  let full = conv [ a; b; c; d ] in
+  let compacted = conv [ a; b ] in
+  let returned =
+    { messages = [ a; b; n1; n2 ];
+      metadata = [ ("turn_count", `Int 9) ] }
+  in
+  let merged =
+    Par_code_context.merge_after_compaction ~strict:true ~full ~compacted
+      ~returned
+  in
+  Alcotest.(check int) "full + delta" 6 (List.length merged.messages);
+  Alcotest.(check bool) "original prefix preserved" true
+    (List.nth merged.messages 0 == a && List.nth merged.messages 3 == d);
+  Alcotest.(check bool) "new tail appended" true
+    (List.nth merged.messages 4 == n1 && List.nth merged.messages 5 == n2);
+  Alcotest.(check string) "metadata from returned"
+    "9"
+    (match List.assoc_opt "turn_count" merged.metadata with
+     | Some (`Int n) -> string_of_int n
+     | _ -> "")
+
+let test_merge_rejects_non_extension () =
+  let a = user_msg () and b = user_msg () in
+  let full = conv [ a; b; user_msg () ] in
+  let compacted = conv [ assistant_msg (); tool_msg ~tcid:"x" ~content:"y" () ] in
+  let returned = conv [ user_msg (); user_msg (); user_msg () ] in
+  let merged =
+    Par_code_context.merge_after_compaction ~strict:true ~full ~compacted
+      ~returned
+  in
+  Alcotest.(check int) "archive kept unchanged" 3
+    (List.length merged.messages)
+
 let () =
   Alcotest.run "par_code_context"
     [ "compact_orphans", [
@@ -146,4 +216,14 @@ let () =
           `Quick test_parallel_batch_orphans_dropped;
         Alcotest.test_case "in-tail pairs preserved"
           `Quick test_in_tail_pairs_preserved;
+      ];
+      "merge_history", [
+        Alcotest.test_case "summary appended"
+          `Quick test_with_summary_appends_one_message;
+        Alcotest.test_case "full history kept"
+          `Quick test_merge_keeps_full_history;
+        Alcotest.test_case "lenient after decoration"
+          `Quick test_merge_lenient_after_engine_decoration;
+        Alcotest.test_case "non-extension rejected"
+          `Quick test_merge_rejects_non_extension;
       ] ]

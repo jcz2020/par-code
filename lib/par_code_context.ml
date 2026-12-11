@@ -4,12 +4,14 @@
  * conversation exceeds the token budget, older messages are replaced with a
  * checkpoint summary while the most recent messages are kept verbatim.
  *
+ * v0.19.0: compaction produces a *copy* for the model. The host persists the
+ * full conversation and merges the new tail back after the turn, so the
+ * archive never loses the messages that were compacted away.
+ *
  * No tokenizer dependency — the heuristic is deliberately conservative
- * (compacts early). A real tokenizer can replace this in v0.5.0+. *)
+ * (compacts early). A real tokenizer can replace this in a later version. *)
 
 open Par.Types
-
-let ui_notice msg = Par_code_ui.render_notice (Par_code_ui.create_backend ()) msg
 
 (* -------------------------------------------------------------------------- *)
 (* Token estimation                                                          *)
@@ -83,6 +85,8 @@ let make_summary_message (summary : string) : message =
     tool_call_id = None;
     name = None }
 
+let summary_message = make_summary_message
+
 let compact (conv : conversation) ~budget_tokens ~summary
     ?(keep_recent = 8) () : conversation =
   let estimated = token_estimate conv in
@@ -126,6 +130,45 @@ let compact (conv : conversation) ~budget_tokens ~summary
       let summary_msg = make_summary_message summary in
       { conv with messages = first :: summary_msg :: recent }
 
-let compaction_notice ~turn ~before_tokens ~after_tokens : unit =
-  ui_notice (Printf.sprintf "[context compacted at turn %d — ~%dk → ~%dk tokens]"
-    turn (before_tokens / 1000) (after_tokens / 1000))
+(** Record that compaction happened without touching the history. The
+    summary is appended to the full conversation so a later reader can see
+    why a later turn's context differed from the archive. *)
+let with_summary (conv : conversation) ~(summary : string) : conversation =
+  { conv with messages = conv.messages @ [ make_summary_message summary ] }
+
+let rec drop n xs =
+  if n <= 0 then xs
+  else match xs with [] -> [] | _ :: rest -> drop (n - 1) rest
+
+let message_shape (m : message) =
+  ( m.role,
+    m.tool_call_id,
+    Option.map List.length m.tool_calls,
+    List.length m.content_blocks )
+
+let rec list_prefix_shape xs ys =
+  match xs with
+  | [] -> true
+  | m :: rest ->
+    (match ys with
+     | n :: tail -> message_shape m = message_shape n && list_prefix_shape rest tail
+     | [] -> false)
+
+(** [merge_after_compaction ~strict ~full ~compacted ~returned] appends the
+    messages the engine added after the compacted input to the full
+    conversation. The compacted prefix (including its summary) is deliberately
+    not copied: the archive keeps the original history plus a v0.19.0 summary
+    entry. [strict] compares the prefix by shape (role, tool-call count, block
+    count) because the engine decorates system text with tool docs before a
+    turn; it still refuses a conversation that does not start with the
+    compacted messages. *)
+let merge_after_compaction ~(strict : bool) ~(full : conversation)
+    ~(compacted : conversation) ~(returned : conversation) : conversation =
+  let kept = List.length compacted.messages in
+  if kept <= 0 || List.length returned.messages < kept then
+    { full with metadata = returned.metadata }
+  else if strict && not (list_prefix_shape compacted.messages returned.messages) then
+    { full with metadata = returned.metadata }
+  else
+    let delta = drop kept returned.messages in
+    { returned with messages = full.messages @ delta }

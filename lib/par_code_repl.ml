@@ -720,6 +720,13 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 invoke so a max-mode batch or a retry inside the turn counts. *)
              let cost_before_turn = !cost.total_tokens in
             (try
+              let invoke_conversation = ref !conv in
+              let compacted_input = ref None in
+              let non_destructive_compaction =
+                match Sys.getenv_opt "PAR_COMPACT_NON_DESTRUCTIVE" with
+                | Some "0" | Some "false" -> false
+                | _ -> true
+              in
               (match !conv with
               | Some c ->
                 let estimated = Par_code_context.token_estimate c in
@@ -734,9 +741,15 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   let compacted = Par_code_context.compact c ~budget_tokens:ctx_budget ~summary () in
                   let after = Par_code_context.token_estimate compacted in
                   if after < estimated then begin
-                    Par_code_context.compaction_notice ~turn:!turn_count
-                      ~before_tokens:estimated ~after_tokens:after;
-                    conv := Some compacted
+                    Par_code_ui.render_notice ui
+                      (Printf.sprintf
+                         "[context compacted at turn %d \xe2\x80\x94 ~%dk \xe2\x86\x92 ~%dk tokens]"
+                         !turn_count (estimated / 1000) (after / 1000));
+                    invoke_conversation := Some compacted;
+                    if non_destructive_compaction then begin
+                      compacted_input := Some compacted;
+                      conv := Some (Par_code_context.with_summary c ~summary)
+                    end else conv := Some compacted
                   end
                 end
               | None -> ());
@@ -828,7 +841,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                         Runtime.invoke rt
                           ~agent_id:(Par_code_mode.agent_id_for !Par_code_mode.current)
                           ~message:msg
-                          ?conversation:!conv
+                          ?conversation:!invoke_conversation
                           ~on_tool_event
                           ~on_chunk:(Some stream_cb)
                           ~enable_handoff:true
@@ -858,7 +871,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                             (fun () ->
                                Par_code_max_mode.run_candidates ~rt
                                  ~agent_id:Par_code_max_mode.candidate_agent_id
-                                 ~message ?conversation:!conv
+                                 ~message ?conversation:!invoke_conversation
                                  ?system_prompt_appendix:combined_appendix ~n
                                  ~cancellation_token:turn_token
                                  ~on_candidate_done:(fun i ok ->
@@ -878,7 +891,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                           if Par.Cancellation.is_cancelled turn_token then
                             Error
                               ( Types.Cancelled Types.User_cancelled
-                              , (match !conv with
+                              , (match !invoke_conversation with
                                  | Some c -> c
                                  | None -> { Types.messages = []; metadata = [] }) )
                           else begin
@@ -986,12 +999,15 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                                  }
                              end
                            | Par_code_selector.Execute ->
-                             conv :=
-                               Some
-                                 (Par_code_payload.sanitize
-                                    (Par_code_max_mode.restore_user_message
-                                       ~original:message
-                                       winner.Par_code_max_mode.conversation));
+                             let winner_conv =
+                               Par_code_payload.sanitize
+                                 (Par_code_max_mode.restore_user_message
+                                    ~original:message
+                                    winner.Par_code_max_mode.conversation)
+                             in
+                             invoke_conversation := Some winner_conv;
+                             if !compacted_input = None then
+                               conv := Some winner_conv;
                              let plan = choice.Par_code_selector.plan in
                              Par_code_ui.render_notice ui
                                "[max mode] executing the selected approach";
@@ -1004,6 +1020,15 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    must commit its tool block, otherwise the rows stay unfolded
                    on screen until the next message. *)
                 Par_code_ui.flush_tool_block ();
+               let finish_conversation ?(strict = true)
+                   (returned : Types.conversation) =
+                 let returned = Par_code_payload.sanitize returned in
+                 match !compacted_input, !conv with
+                 | Some compacted, Some full ->
+                   Par_code_context.merge_after_compaction ~strict ~full
+                     ~compacted ~returned
+                 | _ -> returned
+               in
                 (match invoke_result with
                 | Error (Types.Cancelled reason, recovered_conv) ->
                    turn_cancelled := true;
@@ -1011,7 +1036,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                       keeps the user's message, so there is something to
                       save. An empty conversation still mints no session. *)
                    if recovered_conv.Types.messages <> [] then begin
-                     conv := Some (Par_code_payload.sanitize recovered_conv);
+                     conv := Some (finish_conversation recovered_conv);
                      Par_code_ui.flush_markdown ui;
                      incr turn_count;
                      save_conv ()
@@ -1038,7 +1063,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   doom_abort := false; doom_force_judge := false;
                   cancel_pending := false
                 | Error (e, recovered_conv) ->
-                   conv := Some (Par_code_payload.sanitize recovered_conv);
+                   conv := Some (finish_conversation recovered_conv);
                   (match e with
                    | Types.Invalid_input s
                      when String.length s > 0 && s.[0] = '{' ->
@@ -1059,7 +1084,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                     Par_code_ui.render_error ui (Par_code_setup.error_to_string e);
                  save_conv ()
               | Ok { Types.response = resp; conversation = returned_conv; _ } ->
-                 conv := Some (Par_code_payload.sanitize returned_conv);
+                 conv := Some (finish_conversation returned_conv);
                  if !stream_cancelled then begin
                    turn_cancelled := true;
                    Par_code_ui.flush_markdown ui;
