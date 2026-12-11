@@ -36,17 +36,6 @@ let add (pattern : string) : unit =
   close_out oc;
   Sys.rename tmp path
 
-let matches (patterns : string list) (cmd : string) : bool =
-  List.exists (fun pat ->
-    if String.length pat > 0 && pat.[String.length pat - 1] = '*' then
-      let prefix = String.sub pat 0 (String.length pat - 1) in
-      String.length cmd >= String.length prefix &&
-      String.sub cmd 0 (String.length prefix) = prefix
-    else
-      String.length cmd >= String.length pat &&
-      String.sub cmd 0 (String.length pat) = pat
-  ) patterns
-
 type class_ =
   | In_project
   | External_path of string list
@@ -98,17 +87,111 @@ let extract_shell_string_args argv =
   done;
   !result
 
+let string_ends_with ~suffix s =
+  let ls = String.length s and lx = String.length suffix in
+  ls >= lx && String.sub s (ls - lx) lx = suffix
+
+let string_has_shell_meta s =
+  String.contains s '$' || String.contains s '~' || String.contains s '`'
+
+let sensitive_basenames =
+  [ ".env"; ".env.local"; ".env.development"; ".env.production";
+    "id_rsa"; "id_ed25519"; "id_ecdsa"; ".git-credentials"; ".netrc" ]
+
+let sensitive_suffixes = [ ".pem"; ".key"; ".p12"; ".pfx"; ".kdbx" ]
+
+let sensitive_components = [ ".ssh"; ".aws"; ".gnupg" ]
+
+(** True for files a model must not read through a silent bash command:
+    dotenv files, private keys and certificate/keystore suffixes, plus the
+    conventional secret directories. `.env.example` is intentionally not
+    listed: templates carry no secrets. *)
+let is_sensitive_path p =
+  let base = Filename.basename p in
+  let parts = String.split_on_char '/' p in
+  List.mem base sensitive_basenames
+  || List.exists (fun suffix -> string_ends_with ~suffix base) sensitive_suffixes
+  || List.exists (fun component -> List.mem component parts) sensitive_components
+
+let flag_value a =
+  if String.length a > 1 && a.[0] = '-' then
+    match String.index_opt a '=' with
+    | Some i when i + 1 < String.length a ->
+      Some (String.sub a (i + 1) (String.length a - i - 1))
+    | _ -> None
+  else None
+
+(** Path-like tokens, including the value of [--flag=value] options (for
+    example [git diff --no-index=/outside] and [--output=/tmp/log]). *)
+let path_candidates argv =
+  let out = ref [] in
+  List.iter
+    (fun a ->
+       if looks_like_path a || is_sensitive_path a then out := a :: !out;
+       match flag_value a with
+       | Some v when looks_like_path v || is_sensitive_path v ->
+         out := v :: !out
+       | _ -> ())
+    argv;
+  List.rev !out
+
+let inspect_commands =
+  [ "ls"; "cat"; "head"; "tail"; "grep"; "find"; "wc"; "diff";
+    "stat"; "file"; "du"; "df"; "which"; "pwd"; "echo"; "date";
+    "whoami"; "hostname"; "uname"; "uptime" ]
+
+let always_ask_commands =
+  [ "env"; "printenv"; "ps"; "top"; "sudo"; "su"; "doas"; "xargs";
+    "kill"; "pkill"; "killall"; "crontab"; "systemctl"; "service";
+    "launchctl"; "docker"; "podman"; "kubectl"; "helm"; "gh" ]
+
+let shell_interpreters =
+  [ "sh"; "bash"; "zsh"; "dash"; "fish"; "python"; "python3";
+    "node"; "ruby"; "perl"; "pwsh" ]
+
+let git_read_subcommands =
+  [ "status"; "log"; "diff"; "show"; "branch"; "tag"; "remote" ]
+
+let is_git_read argv =
+  match argv with
+  | "git" :: sub :: _ -> List.mem sub git_read_subcommands
+  | _ -> false
+
+let has_shell_string argv =
+  List.exists
+    (fun a ->
+       a = "-c"
+       || (String.length a >= 2 && a.[0] = '-'
+           && a.[String.length a - 1] = 'c'))
+    argv
+
+let find_runs_programs argv =
+  match argv with
+  | "find" :: _ ->
+    List.exists
+      (fun a -> List.mem a [ "-exec"; "-execdir"; "-ok"; "-okdir"; "-delete" ])
+      argv
+  | _ -> false
+
+let git_runs_outside_or_pushes argv =
+  match argv with
+  | "git" :: _ ->
+    List.exists
+      (fun a ->
+         a = "--no-index" || a = "--ext-diff" || a = "--output"
+         || a = "-c" || a = "--config-env" || a = "push"
+         || (String.length a >= 10 && String.sub a 0 10 = "--ext-diff")
+         || (String.length a >= 9 && String.sub a 0 9 = "--output="))
+      argv
+  | _ -> false
+
 let classify (ws : Par.Workspace.workspace) ~(argv : string list) : class_ =
   let argv0 = match argv with x :: _ -> x | [] -> "" in
   let is_delete = List.exists (fun cmd -> argv0 = cmd) delete_class_commands in
   if is_delete then External_path [argv0]
   else
-    let candidates = ref [] in
-    List.iter (fun a ->
-      if looks_like_path a then candidates := a :: !candidates
-    ) argv;
-    candidates := extract_shell_string_args argv @ !candidates;
-    let candidates = List.rev !candidates in
+    let candidates = path_candidates argv in
+    let candidates = extract_shell_string_args argv @ candidates in
     if candidates = [] then In_project
     else
       let external_paths = ref [] in
@@ -116,6 +199,10 @@ let classify (ws : Par.Workspace.workspace) ~(argv : string list) : class_ =
       let unknown = ref false in
       List.iter (fun c ->
         if not !unknown && not (is_special_file c) then
+          if string_has_shell_meta c then unknown := true
+          else if is_sensitive_path c then
+            sensitive_paths := c :: !sensitive_paths
+          else
           match Workspace.admit ws c with
           | Ok _ -> ()
           | Error (Types.Invalid_input msg) when msg = "absolute path not under any workspace root" ->
@@ -134,3 +221,67 @@ let classify (ws : Par.Workspace.workspace) ~(argv : string list) : class_ =
       else if !external_paths <> [] then External_path (List.rev !external_paths)
       else if !sensitive_paths <> [] then Sensitive (List.rev !sensitive_paths)
       else In_project
+
+type command_verdict =
+  | Allow
+  | Ask of string
+
+let reason_of_class = function
+  | In_project -> "in project"
+  | External_path paths ->
+    Printf.sprintf "outside the project: %s" (String.concat ", " paths)
+  | Sensitive paths ->
+    Printf.sprintf "touches sensitive path(s): %s" (String.concat ", " paths)
+  | Unknown -> "the command could not be parsed safely"
+
+(** The whole bash approval policy as one pure decision.
+
+    Order: [Always] → persisted exact patterns → commands that are never
+    silently run (env/printenv, interpreters with a shell string, find
+    actions that run programs, git options that read/write outside or
+    push) → unresolved shell expansions → mode. In [Ask] only the
+    inspection commands are auto-approved when all their paths are inside
+    the project; anything else still asks, preserving the old ask-mode
+    contract. [Auto_project] classifies every command. Persisted patterns
+    that still end in [*] are legacy wildcards from before v0.19.0 and are
+    ignored; a new 'a' saves the exact command. *)
+let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
+    ~(patterns : string list) ~(has_git_root : bool) ~(force_ask : bool)
+    ~(argv : string list) ~(full_cmd : string)
+    ~(workspace : Par.Workspace.workspace option) : command_verdict =
+  let argv0 = match argv with x :: _ -> x | [] -> "" in
+  let exact_patterns =
+    List.filter (fun p -> not (string_ends_with ~suffix:"*" p)) patterns
+  in
+  if force_ask then Ask "PAR_APPROVAL_STRICT=1 asks for every bash command"
+  else if mode = `Always then Allow
+  else if List.mem full_cmd exact_patterns then
+    Allow
+  else if List.mem argv0 always_ask_commands then
+    Ask (Printf.sprintf "approval required for %s" argv0)
+  else if List.mem argv0 shell_interpreters && has_shell_string argv then
+    Ask "a shell string cannot be inspected"
+  else if find_runs_programs argv then
+    Ask "find -exec/-delete runs other programs"
+  else if git_runs_outside_or_pushes argv then
+    Ask "git option reads/writes outside the project or pushes"
+  else if List.exists string_has_shell_meta argv then
+    Ask "the command contains an unresolved shell expansion"
+  else
+    let inspect = List.mem argv0 inspect_commands || is_git_read argv in
+    let decide_by_path () =
+      match workspace with
+      | None -> Ask "no workspace to classify the command against"
+      | Some ws ->
+        (match classify ws ~argv with
+         | In_project -> Allow
+         | other -> Ask (reason_of_class other))
+    in
+    match mode with
+    | `Ask ->
+      if inspect then decide_by_path ()
+      else Ask "the approval policy requires a human here"
+    | `Auto_project ->
+      if not has_git_root then Ask "project root is not a git repository"
+      else decide_by_path ()
+    | `Always -> Allow

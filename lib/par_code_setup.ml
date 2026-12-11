@@ -867,34 +867,17 @@ This is the LAST thing you do. The user will be asked to confirm.
     Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
         Par_code_ui.note_tool_arguments ctx.tool_name ctx.input;
         Hook.Allow);
+    (let legacy =
+       List.filter
+         (fun p -> String.length p > 0 && p.[String.length p - 1] = '*')
+         (Par_code_approvals.load ())
+     in
+     if legacy <> [] then
+       Printf.eprintf
+         "[approvals] ignored %d legacy wildcard pattern(s); 'a' now approves the exact command\n%!"
+         (List.length legacy));
     Runtime.register_tool_call_hook rt
       (Bash_confirm.make_hook ?confirm_fn:(Some (fun cmd ->
-           let extract_first_word s =
-             let s = String.trim s in
-             let i = ref 0 in
-             while !i < String.length s && s.[!i] <> ' ' && s.[!i] <> '&' do incr i done;
-             String.sub s 0 !i
-           in
-           let first_word =
-             try
-               let json = Yojson.Safe.from_string cmd in
-               let open Yojson.Safe.Util in
-               (match json |> member "argv" with
-                | `List (s :: _) -> extract_first_word (to_string s)
-                | `List [] -> ""
-                | _ -> extract_first_word cmd)
-             with _ -> extract_first_word cmd
-           in
-           let safe_commands = [
-             "ls"; "cat"; "head"; "tail"; "grep"; "find"; "which"; "wc";
-             "diff"; "stat"; "file"; "du"; "df"; "pwd"; "echo"; "env";
-             "printenv"; "date"; "whoami"; "hostname"; "uname"; "ps";
-             "uptime"; "free"; "top";
-           ] in
-           let safe_prefixes = [
-             "git status"; "git log"; "git diff"; "git show";
-             "git branch"; "git tag"; "git remote";
-           ] in
            let argv =
              try
                let json = Yojson.Safe.from_string cmd in
@@ -903,9 +886,7 @@ This is the LAST thing you do. The user will be asked to confirm.
              with _ -> [cmd]
            in
            let full_cmd = String.concat " " argv in
-           (* v0.13.0 W1: explicit rules win over the heuristic below.
-              allow -> run without asking; deny -> refuse; ask -> fall through
-              to the normal approval path. *)
+           (* v0.13.0 W1: explicit permission rules win over this policy. *)
            match
              Par_code_permissions.decide
                ~rules:(Par_code_permissions.load ())
@@ -916,12 +897,6 @@ This is the LAST thing you do. The user will be asked to confirm.
            | Some Par_code_permissions.Allow -> true
            | Some Par_code_permissions.Deny -> false
            | _ ->
-           let is_safe = List.mem first_word safe_commands
-             || List.exists (fun p -> String.length full_cmd >= String.length p
-                 && String.sub full_cmd 0 (String.length p) = p) safe_prefixes
-           in
-           if is_safe then true
-           else
              let effective_mode =
                let goal_active = match !Par_code_goal.current with
                  | Some g -> g.Par_code_goal.status = Par_code_goal.Active
@@ -930,63 +905,58 @@ This is the LAST thing you do. The user will be asked to confirm.
                if goal_active && cfg.Par_code_config.bash_approval = "ask" then "auto_project"
                else cfg.Par_code_config.bash_approval
              in
-             match effective_mode with
-             | "always" -> true
-             | _ ->
-               let patterns = Par_code_approvals.load () in
-               if Par_code_approvals.matches patterns full_cmd then true
-               else
-               let ask_user ?(suffix="") () =
-                 let reason =
-                   let s = String.trim suffix in
-                   let s =
-                     if String.length s > 2 && String.sub s 0 2 = "\xe2\x80\x94"
-                     then String.trim (String.sub s 2 (String.length s - 2))
-                     else s
-                   in
-                   if s = "" then "the approval policy requires a human here" else s
-                 in
-                 (match
-                    Par_code_ui.prompt_permission ~backend:(Lazy.force ui)
-                      ~command:full_cmd ~reason
-                      ~always_pattern:(first_word ^ " *") ()
-                  with
-                  | Some ("y" | "yes") -> true
-                  | Some "a" ->
-                    let pattern = first_word ^ " *" in
-                    Par_code_approvals.add pattern;
-                    true
-                  | _ -> false)
-               in
-               match effective_mode with
-               | "ask" -> ask_user ()
-               | "auto_project" ->
-                 let has_git_root =
-                   let rec find_git dir =
-                     let git_path = Filename.concat dir ".git" in
-                     if Sys.file_exists git_path then true
-                     else
-                       let parent = Filename.dirname dir in
-                       if parent = dir then false
-                       else find_git parent
-                   in
-                   find_git (Sys.getcwd ())
-                 in
-                 if not has_git_root then ask_user ()
+             let mode : [ `Ask | `Auto_project | `Always ] =
+               if effective_mode = "always" then `Always
+               else if effective_mode = "auto_project" then `Auto_project
+               else `Ask
+             in
+             let has_git_root =
+               let rec find_git dir =
+                 let git_path = Filename.concat dir ".git" in
+                 if Sys.file_exists git_path then true
                  else
-                   (match Workspace.of_cwd () with
-                    | Error _ -> ask_user ()
-                    | Ok ws ->
-                      (match Par_code_approvals.classify ws ~argv with
-                       | Par_code_approvals.In_project -> true
-                       | Par_code_approvals.Unknown -> ask_user ~suffix:" (unparsed command)" ()
-                       | Par_code_approvals.Sensitive paths ->
-                         ask_user ~suffix:(Printf.sprintf " \xe2\x80\x94 touches sensitive path(s): %s"
-                           (String.concat ", " paths)) ()
-                        | Par_code_approvals.External_path paths ->
-                          ask_user ~suffix:(Printf.sprintf " \xe2\x80\x94 outside project: %s"
-                            (String.concat ", " paths)) ()))
-               | _ -> ask_user ())) Runtime.default_bash_confirm);
+                   let parent = Filename.dirname dir in
+                   if parent = dir then false
+                   else find_git parent
+               in
+               find_git (Sys.getcwd ())
+             in
+             let workspace =
+               match Workspace.of_cwd () with
+               | Ok ws -> Some ws
+               | Error _ -> None
+             in
+             let patterns = Par_code_approvals.load () in
+             let strict_fallback =
+               match Sys.getenv_opt "PAR_APPROVAL_STRICT" with
+               | Some "1" | Some "true" -> true
+               | _ -> false
+             in
+             let ask_user ?(suffix="") () =
+               let reason =
+                 let s = String.trim suffix in
+                 if s = "" then "the approval policy requires a human here" else s
+               in
+               (match
+                  Par_code_ui.prompt_permission ~backend:(Lazy.force ui)
+                    ~command:full_cmd ~reason
+                    ~always_pattern:full_cmd ()
+                with
+                | Some ("y" | "yes") -> true
+                | Some "a" ->
+                  (* v0.19.0: approve this exact command, never a wildcard. *)
+                  Par_code_approvals.add full_cmd;
+                  true
+                | _ -> false)
+             in
+             (match
+                Par_code_approvals.screen_command ~mode ~patterns ~has_git_root
+                  ~force_ask:strict_fallback ~argv ~full_cmd ~workspace
+              with
+              | Par_code_approvals.Allow -> true
+              | Par_code_approvals.Ask reason ->
+                ask_user ~suffix:(" \xe2\x80\x94 " ^ reason) ())))
+      Runtime.default_bash_confirm);
     (* SDK demo skills are registered dormant: their Auto trigger ran every
        turn and their Keyword triggers fire on ordinary words ("audit",
        "review"), after which [code-reviewer]'s Only [read; grep; find] filter
