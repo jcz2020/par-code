@@ -4020,3 +4020,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_screen.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_session.ml|.mli`、`lib/par_code_ui.ml`、`bench/`、`scripts/bench-frame.sh`、`test/test_par_code_screen.ml`、`test/test_par_code_session.ml`。
 
 **回退方式**: 逐项独立；单绘制者可用 sink 直接 render 回退（不推荐），`/sessions` 限制/重放提示与 `@` 扫描可单独回退；硬件光标在 `Term.cursor` 调用处可禁用。macOS 真机验证仍走 #59 issue 评论，不在宿主侧假设已通过。
+
+## [2026-12-11] v0.19.0 发布被 PAR × camlpdf 2.9.4 兼容性阻塞
+
+**Tag**: Gap
+
+**变更前**: main 已推送 `51a332f`；CI run https://github.com/jcz2020/par-code/actions/runs/48864649450 在 ubuntu-22.04 与 ubuntu-24.04-arm 上编译 PAR 0.18.1-beta.20261201 失败：`lib/documents/pdf_loader.ml:59` 把 `Pdf.pdfobject list` 当成 `Pdf.pdfobject`，opam 选中 camlpdf 2.9.4；macOS job 仍排队。
+
+**变更后**: 按项目边界只向上游报缺陷，不在 par-code 修改 PAR、不自建 PDF 解析替代，也不静默 pin 依赖；发布暂停在 tag 之前，等 PAR 修复并发版后重跑 main CI 再打 v0.19.0。是否临时固定 camlpdf 作为构建锁，作为待决策 issue 交给用户拍板。
+
+**原因**: 这是上游 PAR 与依赖 API 漂移，不是本批 par-code 代码错误；在宿主侧绕开会把上游缺陷盖住，违背本项目作为 PAR 验证案例的边界。
+
+**影响范围**: `docs/DECISIONS.md`；无 par-code 代码改动；上游 issue（待回填链接）与待决策 issue（待回填链接）。
+
+**回退方式**: 若上游拒绝/延迟，用户可选择 pin camlpdf 或暂缓发布；仍不修改 PAR 仓库。
