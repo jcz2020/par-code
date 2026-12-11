@@ -1116,7 +1116,7 @@ let commands : (string * string) list =
     ("/health", "Show runtime health");
     ("/verbosity", "Transcript density: minimal|normal|high (no arg cycles)");
     ("/model", "Switch the model for this session");
-    ("/sessions", "Pick a saved session to continue");
+    ("/sessions", "Pick a saved session to continue (N = list limit, default 20)");
     ("/cost", "Show session token usage");
     ("/plan", "Switch to plan mode (read-only; produces a plan file)");
     ("/build", "Switch to build mode (full tool access; saves current plan)");

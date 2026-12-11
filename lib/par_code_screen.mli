@@ -10,6 +10,13 @@ type t
 val create : unit -> t
 (** Enter the alternate screen. [run] releases it. *)
 
+val create_headless : width:int -> height:int -> t
+(** Terminal-free screen for benchmarks: [frame] builds an image for the
+    given size and nothing is painted. *)
+
+val frame : t -> Notty.image
+(** Build the current frame. Exposed for benchmarks and pure tests. *)
+
 val append : t -> Par_code_ui.image -> unit
 (** Add an image to the transcript (one or more lines). *)
 
@@ -185,6 +192,17 @@ val capped_split : max:int -> expanded:bool -> 'a list -> 'a list * int
 (** v0.18.8: rows to show for a capped entry and how many stay hidden. The
     last row is reserved for the "more lines" marker when collapsed. *)
 
+type file_scan
+
+val start_file_scan : unit -> file_scan
+val step_file_scan : file_scan -> budget:int -> string list * bool
+(** Resumable @file walk: process at most [budget] entries, return the paths
+    found so far and whether the walk finished. *)
+
+val modal_hint : total:int -> visible:int -> scroll:int -> shown:int -> string
+(** Footer hint for an approval modal. The long-body form keeps the
+    Enter=deny promise; the page range follows it. *)
+
 val strip_copy_decoration : string -> string
 (** v0.18.8: turn one rendered line back into copyable text: drop the code
     block's left rail, its right border and the padding those add. *)
@@ -200,6 +218,13 @@ val set_partial : t -> string -> unit
 
 val width : t -> int
 (** Current terminal width in columns. *)
+
+val overlay_open : t -> bool
+(** A modal or picker owns the terminal and its own event/render loop. *)
+
+val composer_state : t -> string * int
+val set_composer_state : t -> input:string -> cursor:int -> unit
+(** Composer inspection/setup for key-sequence tests. *)
 
 val set_header : t -> string -> unit
 (** Title line at the top of the frame; "" hides it. *)
@@ -285,6 +310,10 @@ val pump : t -> tick:(t -> unit) -> unit
 (** One UI pass; useful from streaming callbacks that need to repaint while an
     agent turn is blocked in [invoke]. *)
 
+val handle_key : t -> page:int -> Notty.Unescape.key -> unit
+(** Drive one key through the composer state machine. Exposed for key-sequence
+    tests; production code goes through [pump]. *)
+
 val render : t -> unit
 
 val poll_interrupt : ?handle_keys:bool -> t -> bool(** While a turn runs (the REPL reader is idle), drain pending events and report
@@ -348,6 +377,12 @@ val cursor_split : string -> int -> string * string * string
     in [avail] columns next to [cur], prefixed with "…" when text was dropped.
     Keeps the composer cursor on screen for long single-line input. *)
 val scroll_before : avail:int -> before:string -> cur:string -> string * bool
+
+val composer_cursor :
+  width:int -> height:int -> top:int -> lead:string -> line:string ->
+  cursor_col:int -> int * int
+(** Hardware cursor position (column, row; 0-based) for one composer line.
+    Mirrors [scroll_before] and clamps to the terminal. *)
 
 (** Normalize clipboard text before folding it into a paste chip: decode UTF-16
     (BOM or alternating NULs), strip ANSI/OSC escapes, normalize CR/CRLF and

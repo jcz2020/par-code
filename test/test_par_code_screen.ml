@@ -287,6 +287,37 @@ let composer_scrolls_long_line () =
   Alcotest.(check bool) "CJK scroll respects double width" true
     (Par_code_screen.text_width shown + 1 <= 21)
 
+let composer_cursor_tracks_cjk () =
+  let x, y =
+    Par_code_screen.composer_cursor ~width:20 ~height:10 ~top:3 ~lead:"> "
+      ~line:"你好" ~cursor_col:6
+  in
+  Alcotest.(check int) "CJK width after the prompt" 6 x;
+  Alcotest.(check int) "row follows the layout" 3 y
+
+let composer_cursor_clamps () =
+  let x, y =
+    Par_code_screen.composer_cursor ~width:5 ~height:5 ~top:9 ~lead:"> "
+      ~line:"abcdef" ~cursor_col:6
+  in
+  Alcotest.(check bool) "x stays on screen" true (x <= 4);
+  Alcotest.(check bool) "y stays on screen" true (y <= 4)
+
+let composer_cursor_scrolls () =
+  let line = String.make 30 'a' in
+  let x, _ =
+    Par_code_screen.composer_cursor ~width:10 ~height:20 ~top:0 ~lead:"> "
+      ~line ~cursor_col:30
+  in
+  Alcotest.(check bool) "long line keeps the cursor visible" true (x <= 9)
+
+let modal_long_hint_keeps_enter () =
+  let hint =
+    Par_code_screen.modal_hint ~total:100 ~visible:10 ~scroll:20 ~shown:10
+  in
+  Alcotest.(check bool) "enter=deny stays first" true
+    (String.starts_with ~prefix:"  [enter] deny" hint)
+
 let paste_normalization () =
   let check name expected text =
     Alcotest.(check string) name expected
@@ -627,6 +658,84 @@ let command_lines_are_recognized () =
   Alcotest.(check bool) "unknown slash text" false
     (Par_code_screen.is_command_line "/not-a-command")
 
+let file_scan_is_bounded_and_resumable () =
+  let old = Sys.getcwd () in
+  let dir = Filename.temp_file "par-scan" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o700;
+  let rec rm_rf p =
+    if Sys.file_exists p then
+      if Sys.is_directory p then begin
+        Array.iter (fun e -> rm_rf (Filename.concat p e)) (Sys.readdir p);
+        Unix.rmdir p
+      end else Sys.remove p
+  in
+  Fun.protect
+    ~finally:(fun () -> Sys.chdir old; rm_rf dir)
+    (fun () ->
+       Sys.chdir dir;
+       let write p s =
+         let oc = open_out p in
+         output_string oc s;
+         close_out oc
+       in
+       write "a.txt" "";
+       write ".env" "";
+       Unix.mkdir "sub" 0o700;
+       write "sub/b.txt" "";
+       Unix.mkdir "_build" 0o700;
+       write "_build/x.txt" "";
+       let st = Par_code_screen.start_file_scan () in
+       let rec loop n =
+         let files, done_ =
+           Par_code_screen.step_file_scan st ~budget:1
+         in
+         if done_ then files
+         else if n > 1000 then Alcotest.fail "scan did not finish"
+         else loop (n + 1)
+       in
+       let files = loop 0 in
+       Alcotest.(check bool) "regular file" true (List.mem "a.txt" files);
+       Alcotest.(check bool) "dotfile included" true (List.mem ".env" files);
+       Alcotest.(check bool) "nested file" true (List.mem "sub/b.txt" files);
+       Alcotest.(check bool) "build skipped" false
+         (List.mem "_build/x.txt" files))
+
+let key_sequence_edits_and_restores_draft () =
+  let t = Par_code_screen.create_headless ~width:80 ~height:24 in
+  Fun.protect
+    ~finally:(fun () -> Par_code_screen.close t)
+    (fun () ->
+       Par_code_screen.set_turn_active t true;
+       let key (k : Notty.Unescape.key) =
+         Par_code_screen.handle_key t ~page:10 k
+       in
+       key (`ASCII 'a', []);
+       key (`ASCII 'b', []);
+       key (`Arrow `Left, []);
+       key (`Backspace, []);
+       Alcotest.(check string) "backspace removes the grapheme before the cursor"
+         "b" (fst (Par_code_screen.composer_state t));
+       Alcotest.(check int) "cursor follows" 0
+         (snd (Par_code_screen.composer_state t));
+       Par_code_screen.set_composer_state t ~input:"x" ~cursor:1;
+       key (`Enter, [ `Meta ]);
+       Alcotest.(check string) "Alt+Enter inserts a newline during a turn"
+         "x\n" (fst (Par_code_screen.composer_state t));
+       let path = Filename.temp_file "par-history" "" in
+       let oc = open_out path in
+       output_string oc (Par_code_screen.render_history_file [ "older"; "newer" ]);
+       close_out oc;
+       Par_code_screen.load_history t ~path;
+       Sys.remove path;
+       Par_code_screen.set_composer_state t ~input:"draft" ~cursor:5;
+       key (`Arrow `Up, []);
+       Alcotest.(check string) "Up enters history" "newer"
+         (fst (Par_code_screen.composer_state t));
+       key (`Arrow `Down, []);
+       Alcotest.(check string) "Down restores the draft" "draft"
+         (fst (Par_code_screen.composer_state t)))
+
 let () =
   Alcotest.run "par_screen"
     [ ( "fold",
@@ -682,6 +791,10 @@ let () =
             cursor_split_keeps_cjk
         ; Alcotest.test_case "scrolls_long_line" `Quick
             composer_scrolls_long_line
+        ; Alcotest.test_case "cursor_tracks_cjk" `Quick
+            composer_cursor_tracks_cjk
+        ; Alcotest.test_case "cursor_clamps" `Quick composer_cursor_clamps
+        ; Alcotest.test_case "cursor_scrolls" `Quick composer_cursor_scrolls
         ; Alcotest.test_case "paste_normalization" `Quick
             paste_normalization
         ; Alcotest.test_case "notty_text_is_sanitized" `Quick
@@ -698,6 +811,8 @@ let () =
         [ Alcotest.test_case "enter_denies" `Quick modal_enter_denies
         ; Alcotest.test_case "scroll_clamps" `Quick modal_scroll_clamps
         ; Alcotest.test_case "box_capacity" `Quick modal_box_capacity
+        ; Alcotest.test_case "long_hint_keeps_enter" `Quick
+            modal_long_hint_keeps_enter
         ; Alcotest.test_case "capped_split" `Quick
             capped_split_reserves_a_marker
         ; Alcotest.test_case "copy_strips_code_decoration" `Quick
@@ -723,4 +838,12 @@ let () =
     ; ( "scroll",
         [ Alcotest.test_case "anchor_keeps_top_line" `Quick
             test_scroll_anchor
+        ] )
+    ; ( "file_scan",
+        [ Alcotest.test_case "bounded_and_resumable" `Quick
+            file_scan_is_bounded_and_resumable
+        ] )
+    ; ( "key_sequence",
+        [ Alcotest.test_case "edit_and_history" `Quick
+            key_sequence_edits_and_restores_draft
         ] ) ]

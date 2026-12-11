@@ -176,6 +176,34 @@ let test_migrate_multi_checkpoint_latest_wins () =
   ignore (Sqlite3.db_close db);
   Sys.remove path
 
+let test_parse_list_limit () =
+  let open Par_code_session in
+  Alcotest.(check int) "default" 20 (parse_list_limit "");
+  Alcotest.(check int) "explicit" 100 (parse_list_limit "100");
+  Alcotest.(check int) "zero falls back" 20 (parse_list_limit "0");
+  Alcotest.(check int) "capped" 200 (parse_list_limit "999");
+  Alcotest.(check int) "garbage falls back" 20 (parse_list_limit "abc")
+
+let test_replay_omitted () =
+  let open Par.Types in
+  let text = Text_block { text = "x"; cache_control = None } in
+  let tool =
+    Tool_use_block
+      { id = "1"; name = "bash"; arguments = `Null; cache_control = None }
+  in
+  let msg role content_blocks =
+    { role; content_blocks; tool_calls = None; tool_call_id = None; name = None }
+  in
+  Alcotest.(check int) "plain text is replayable" 0
+    (Par_code_session.replay_omitted
+       [ msg User [ text ]; msg Assistant [ text ] ]);
+  Alcotest.(check int) "tool use omitted" 1
+    (Par_code_session.replay_omitted [ msg Assistant [ tool ] ]);
+  Alcotest.(check int) "system omitted" 1
+    (Par_code_session.replay_omitted [ msg System [ text ] ]);
+  Alcotest.(check int) "mixed assistant message counted" 1
+    (Par_code_session.replay_omitted [ msg Assistant [ text; tool ] ])
+
 let test_list_sessions_includes_fork_without_events () =
   let path = Filename.temp_file "test_session_list" ".db" in
   Sys.remove path;
@@ -236,6 +264,8 @@ let () =
         Alcotest.test_case "multi_checkpoint_latest_wins" `Quick test_migrate_multi_checkpoint_latest_wins;
       ];
       "list_sessions", [
+        Alcotest.test_case "limit parsing" `Quick test_parse_list_limit;
+        Alcotest.test_case "replay omitted" `Quick test_replay_omitted;
         Alcotest.test_case "fork_without_events_is_listed" `Quick
           test_list_sessions_includes_fork_without_events;
       ];

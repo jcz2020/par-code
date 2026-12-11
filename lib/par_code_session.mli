@@ -35,6 +35,13 @@ val list_sessions : limit:int -> (session_info list, string) result
 (** List sessions for the current project, newest first.
     Errors include DB failures. Returns empty list if no sessions. *)
 
+val parse_list_limit : string -> int
+(** Parse [/sessions N]: positive N capped at 200, otherwise 20. *)
+
+val replay_omitted : Types.message list -> int
+(** Messages whose tool/system content cannot be replayed as text; the TUI
+    reports this count instead of silently dropping them. *)
+
 val load : string -> (Types.conversation option, string) result
 (** Load a full conversation by session ID. Returns [Ok None] if not found. *)
 

@@ -112,7 +112,30 @@ let list_sessions_from_db (raw_db : Sqlite3.db) ~(scope : string) ~(limit : int)
   ignore (Sqlite3.finalize stmt);
   List.rev !results
 
+let parse_list_limit (arg : string) : int =
+  match int_of_string_opt (String.trim arg) with
+  | Some n when n > 0 -> min 200 n
+  | _ -> 20
+
+let replay_omitted (messages : Types.message list) : int =
+  List.fold_left
+    (fun n (m : Types.message) ->
+       let has_non_text =
+         List.exists
+           (function Types.Text_block _ -> false | _ -> true)
+           m.content_blocks
+       in
+       let has_calls =
+         match m.tool_calls with Some (_ :: _) -> true | _ -> false
+       in
+       if m.role = Types.System || m.role = Types.Tool || has_non_text
+          || has_calls
+       then n + 1
+       else n)
+    0 messages
+
 let list_sessions ~limit : (session_info list, string) result =
+  let limit = max 1 (min 200 limit) in
   (* v0.5.5 P0 #2: PAR SDK's [Sqlite_persistence.load_sessions] filters by
      [events.scope], but events don't carry scope in our pipeline (only
      conversations do, via [Runtime.save_conversation ~scope ...]). JOIN

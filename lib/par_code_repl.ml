@@ -119,12 +119,14 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            Par_code_screen.ask_styled s ~title ~body ~options));
     s
   in
+  (* v0.19.0: exactly one fiber may write the terminal. While a turn/shell
+     ticker is active it owns the paint; the backend sink only appends.
+     Outside a ticker (idle notices, command output) the sink paints once. *)
+  let ticker_painters = ref 0 in
   let ui =
     Par_code_ui.create_screen_backend ~sink:(fun img ->
         Par_code_screen.append_truncated screen img;
-        (* Repaint from the streaming callback: the turn blocks in [invoke],
-           so nobody else would. *)
-        Par_code_screen.render screen)
+        if !ticker_painters = 0 then Par_code_screen.render screen)
   in
   (* v0.15.8: the startup update notice lives in the transcript. It used to be
      printed to stdout before notty took the screen, which wiped it. *)
@@ -170,6 +172,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     let finished = ref false in
     (match Par_code_setup.clock () with
      | Some clock ->
+       incr ticker_painters;
        Eio.Fiber.fork
          ~sw:(Par.Runtime.cancellation_root rt)
          (fun () ->
@@ -187,9 +190,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    has. Log it and keep the loop alive. *)
                 (try
                    incr i;
+                   let overlay = Par_code_screen.overlay_open screen in
                    let cancel_now =
                      Par_code_screen.take_cancel_request screen
-                     || Par_code_screen.poll_interrupt ~handle_keys screen
+                     || (not overlay
+                         && Par_code_screen.poll_interrupt ~handle_keys screen)
                    in
                    (if cancel_now then begin
                       cancel_pending := true;
@@ -207,7 +212,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    Par_code_screen.set_busy screen
                      (if elapsed < 2.0 then label
                       else Printf.sprintf "%s %.0fs" label elapsed);
-                   (try Par_code_screen.render screen with _ -> ())
+                   if not overlay then
+                     (try Par_code_screen.render screen with _ -> ())
                  with exn ->
                    Printf.eprintf "[tui] progress tick: %s\n%!"
                      (Printexc.to_string exn))
@@ -216,6 +222,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     Fun.protect
       ~finally:(fun () ->
         finished := true;
+        if !ticker_painters > 0 then decr ticker_painters;
         Par_code_screen.set_busy screen "";
         cancel_pending := false)
       f
@@ -231,6 +238,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     let finished = ref false in
     (match Par_code_setup.clock () with
      | Some clock ->
+       incr ticker_painters;
        Eio.Fiber.fork
          ~sw:(Par.Runtime.cancellation_root rt)
          (fun () ->
@@ -239,19 +247,22 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               (try Eio.Time.sleep clock 0.15 with _ -> ());
               if not !finished then
                 (try
+                   let overlay = Par_code_screen.overlay_open screen in
                    if
-                     Par_code_screen.poll_interrupt ~handle_keys:false screen
+                     (not overlay)
+                     && Par_code_screen.poll_interrupt ~handle_keys:false screen
                    then cancel := true;
                    let elapsed = Unix.gettimeofday () -. start in
                    Par_code_screen.set_busy screen
                      (Printf.sprintf "[shell] %.1fs" elapsed);
-                   Par_code_screen.render screen
+                   if not overlay then Par_code_screen.render screen
                  with _ -> ())
             done)
      | None -> ());
     Fun.protect
       ~finally:(fun () ->
         finished := true;
+        if !ticker_painters > 0 then decr ticker_painters;
         Par_code_screen.set_busy screen "")
       (fun () -> f ~cancelled:(fun () -> !cancel))
   in
@@ -1416,8 +1427,17 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                | None -> Par_code_ui.render_notice ui "[model] unchanged"
                | Some m -> apply_model_now m));
            loop ()
-         | "/sessions" ->
-           (match Par_code_session.list_sessions ~limit:20 with
+         | line
+           when String.length line >= 9
+                && String.sub line 0 9 = "/sessions"
+                && (String.length line = 9 || line.[9] = ' ') ->
+           let limit =
+             if String.length line <= 9 then 20
+             else
+               Par_code_session.parse_list_limit
+                 (String.sub line 9 (String.length line - 9))
+           in
+           (match Par_code_session.list_sessions ~limit with
             | Error e ->
               Par_code_ui.render_error ui (Printf.sprintf "[sessions] %s" e)
             | Ok [] -> Par_code_ui.render_notice ui "[sessions] none saved yet"
@@ -1447,8 +1467,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   sessions
               in
               (match
-                 Par_code_screen.pick screen ~title:"Sessions" ~items
-                   ~initial:0 ()
+                 Par_code_screen.pick screen
+                   ~title:
+                     (if limit = 20 then
+                        "Sessions (latest 20; /sessions 100 for more)"
+                      else Printf.sprintf "Sessions (latest %d)" limit)
+                   ~items ~initial:0 ()
                with
                | None -> ()
                | Some label ->
@@ -1504,6 +1528,14 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                                 Par_code_ui.render ui (Par_code_ui.text text)
                               | Types.System | Types.Tool -> ())
                          c.Types.messages;
+                       let omitted =
+                         Par_code_session.replay_omitted c.Types.messages
+                       in
+                       if omitted > 0 then
+                         Par_code_ui.render_notice ui
+                           (Printf.sprintf
+                              "[session] %d message(s) contain tool/system content not replayed; full history remains in par.db"
+                              omitted);
                        Par_code_ui.render_success ui
                          (Printf.sprintf "session \xe2\x86\x92 %s (%d messages)"
                             (String.sub full 0 (min 8 (String.length full)))

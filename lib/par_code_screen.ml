@@ -160,7 +160,7 @@ and tool_block = {
      v0.18.1: a row also carries the result excerpt [Ctrl-O] reveals.
      v0.18.8: the laid-out runs are cached until the width, verbosity or a
      row's state changes ([bx_rev]). *)
-  bx_rows : tool_row list;
+  mutable bx_rows : tool_row list;
   mutable bx_expanded : bool;
   mutable bx_rev : int;
   mutable bx_cache_key : string;
@@ -174,6 +174,14 @@ and tool_row = {
   tr_detail : string option;
   (* v0.18.13: a tap on this row shows only its result excerpt. *)
   mutable tr_open : bool;
+}
+
+type file_scan = {
+  mutable fs_dirs : (string * int) list;
+  mutable fs_entries : (string * int) list;
+  mutable fs_out : string list;
+  mutable fs_count : int;
+  mutable fs_done : bool;
 }
 
 type t = {
@@ -202,6 +210,10 @@ type t = {
   (* v0.18.2: whether the not-yet-committed tool block is expanded; Ctrl-O
      toggles this while a turn runs instead of the previous finished block. *)
   mutable pending_expanded : bool;
+  (* v0.19.0: one stable record for the running tool block. Rebuilding it each
+     frame reset [bx_rev] to 0, so the (cols, verbosity, rev) cache could never
+     hit. The record is updated only when the row list or expansion changes. *)
+  pending_bx : tool_block;
   (* v0.18.2: how much of a tool block to show. Minimal folds every block to
      one line, high never folds; normal is the head/tail fold. Changed live by
      [/verbosity]. *)
@@ -288,6 +300,10 @@ type t = {
   mutable menu : (string * string) list;
   mutable menu_index : int;
   mutable files : string list option;
+  (* v0.19.0: @ completion walks the tree in small steps instead of blocking
+     the first keypress on a full scan. [files_scan] is the resumable cursor;
+     the idle/turn pump advances it. *)
+  mutable files_scan : file_scan option;
   (* v0.18.8: the @file index expires instead of living forever, so a file
      created this session shows up without a restart. *)
   mutable files_at : float option;
@@ -330,17 +346,22 @@ type t = {
      resize changes the frame around it. *)
   mutable last_total : int;
   mutable last_body_h : int;
+  (* v0.19.0 (#59): hardware cursor position for the composer, computed by the
+     frame and applied after the image. [None] hides it (modal/picker/search). *)
+  mutable cursor_pos : (int * int) option;
+  (* Benchmark/test hook: a headless screen has no tty to ask for a size. *)
+  mutable size_override : (int * int) option;
   (* Terminal attributes as they were before notty took the tty. A signal
      handler cannot safely call into notty (it can deadlock on a lock the
      interrupted code holds), so the cleanup path restores from here. *)
   saved_tty : Unix.terminal_io option;
 }
 
-let create () : t =
+let create_with_term (term : Notty_unix.Term.t) : t =
   let saved_tty =
     try Some (Unix.tcgetattr Unix.stdin) with Unix.Unix_error _ -> None
   in
-  { term = Notty_unix.Term.create ~mouse:true ~bpaste:true ();
+  { term;
     saved_tty;
     transcript = [||];
     t_used = 0;
@@ -352,6 +373,9 @@ let create () : t =
     heights_verbosity = `Normal;
     partial = "";
     tool_block = [];
+    pending_bx =
+      { bx_rows = []; bx_expanded = false; bx_rev = 0;
+        bx_cache_key = ""; bx_cache_runs = [] };
     verbosity = `Normal;
     mouse_drag = `Select;
     pending_expanded = false;
@@ -395,6 +419,7 @@ let create () : t =
     menu = [];
     menu_index = 0;
     files = None;
+    files_scan = None;
     files_at = None;
     menu_token = None;
     menu_suppress = false;
@@ -410,7 +435,27 @@ let create () : t =
     resize_until = 0.0;
     last_render_error = "";
     last_total = 0;
-    last_body_h = 0 }
+    last_body_h = 0;
+    cursor_pos = None;
+    size_override = None }
+
+let create () : t =
+  create_with_term (Notty_unix.Term.create ~mouse:true ~bpaste:true ())
+
+(* A terminal-free screen for benchmarks: the frame is built for a fixed size
+   and never painted. The pipe-backed term supplies the notty image type. *)
+let create_headless ~(width : int) ~(height : int) : t =
+  let input_r, input_w = Unix.pipe () in
+  let output_r, output_w = Unix.pipe () in
+  Unix.close input_w;
+  Unix.close output_r;
+  let term =
+    Notty_unix.Term.create ~dispose:false ~input:input_r ~output:output_w
+      ~mouse:false ~bpaste:false ()
+  in
+  let t = create_with_term term in
+  t.size_override <- Some (width, height);
+  t
 
 (* Notty rejects control characters inside [I.string] (it raises on "\n"),
    and model output is full of them. Split runs on newlines into separate lines
@@ -1026,7 +1071,20 @@ let wrap_text ~cols (s : string) : string list =
 let gutter = 1
 let turn_gap = 1
 
-let width (t : t) = fst (Notty_unix.Term.size t.term)
+let screen_size (t : t) =
+  match t.size_override with
+  | Some size -> size
+  | None -> Notty_unix.Term.size t.term
+
+let overlay_open (t : t) = t.modal <> None || t.picker <> None
+
+let width (t : t) = fst (screen_size t)
+
+let composer_state (t : t) = (t.input, t.cursor)
+
+let set_composer_state (t : t) ~(input : string) ~(cursor : int) =
+  t.input <- input;
+  t.cursor <- max 0 (min cursor (String.length input))
 
 (* v0.15.2: a 200-column tablet-wide terminal turns prose into unreadable long
    lines, so the transcript is capped at a comfortable measure and centred. On
@@ -1069,8 +1127,13 @@ let append_raw (t : t) (img : Par_code_ui.image) =
    un-folded, so a 20-call turn flooded the screen until the answer started.
    Render the pending block through the same fold as a committed one. *)
 let pending_block (t : t) : tool_block =
-  { bx_rows = t.tool_block; bx_expanded = t.pending_expanded; bx_rev = 0;
-    bx_cache_key = ""; bx_cache_runs = [] }
+  let b = t.pending_bx in
+  if b.bx_rows != t.tool_block || b.bx_expanded <> t.pending_expanded then begin
+    b.bx_rows <- t.tool_block;
+    b.bx_expanded <- t.pending_expanded;
+    b.bx_rev <- b.bx_rev + 1
+  end;
+  b
 
 let commit_tools (t : t) =
   if t.tool_block <> [] then begin
@@ -1078,6 +1141,8 @@ let commit_tools (t : t) =
     t.tool_block <- [];
     t.pending_expanded <- false;
     t.activity <- "";
+    t.pending_bx.bx_rows <- [];
+    t.pending_bx.bx_expanded <- false;
     append_entry t
       (Tools
          { bx_rows = rows; bx_expanded = false; bx_rev = 0;
@@ -2007,44 +2072,67 @@ let starts_with ~prefix s =
 (* v0.15.1: the menu opencode shows while a command is being typed. It lists
    commands and custom skills, is driven by Up/Down, and Enter completes the
    highlighted one unless the typed text already is it. *)
-(* v0.15.1: @file references. The workspace is walked once per session (skipping
-   the usual build/vendor directories) and the paths are fuzzy-matched against
-   the token being typed, the way opencode does. *)
-let index_files () : string list =
-  let skip =
-    [ ".git"; "_build"; ".par"; "node_modules"; ".omo"; ".opencode"; "_opam";
-      ".cache" ]
-  in
-  let out = ref [] in
-  let count = ref 0 in
-  let rec walk dir depth =
-    if depth > 8 || !count > 4000 then ()
+(* v0.19.0: @file completion used to walk the whole tree synchronously on the
+   first keypress. The walk is now a resumable state machine; each keypress or
+   pump step handles a bounded number of entries, so a large repo cannot freeze
+   the composer. Dotfiles are included; only dependency/build/internal trees are
+   skipped. *)
+let file_skip =
+  [ ".git"; "_build"; ".par"; "node_modules"; ".omo"; ".opencode";
+    "_opam"; ".cache" ]
+
+let start_file_scan () =
+  { fs_dirs = [ (".", 0) ]; fs_entries = []; fs_out = []; fs_count = 0;
+    fs_done = false }
+
+let step_file_scan (st : file_scan) ~(budget : int) : string list * bool =
+  let steps = ref 0 in
+  let rec loop () =
+    if st.fs_done || !steps >= budget then ()
     else
-      match Sys.readdir dir with
-      | exception Sys_error _ -> ()
-      | entries ->
-        Array.iter
-          (fun name ->
-             if !count > 4000 then ()
-             else if name = "" || name = "." || name = ".." then ()
-             else if List.mem name skip then ()
-             else
-               let path = Filename.concat dir name in
-               match (try Some (Sys.is_directory path) with Sys_error _ -> None) with
-               | Some true -> walk path (depth + 1)
-               | Some false ->
-                 incr count;
-                 let rel =
-                   if String.length path > 2 && String.sub path 0 2 = "./" then
-                     String.sub path 2 (String.length path - 2)
-                   else path
-                 in
-                 out := rel :: !out
-               | None -> ())
-          entries
+      match st.fs_entries with
+      | (path, depth) :: rest ->
+        st.fs_entries <- rest;
+        incr steps;
+        let name = Filename.basename path in
+        if name = "" || name = "." || name = ".." || List.mem name file_skip
+        then loop ()
+        else
+          (match (try Some (Sys.is_directory path) with Sys_error _ -> None) with
+           | Some true ->
+             st.fs_dirs <- (path, depth + 1) :: st.fs_dirs;
+             loop ()
+           | Some false ->
+             st.fs_count <- st.fs_count + 1;
+             let rel =
+               if String.length path > 2 && String.sub path 0 2 = "./" then
+                 String.sub path 2 (String.length path - 2)
+               else path
+             in
+             st.fs_out <- rel :: st.fs_out;
+             if st.fs_count > 4000 then st.fs_done <- true else loop ()
+           | None -> loop ())
+      | [] ->
+        (match st.fs_dirs with
+         | [] -> st.fs_done <- true
+         | (dir, depth) :: rest ->
+           st.fs_dirs <- rest;
+           incr steps;
+           if depth > 8 then loop ()
+           else
+             (match Sys.readdir dir with
+              | exception Sys_error _ -> loop ()
+              | entries ->
+                Array.iter
+                  (fun n ->
+                     if n <> "" then
+                       st.fs_entries <-
+                         (Filename.concat dir n, depth) :: st.fs_entries)
+                  entries;
+                loop ()))
   in
-  walk "." 0;
-  List.rev !out
+  loop ();
+  (List.rev st.fs_out, st.fs_done)
 
 let fuzzy_match ~(needle : string) (hay : string) : bool =
   let needle = String.lowercase_ascii needle in
@@ -2084,19 +2172,31 @@ let refresh_menu (t : t) =
     match token_at_cursor () with
     | None ->
       t.menu_token <- None;
+      t.files_scan <- None;
       []
     | Some (token, pos, len) ->
       let needle = String.sub token 1 (String.length token - 1) in
       t.menu_token <- Some (pos, len);
+      let now = Unix.gettimeofday () in
       let files =
         match t.files, t.files_at with
-        | Some f, Some at when Unix.gettimeofday () -. at < 10.0 -> f
-        | Some _, Some _ | None, _ ->
-          let f = index_files () in
-          t.files <- Some f;
-          t.files_at <- Some (Unix.gettimeofday ());
-          f
-        | Some f, None -> f
+        | Some f, Some at when now -. at < 10.0 -> f
+        | _ ->
+          let st =
+            match t.files_scan with
+            | Some st -> st
+            | None ->
+              let st = start_file_scan () in
+              t.files_scan <- Some st;
+              st
+          in
+          let files, done_ = step_file_scan st ~budget:200 in
+          t.files <- Some files;
+          if done_ then begin
+            t.files_scan <- None;
+            t.files_at <- Some now
+          end;
+          files
       in
       files
       |> List.filter (fun p -> fuzzy_match ~needle p)
@@ -2118,6 +2218,19 @@ let refresh_menu (t : t) =
   in
   t.menu <- items;
   t.menu_index <- min t.menu_index (max 0 (List.length items - 1))
+
+let pump_file_index (t : t) ~(budget : int) : bool =
+  match t.files_scan with
+  | None -> false
+  | Some st ->
+    let files, done_ = step_file_scan st ~budget in
+    t.files <- Some files;
+    if done_ then begin
+      t.files_scan <- None;
+      t.files_at <- Some (Unix.gettimeofday ());
+      refresh_menu t
+    end;
+    true
 
 (* [value] is either a slash command or an "@path" reference; for the latter
    replace only the trailing token so earlier words survive. *)
@@ -2206,9 +2319,11 @@ let save_history (t : t) =
          List.rev (List.filteri (fun i _ -> i < 200) t.history)
        in
        let oc = open_out tmp in
+       (try Unix.chmod tmp 0o600 with Unix.Unix_error _ -> ());
        output_string oc (render_history_file entries);
        close_out oc;
-       Sys.rename tmp path
+       Sys.rename tmp path;
+       (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ())
      with exn ->
        (* Not fatal, but not invisible either: a broken history file used to
           look like the feature simply did not work. *)
@@ -2216,6 +2331,7 @@ let save_history (t : t) =
 
 let load_history (t : t) ~(path : string) =
   t.history_path <- Some path;
+  (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ());
   try
     let ic = open_in path in
     Fun.protect
@@ -2468,10 +2584,33 @@ let selection_runs (t : t) (line : int)
      | None -> runs
      | Some (from, to_) -> Par_code_selection.select_runs runs ~from ~to_)
 
+(** v0.19.0 (#59): where the hardware cursor belongs inside the composer.
+    [lead] is the prompt/continuation indent; [cursor_col] is the byte offset
+    in [line]. Horizontal scrolling mirrors [scroll_before] so the cursor stays
+    over the same character the frame paints. *)
+let composer_cursor ~(width : int) ~(height : int) ~(top : int) ~(lead : string)
+    ~(line : string) ~(cursor_col : int) : int * int =
+  let cursor_col = min (max 0 cursor_col) (String.length line) in
+  let before = String.sub line 0 cursor_col in
+  let _, cur, _ = cursor_split line cursor_col in
+  let avail = max 1 (width - text_width lead) in
+  let before, _ = scroll_before ~avail ~before ~cur in
+  let x = text_width lead + text_width before in
+  (min (max 0 x) (max 0 (width - 1)),
+   min (max 0 top) (max 0 (height - 1)))
+
+let modal_hint ~(total : int) ~(visible : int) ~(scroll : int)
+    ~(shown : int) : string =
+  if total <= visible then
+    "  [enter] deny · [esc] deny · ctrl-c cancels the turn"
+  else
+    Printf.sprintf "  [enter] deny · lines %d-%d of %d · pgup/pgdn"
+      (scroll + 1) (scroll + shown) total
+
 let frame (t : t) : Notty.image =
   let open Notty in
   let open Notty.I in
-  let w, h = Notty_unix.Term.size t.term in
+  let w, h = screen_size t in
   (* Multi-line input (Alt+Enter inserts a newline): show at most six rows and
      keep the cursor's row in view. *)
   let input_lines =
@@ -2513,6 +2652,10 @@ let frame (t : t) : Notty.image =
      themselves shrink; a body of zero rows is legal here. *)
   let status_visible = status_row_visible ~height:h in
   let rule_visible = rule_row_visible ~height:h in
+  let cursor_top =
+    header_h + body_h + composer_h + menu_h + queue_h
+    + (cursor_line - first_line)
+  in
   let menu_rows =
     let n = List.length t.menu in
     let visible = min n menu_h in
@@ -2618,6 +2761,8 @@ let frame (t : t) : Notty.image =
     end
   in
   let input_line =
+    t.cursor_pos <- None;
+    let input_visible = t.modal = None && t.picker = None && t.editing in
     match t.search with
     | Some s ->
       I.vsnap ~align:`Bottom input_h
@@ -2636,6 +2781,10 @@ let frame (t : t) : Notty.image =
     in
     if placeholder then
       let hint = placeholder_text ~lead_w:(text_width indent) ~width:w in
+      (t.cursor_pos <-
+         Some
+           ( min (text_width indent) (max 0 (w - 1)),
+             min (max 0 cursor_top) (max 0 (h - 1)) ));
       I.hsnap ~align:`Left w
         (I.hcat
            [ I.string A.(fg green ++ st bold) (sanitize_text indent)
@@ -2654,6 +2803,11 @@ let frame (t : t) : Notty.image =
                let before, _ = scroll_before ~avail ~before ~cur in
                let rest_w = max 0 (avail - text_width before - text_width cur) in
                let rest = prefix_within rest rest_w in
+               if input_visible then
+                 t.cursor_pos <-
+                   Some
+                     (composer_cursor ~width:w ~height:h ~top:cursor_top
+                        ~lead ~line ~cursor_col);
                I.hsnap ~align:`Left w
                  (I.hcat
                     [ I.string A.(st bold) (sanitize_text (lead ^ before))
@@ -2881,13 +3035,8 @@ let frame (t : t) : Notty.image =
       in
       let shown = take m.m_visible (drop m.m_scroll body_rows) in
       let hint =
-        if m.m_total <= m.m_visible then
-          "  [enter] deny · [esc] deny · ctrl-c cancels the turn"
-        else
-          Printf.sprintf "  lines %d-%d of %d · pgup/pgdn scroll"
-            (m.m_scroll + 1)
-            (m.m_scroll + List.length shown)
-            m.m_total
+        modal_hint ~total:m.m_total ~visible:m.m_visible ~scroll:m.m_scroll
+          ~shown:(List.length shown)
       in
       let footer =
         option_rows @ [ (hint, Par_code_ui.style ~dim:true ()) ]
@@ -3328,23 +3477,23 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
   end
 
 let frame_sig (t : t) : string =
-  let w, h = Notty_unix.Term.size t.term in
+  let w, h = screen_size t in
   let sel =
     match t.sel with
     | None -> ""
     | Some ((a, b), (c, d)) -> Printf.sprintf "%d,%d:%d,%d" a b c d
   in
-  Printf.sprintf "%dx%d|%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b"
+  Printf.sprintf "%dx%d|%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b|%d|%d"
     w h t.t_used (String.length t.partial) t.scroll
     (List.length t.tool_block) t.status t.menu_index (List.length t.menu)
     t.activity t.header t.composer_label (t.picker <> None)
     (Option.value (toast_message t) ~default:"")
     (t.modal <> None) t.editing sel t.select_mode
-    (List.length t.queued) t.turn_active
+    (List.length t.queued) t.turn_active (String.length t.input) t.cursor
 
 let render_error_frame (t : t) (exn : exn) : Notty.image =
   let open Notty in
-  let w, h = Notty_unix.Term.size t.term in
+  let w, h = screen_size t in
   let message =
     sanitize_text ("TUI render failed: " ^ Printexc.to_string exn)
   in
@@ -3394,9 +3543,10 @@ let render (t : t) =
      session. Keep a visible diagnostic frame and log distinct failures once
      so a bad transcript cannot turn into a silent blank terminal. *)
   try
-    let size = Notty_unix.Term.size t.term in
+    let size = screen_size t in
     log_resize (Printf.sprintf "render %dx%d" (fst size) (snd size));
     Notty_unix.Term.image t.term (frame t);
+    (try Notty_unix.Term.cursor t.term t.cursor_pos with _ -> ());
     log_resize "painted";
     t.last_render_error <- ""
   with exn ->
@@ -3408,6 +3558,7 @@ let render (t : t) =
     t.last_sig <- "";
     (try
        Notty_unix.Term.image t.term (render_error_frame t exn);
+       (try Notty_unix.Term.cursor t.term None with _ -> ());
        log_resize "error frame painted"
      with e ->
        log_resize (Printf.sprintf "error frame failed: %s" (Printexc.to_string e)))
@@ -3519,7 +3670,7 @@ let copy_selection (t : t) =
       (match Par_code_clipboard.copy_any text with
        | Ok () ->
          show_toast t
-           (Printf.sprintf "copied %d characters"
+           (Printf.sprintf "sent %d characters to the clipboard"
               (Par_code_selection.char_count text))
        | Error e ->
          append t
@@ -3711,7 +3862,7 @@ let select_ready (fd : Unix.file_descr) (timeout : float) : bool =
 let max_events_per_poll = 256
 
 let poll_interrupt ?(handle_keys = true) (t : t) : bool =
-  if t.modal <> None then false
+  if overlay_open t then false
   else begin
     let read_fd, _ = Notty_unix.Term.fds t.term in
     let hit = ref false in
@@ -3762,6 +3913,7 @@ let poll_interrupt ?(handle_keys = true) (t : t) : bool =
          failed := true;
          Printf.eprintf "[tui] poll: %s\n%!" (Printexc.to_string exn))
     done;
+    ignore (pump_file_index t ~budget:100);
     !hit
   end
 
@@ -3865,7 +4017,7 @@ let pump (t : t) ~(tick : t -> unit) =
           | `ASCII c -> picker_append p c
           | `Uchar u -> picker_append_text p (utf8_of_uchar u))
        | None ->
-         let _, h = Notty_unix.Term.size t.term in
+         let _, h = screen_size t in
          handle_key t ~page:(max 1 (h / 2)) (k, mods);
          refresh_menu t)
     | `Mouse m ->
@@ -3880,6 +4032,7 @@ let pump (t : t) ~(tick : t -> unit) =
      with Unix.Unix_error (Unix.EINTR, _, _) -> ())
   done;
   if t.running then begin
+    if pump_file_index t ~budget:200 then changed := true;
     tick t;
     (* v0.15.4: repaint only when the frame actually changed. The loop wakes
        every 50ms, so an unconditional render redrew the same picture ~20 times
