@@ -100,6 +100,28 @@ test_bare_checksums_fallback() {
   [ -f "$asset" ] || fail "verified asset disappeared"
 }
 
+test_206_resume_accepted() {
+  setup_home; trap teardown_home EXIT
+  local dest="$HOME/asset.bin"
+  (
+    curl() {
+      local out=""
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          -o) out="$2"; shift 2 ;;
+          -w|--retry-delay) shift 2 ;;
+          -*) shift ;;
+          *) shift ;;
+        esac
+      done
+      printf 'payload' > "$out"
+      printf '206'
+    }
+    download_asset "https://example.invalid/par" "$dest"
+  ) >/dev/null
+  [ "$(cat "$dest")" = "payload" ] || fail "206 download did not land"
+}
+
 test_checksums_sh_adds_filenames() {
   setup_home; trap teardown_home EXIT
   mkdir -p "$HOME/scripts"
@@ -117,5 +139,6 @@ test_case "darwin nested zip"        test_darwin_nested_zip
 test_case "smoke failure rolls back" test_smoke_failure_keeps_old_binary
 test_case "missing checksum refuses" test_missing_checksum_refuses
 test_case "bare checksum fallback"   test_bare_checksums_fallback
+test_case "206 resume accepted"     test_206_resume_accepted
 test_case "checksums.sh filenames"   test_checksums_sh_adds_filenames
 run_tests "$@"
