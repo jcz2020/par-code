@@ -4034,3 +4034,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/DECISIONS.md`；无 par-code 代码改动；上游 issue（待回填链接）与待决策 issue（待回填链接）。
 
 **回退方式**: 若上游拒绝/延迟，用户可选择 pin camlpdf 或暂缓发布；仍不修改 PAR 仓库。
+
+## [2026-12-11] 待决策与上游缺陷 issue 已建：#61、#62、#47
+
+**Tag**: Record
+
+**变更前**: 会话树结论仍只在计划里标“待确认”；v0.19.0 的 camlpdf/PAR 阻塞还没有 GitHub 讨论入口；上游 issue 链接待回填。
+
+**变更后**: 会话树待决策为 https://github.com/jcz2020/par-code/issues/61；v0.19.0 发布阻塞/路径待决策为 https://github.com/jcz2020/par-code/issues/62；上游 camlpdf 2.9.4 兼容缺陷为 https://github.com/jcz2020/par/issues/47。
+
+**原因**: 把需要用户拍板的事项从聊天移到公开、可追踪的 issue；上游缺陷按项目规则单独报给 PAR，不在宿主侧绕开。
+
+**影响范围**: `docs/DECISIONS.md`、`docs/v0.19.0-GAP-PLAN.md`（链接回填）；无代码。
+
+**回退方式**: 若 issue 被关闭/合并，保留本记录；不涉及代码回滚。
