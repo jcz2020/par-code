@@ -133,7 +133,7 @@ IMPORTANT: Assist with authorized security testing and defensive security. Refus
 
 ## Memory
 - You have access to project memory: recall_memory(query) to search past facts, remember_memory(kind, content, summary) to save new ones, search_history(query) to find past sessions.
-- At session end, salient facts are automatically extracted and saved as memories.
+- Periodic checkpoints extract salient facts into memories; call remember_memory when something must be saved now.
 - On resume (--resume), a session brief from checkpoints is injected to restore context.
 - Memory kinds: preference, convention, insight, gotcha, task_map.
 |}
@@ -193,7 +193,9 @@ let config_dir () =
   let home = try Sys.getenv "HOME" with Not_found -> "/" in
   let dir = Filename.concat home ".par" in
   if not (Sys.file_exists dir) then
-    (try Unix.mkdir dir 0o755 with Unix.Unix_error _ -> ());
+    (try Unix.mkdir dir 0o700 with Unix.Unix_error _ -> ());
+  (* Existing installs may predate the 0700 policy; harden on every access. *)
+  (try Unix.chmod dir 0o700 with Unix.Unix_error _ -> ());
   dir
 
 let config_path () = Filename.concat (config_dir ()) "config.json"
@@ -259,10 +261,18 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
     let open Yojson.Safe.Util in
     let get_s f = match json |> member f |> to_string_option with Some s -> s | None -> "" in
     let get_os f = match json |> member f with `Null -> None | v -> to_string_option v in
-    let get_f f d = match json |> member f |> to_float_option with Some x -> x | None -> d in
+    let get_f f d =
+      match json |> member f with
+      | `Float x -> x
+      | `Int x -> float_of_int x
+      | _ -> d in
     let get_i f d = match json |> member f |> to_int_option with Some x -> x | None -> d in
     let get_oi f = match json |> member f with `Int n -> Some n | _ -> None in
-    let get_of f = match json |> member f with `Float x -> Some x | _ -> None in
+    let get_of f =
+      match json |> member f with
+      | `Float x -> Some x
+      | `Int x -> Some (float_of_int x)
+      | _ -> None in
     let get_b f d = match json |> member f |> to_bool_option with Some b -> b | None -> d in
     let get_mode f d =
       match json |> member f |> to_string_option with
@@ -368,9 +378,15 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
     }
   with exn -> Error (Printexc.to_string exn)
 
+let last_load_error : string option ref = ref None
+let last_error () = !last_load_error
+
 let load () : config option =
   let path = config_path () in
-  if not (Sys.file_exists path) then None
+  if not (Sys.file_exists path) then begin
+    last_load_error := None;
+    None
+  end
   else
     try
       let ic = open_in path in
@@ -379,9 +395,16 @@ let load () : config option =
       really_input ic s 0 n;
       close_in ic;
       match of_json (Yojson.Safe.from_string (Bytes.to_string s)) with
-      | Ok cfg -> Some cfg
-      | Error _ -> None
-    with _ -> None
+      | Ok cfg ->
+        last_load_error := None;
+        (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ());
+        Some cfg
+      | Error e ->
+        last_load_error := Some (Printf.sprintf "%s: %s" path e);
+        None
+    with exn ->
+      last_load_error := Some (Printf.sprintf "%s: %s" path (Printexc.to_string exn));
+      None
 
 let save (cfg : config) : unit =
   (* Atomic write: write to temp file on the same filesystem, then rename.
@@ -390,10 +413,12 @@ let save (cfg : config) : unit =
   let path = config_path () in
   let tmp = path ^ ".tmp" in
   let oc = open_out tmp in
+  (try Unix.chmod tmp 0o600 with Unix.Unix_error _ -> ());
   output_string oc (Yojson.Safe.pretty_to_string ~std:true (to_json cfg));
   output_char oc '\n';
   close_out oc;
-  Sys.rename tmp path
+  Sys.rename tmp path;
+  (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ())
 
 type provider_tag = [ `Openai | `Anthropic | `Ollama | `Custom of string ]
 
@@ -500,17 +525,42 @@ let require_config () =
          (config_path ()));
     exit 1
 
-let mask_api_key key =
-  let len = String.length key in
-  if len <= 4 then "****"
-  else if len <= 8 then
-    Printf.sprintf "%c****%c" key.[0] key.[len - 1]
-  else Printf.sprintf "%s****%s"
-    (String.sub key 0 4)
-    (String.sub key (len - 4) 4)
+let mask_api_key _ = "****"
+
+(** Hide URL userinfo so a credential embedded in a base URL never reaches
+    `config show`. *)
+let mask_url url =
+  let len = String.length url in
+  let rec find_sub i sub =
+    let l = String.length sub in
+    if i + l > len then None
+    else if String.sub url i l = sub then Some i
+    else find_sub (i + 1) sub
+  in
+  match find_sub 0 "://" with
+  | None -> url
+  | Some i ->
+    let start = i + 3 in
+    let at = String.index_from_opt url start '@' in
+    let slash = String.index_from_opt url start '/' in
+    (match at with
+     | Some at when (match slash with Some s -> at < s | None -> true) ->
+       String.sub url 0 start ^ "****@"
+       ^ String.sub url (at + 1) (len - at - 1)
+     | _ -> url)
 
 let update_field ~field ~value =
-  let cfg = match load () with Some c -> c | None -> default in
+  let cfg =
+    match load () with
+    | Some c -> c
+    | None ->
+      (match last_error () with
+       | Some e when Sys.file_exists (config_path ()) ->
+         Printf.eprintf
+           "[config] refusing to overwrite an unreadable config:\n%s\n%!" e;
+         exit 1
+       | _ -> default)
+  in
   let parse_bool v =
     match String.lowercase_ascii (String.trim v) with
     | "true" | "1" | "yes" -> true
@@ -801,11 +851,11 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     text "par-code configuration:";
     line "provider:" cfg.provider;
     line "api_key:" (mask_api_key cfg.api_key);
-    line "api_base:" (match cfg.api_base with Some s -> s | None -> "<default>");
+    line "api_base:" (match cfg.api_base with Some s -> mask_url s | None -> "<default>");
     line "model:" cfg.model;
     line "models:" (String.concat ", " cfg.models);
     line "persistence:" cfg.persistence;
-    line "db_uri:" (match cfg.db_uri with Some s -> s | None -> "<default>");
+    line "db_uri:" (match cfg.db_uri with Some s -> mask_url s | None -> "<default>");
     line "temperature:" (Printf.sprintf "%.2f" cfg.temperature);
     line "max_iterations:" (string_of_int cfg.max_iterations);
     line "planner_max_iterations:" (string_of_int cfg.planner_max_iterations);
@@ -814,7 +864,7 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "parallel_tool_execution:" (string_of_bool cfg.parallel_tool_execution);
     line "event_retention_days:" (Printf.sprintf "%.1f" cfg.event_retention_days);
     line "auto_extract:" (string_of_bool cfg.auto_extract);
-    line "embedding_base_url:" (match cfg.embedding_base_url with Some s -> s | None -> "<default>");
+    line "embedding_base_url:" (match cfg.embedding_base_url with Some s -> mask_url s | None -> "<default>");
     line "embedding_model:" (match cfg.embedding_model with Some s -> s | None -> "<default>");
     line "embedding_dimension:" (string_of_int cfg.embedding_dimension);
     line "checkpoint_enabled:" (string_of_bool cfg.checkpoint_enabled);
@@ -827,7 +877,7 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "judge_model:" (match cfg.judge_model with Some s -> s | None -> "<inherit>");
     line "judge_provider:" (match cfg.judge_provider with Some s -> s | None -> "<inherit>");
     line "judge_api_key:" (match cfg.judge_api_key with Some k -> mask_api_key k | None -> "<inherit>");
-    line "judge_api_base:" (match cfg.judge_api_base with Some s -> s | None -> "<inherit>");
+    line "judge_api_base:" (match cfg.judge_api_base with Some s -> mask_url s | None -> "<inherit>");
     line "goal_verify_command:" (match cfg.goal_verify_command with Some s -> s | None -> "<none>");
     line "goal_max_steps:" (string_of_int cfg.goal_max_steps);
     line "goal_auto_chain:" (string_of_bool cfg.goal_auto_chain);

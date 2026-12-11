@@ -45,9 +45,9 @@ let test_config_roundtrip () =
 let test_mask_api_key () =
   Alcotest.(check string) "short key" "****"
     (Par_code_config.mask_api_key "abcd");
-  Alcotest.(check string) "medium key" "a****f"
+  Alcotest.(check string) "medium key" "****"
     (Par_code_config.mask_api_key "abcdef");
-  Alcotest.(check string) "long key" "sk-t****1234"
+  Alcotest.(check string) "long key" "****"
     (Par_code_config.mask_api_key "sk-test-1234")
 
 let test_version_compare () =

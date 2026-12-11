@@ -6,7 +6,7 @@ source "$(dirname "$0")/../lib/harness.sh"
 # Columns: field value expected_regex_in_config_show
 declare -a FIELDS=(
   "provider anthropic anthropic"
-  "api_key sk-test-1234 sk-t"
+  "api_key sk-test-1234 \\*\\*\\*\\*"
   "model claude-3-haiku claude-3-haiku"
   "persistence memory memory"
   "api_base https://api.test.com https://api.test.com"
@@ -51,7 +51,7 @@ test_set_provider() {
 test_set_api_key() {
   setup_home; trap teardown_home EXIT
   par_cli config set api_key sk-test-1234 2>&1
-  par_cli config show 2>&1 | assert_contains 'sk-t'
+  par_cli config show 2>&1 | assert_contains '\*\*\*\*'
 }
 
 test_set_api_base() {

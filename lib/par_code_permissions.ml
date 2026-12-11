@@ -74,9 +74,9 @@ let load_file path : rule list =
     | _ -> []
   with _ -> []
 
-(* User rules first: an operator's deny applies even when the repository would
-   allow the same call. Then the project file, which can only tighten what the
-   user left open. *)
+(* User rules and project rules both apply; a deny anywhere wins, then the
+   first matching rule decides. This prevents a broad user allow from
+   shadowing a project deny. *)
 let load () : rule list =
   load_file (permissions_path ()) @ load_file (project_permissions_path ())
 
@@ -127,9 +127,10 @@ let matches_rule (ctx : Hook.tool_call_context) subject (r : rule) =
 
 let decide ~(rules : rule list) (ctx : Hook.tool_call_context) : action option =
   let subject = subject ctx in
-  match List.find_opt (matches_rule ctx subject) rules with
-  | Some r -> Some r.action
-  | None -> None
+  let matching = List.filter (matches_rule ctx subject) rules in
+  match List.find_opt (fun r -> r.action = Deny) matching with
+  | Some _ -> Some Deny
+  | None -> (match matching with r :: _ -> Some r.action | [] -> None)
 
 let hook (rules : rule list) : Hook.tool_call_hook =
  fun ctx ->
@@ -142,4 +143,15 @@ let hook (rules : rule list) : Hook.tool_call_hook =
              ~/.par/permissions.json to allow it."
             ctx.tool_name }
   | Some Allow -> Hook.Allow
-  | Some Ask | None -> Hook.Allow
+  | Some Ask ->
+    (* bash has a dedicated approval prompt; other tools have no interactive
+       path, so an `ask` rule is fail-closed instead of silently allowing. *)
+    if ctx.tool_name = "bash" then Hook.Allow
+    else
+      Hook.Block
+        { reason =
+            Printf.sprintf
+              "permission rule asks for approval (%s), but this tool has no \
+               interactive prompt; change the rule to allow or deny."
+              ctx.tool_name }
+  | None -> Hook.Allow

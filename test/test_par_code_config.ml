@@ -14,13 +14,24 @@ let test_mask_exactly_four () =
   Alcotest.(check string) "exactly 4 chars" "****" (mask_api_key "abcd")
 
 let test_mask_long () =
-  Alcotest.(check string) "long key masked" "sk-a****3456" (mask_api_key "sk-abcdef123456")
+  Alcotest.(check string) "long key masked" "****" (mask_api_key "sk-abcdef123456")
 
 let test_mask_five () =
-  Alcotest.(check string) "5 chars" "a****e" (mask_api_key "abcde")
+  Alcotest.(check string) "5 chars" "****" (mask_api_key "abcde")
 
 let test_mask_typical () =
-  Alcotest.(check string) "typical API key" "sk-t****5678" (mask_api_key "sk-test12345678")
+  Alcotest.(check string) "typical API key" "****" (mask_api_key "sk-test12345678")
+
+let test_mask_url () =
+  Alcotest.(check string) "userinfo hidden"
+    "https://****@example.com/v1"
+    (mask_url "https://user:pass@example.com/v1");
+  Alcotest.(check string) "no userinfo unchanged"
+    "https://example.com/v1"
+    (mask_url "https://example.com/v1");
+  Alcotest.(check string) "@ in a path is not userinfo"
+    "https://example.com/@team"
+    (mask_url "https://example.com/@team")
 
 (* ── JSON round-trip ──────────────────────────────────────────────────── *)
 
@@ -124,7 +135,7 @@ let test_show_output () =
   let cfg = { default with api_key = "sk-test12345678"; model = "gpt-4o" } in
   let output = capture_stdout (fun () -> show cfg) in
   Alcotest.(check bool) "shows provider" true (string_contains output "provider:");
-  Alcotest.(check bool) "shows masked api_key" true (string_contains output "sk-t****5678");
+  Alcotest.(check bool) "shows masked api_key" true (string_contains output "****");
   Alcotest.(check bool) "shows model" true (string_contains output "model:");
   Alcotest.(check bool) "shows temperature" true (string_contains output "temperature:");
   Alcotest.(check bool) "shows max_tokens" true (string_contains output "max_tokens:");
@@ -644,6 +655,59 @@ let test_show_max_mode () =
     (string_contains output "max_candidates:")
 
 (* ── Test runner ──────────────────────────────────────────────────────── *)
+let with_temp_home f =
+  let old = Sys.getenv_opt "HOME" in
+  let dir = Filename.temp_file "par-config-home-" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o700;
+  let rec rm_rf p =
+    if Sys.file_exists p then
+      if Sys.is_directory p then begin
+        Array.iter (fun e -> rm_rf (Filename.concat p e)) (Sys.readdir p);
+        Unix.rmdir p
+      end else Sys.remove p
+  in
+  Unix.putenv "HOME" dir;
+  Fun.protect
+    ~finally:(fun () ->
+      (match old with
+       | Some h -> Unix.putenv "HOME" h
+       | None -> Unix.putenv "HOME" "");
+      rm_rf dir)
+    f
+
+let file_mode path = (Unix.stat path).Unix.st_perm land 0o777
+
+let test_config_dir_and_save_modes () =
+  with_temp_home (fun () ->
+      let dir = config_dir () in
+      Alcotest.(check int) "config dir 0700" 0o700 (file_mode dir);
+      save default;
+      Alcotest.(check int) "config file 0600" 0o600 (file_mode (config_path ())))
+
+let test_load_accepts_int_float () =
+  with_temp_home (fun () ->
+      let json =
+        {|{"provider":"openai","api_key":"k","model":"m","event_retention_days":7}|}
+      in
+      let oc = open_out (config_path ()) in
+      output_string oc json;
+      close_out oc;
+      match load () with
+      | Some cfg ->
+        Alcotest.(check (float 0.001)) "int accepted for float field" 7.0
+          cfg.event_retention_days
+      | None -> Alcotest.fail "int-valued float field should load")
+
+let test_load_error_reported () =
+  with_temp_home (fun () ->
+      let oc = open_out (config_path ()) in
+      output_string oc "{";
+      close_out oc;
+      Alcotest.(check bool) "malformed config returns None" true (load () = None);
+      Alcotest.(check bool) "error is reported" true
+        (match last_error () with Some _ -> true | None -> false))
+
 let () =
   Alcotest.run "par_code_config"
     [ "mask_api_key", [
@@ -653,6 +717,12 @@ let () =
         Alcotest.test_case "long"      `Quick test_mask_long;
         Alcotest.test_case "five"      `Quick test_mask_five;
         Alcotest.test_case "typical"   `Quick test_mask_typical;
+        Alcotest.test_case "url"       `Quick test_mask_url;
+      ];
+      "filesystem", [
+        Alcotest.test_case "dir_and_save_modes" `Quick test_config_dir_and_save_modes;
+        Alcotest.test_case "int_float"          `Quick test_load_accepts_int_float;
+        Alcotest.test_case "error_reported"     `Quick test_load_error_reported;
       ];
       "json_roundtrip", [
         Alcotest.test_case "roundtrip"          `Quick test_json_roundtrip;

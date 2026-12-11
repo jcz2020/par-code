@@ -21,7 +21,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
      render_line ui (textf "Current config (%s):" (Par_code_config.config_path ()));
      render_line ui (textf "  Provider:    %s" cfg.provider);
      render_line ui (textf "  Model:       %s" cfg.model);
-     render_line ui (textf "  API Base:    %s" (match cfg.api_base with Some u -> u | None -> "(default)"));
+     render_line ui (textf "  API Base:    %s" (match cfg.api_base with Some u -> Par_code_config.mask_url u | None -> "(default)"));
      render_line ui (textf "  Temperature: %.1f" cfg.temperature);
      render_line ui (textf "  Max iter:    %d" cfg.max_iterations);
      render_line ui (text "\nEnter new values or press Enter to keep current.");
@@ -33,8 +33,17 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
   let prov_default = match existing with Some c -> Some c.provider | None -> Some Par_code_config.default.provider in
   let provider = prompt_line ui "Provider (openai/anthropic/ollama/+custom-name)" prov_default in
 
-  let api_key_default = match existing with Some c when c.api_key <> "" -> Some c.api_key | _ -> None in
-  let api_key = prompt_line ui "API Key" api_key_default in
+  let api_key =
+    let keep_hint =
+      match existing with
+      | Some c when c.api_key <> "" -> " (leave blank to keep current)"
+      | _ -> ""
+    in
+    let entered = prompt_line ui ("API Key" ^ keep_hint) None in
+    if entered = "" then
+      (match existing with Some c -> c.api_key | None -> "")
+    else entered
+  in
 
   let api_base =
     let hint = match String.lowercase_ascii provider with
@@ -92,7 +101,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
   in
 
   let auto_extract =
-    match read_line ui ~prompt:(text "Enable auto memory extraction at session exit? [Y/n]: ") with
+    match read_line ui ~prompt:(text "Enable periodic memory extraction at checkpoints? [Y/n]: ") with
     | Some line when String.lowercase_ascii (String.trim line) = "n" -> false
     | Some _ -> true
     | None -> true

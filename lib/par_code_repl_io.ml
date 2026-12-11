@@ -299,10 +299,11 @@ let dump_payload_debug (ui : Par_code_ui.backend) (conv : Types.conversation) =
      let rec mkdir_p d =
        if not (Sys.file_exists d) then begin
          mkdir_p (Filename.dirname d);
-         (try Unix.mkdir d 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ())
+         (try Unix.mkdir d 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ())
        end
      in
      (try mkdir_p dir with _ -> ());
+     (try Unix.chmod dir 0o700 with Unix.Unix_error _ -> ());
      let ts = int_of_float (Unix.gettimeofday ()) in
      incr payload_dump_seq;
      let path =
@@ -319,6 +320,7 @@ let dump_payload_debug (ui : Par_code_ui.backend) (conv : Types.conversation) =
        else json
      in
      let oc = open_out path in
+     (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ());
      (try output_string oc content; close_out oc
       with exn -> (try close_out oc with _ -> ()); raise exn);
      ignore (prune_payload_files ~dir ~keep:max_payload_dump_files);

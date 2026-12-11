@@ -77,14 +77,38 @@ let test_block_hook () =
        with Not_found -> false)
   | _ -> Alcotest.fail "expected Block"
 
+let test_deny_overrides_allow () =
+  let rules =
+    [ rule "*" Par_code_permissions.Allow;
+      rule "bash" Par_code_permissions.Deny ]
+  in
+  let got = Par_code_permissions.decide ~rules (ctx "bash") in
+  Alcotest.(check bool) "deny wins over an earlier allow" true
+    (got = Some Par_code_permissions.Deny)
+
+let test_ask_hook_bash_allows_prompt () =
+  let hook = Par_code_permissions.hook [ rule "*" Par_code_permissions.Ask ] in
+  match hook (ctx "bash") with
+  | Par.Hook.Allow -> ()
+  | _ -> Alcotest.fail "bash ask should fall through to the approval prompt"
+
+let test_ask_hook_non_bash_blocks () =
+  let hook = Par_code_permissions.hook [ rule "*" Par_code_permissions.Ask ] in
+  match hook (ctx "read") with
+  | Par.Hook.Block _ -> ()
+  | _ -> Alcotest.fail "non-bash ask must fail closed"
+
 let () =
   Alcotest.run "par_code_permissions"
     [ "rules", [
         Alcotest.test_case "parse actions" `Quick test_parse_actions;
         Alcotest.test_case "first match wins" `Quick test_first_match_wins;
+        Alcotest.test_case "deny overrides allow" `Quick test_deny_overrides_allow;
         Alcotest.test_case "case insensitive" `Quick test_case_insensitive_substring;
         Alcotest.test_case "subject per tool" `Quick test_subject_per_tool;
         Alcotest.test_case "wildcard tool" `Quick test_wildcard_tool;
         Alcotest.test_case "block hook" `Quick test_block_hook;
+        Alcotest.test_case "ask bash" `Quick test_ask_hook_bash_allows_prompt;
+        Alcotest.test_case "ask non-bash" `Quick test_ask_hook_non_bash_blocks;
       ];
     ]

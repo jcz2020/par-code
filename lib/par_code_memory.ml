@@ -269,9 +269,15 @@ let reclaim t ~mode =
 
 (* -- open/close ---------------------------------------------------------- *)
 
+let secure_db_files path =
+  List.iter
+    (fun p -> (try Unix.chmod p 0o600 with Unix.Unix_error _ -> ()))
+    [ path; path ^ "-wal"; path ^ "-shm" ]
+
 let open_db ?embedding_fn ?(dimension = 1536) () =
   let path = Par_code_config.db_path () in
   let migration_db = Sqlite3.db_open path in
+  secure_db_files path;
   let old_memories = read_old_memories migration_db in
   let needs_drop = old_memories <> [] in
   if needs_drop then begin
@@ -290,6 +296,7 @@ let open_db ?embedding_fn ?(dimension = 1536) () =
   | Ok mem ->
     let db = mem.Sqlite_memory.db in
     let t = { mem; db } in
+    secure_db_files path;
     drop_legacy_conversation_fts db;
     if needs_drop then begin
       reinsert_migrated db old_memories;

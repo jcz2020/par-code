@@ -867,6 +867,7 @@ This is the LAST thing you do. The user will be asked to confirm.
     Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
         Par_code_ui.note_tool_arguments ctx.tool_name ctx.input;
         Hook.Allow);
+    let goal_upgrade_notice_shown = ref false in
     (let legacy =
        List.filter
          (fun p -> String.length p > 0 && p.[String.length p - 1] = '*')
@@ -887,23 +888,35 @@ This is the LAST thing you do. The user will be asked to confirm.
            in
            let full_cmd = String.concat " " argv in
            (* v0.13.0 W1: explicit permission rules win over this policy. *)
-           match
+           let permission_action =
              Par_code_permissions.decide
                ~rules:(Par_code_permissions.load ())
                { Hook.tool_name = "bash"; tool_call_id = "";
                  input = (try Yojson.Safe.from_string cmd with _ -> `Null);
                  has_ui = true }
-           with
+           in
+           match permission_action with
            | Some Par_code_permissions.Allow -> true
            | Some Par_code_permissions.Deny -> false
            | _ ->
+             let force_ask_from_rule =
+               match permission_action with
+               | Some Par_code_permissions.Ask -> true
+               | _ -> false
+             in
              let effective_mode =
                let goal_active = match !Par_code_goal.current with
                  | Some g -> g.Par_code_goal.status = Par_code_goal.Active
                  | None -> false
                in
-               if goal_active && cfg.Par_code_config.bash_approval = "ask" then "auto_project"
-               else cfg.Par_code_config.bash_approval
+               if goal_active && cfg.Par_code_config.bash_approval = "ask" then begin
+                 if not !goal_upgrade_notice_shown then begin
+                   goal_upgrade_notice_shown := true;
+                   Par_code_ui.render_warning (Lazy.force ui)
+                     "[approvals] goal active \xe2\x80\x94 ask upgraded to auto_project"
+                 end;
+                 "auto_project"
+               end else cfg.Par_code_config.bash_approval
              in
              let mode : [ `Ask | `Auto_project | `Always ] =
                if effective_mode = "always" then `Always
@@ -951,7 +964,8 @@ This is the LAST thing you do. The user will be asked to confirm.
              in
              (match
                 Par_code_approvals.screen_command ~mode ~patterns ~has_git_root
-                  ~force_ask:strict_fallback ~argv ~full_cmd ~workspace
+                  ~force_ask:(strict_fallback || force_ask_from_rule) ~argv
+                  ~full_cmd ~workspace
               with
               | Par_code_approvals.Allow -> true
               | Par_code_approvals.Ask reason ->
