@@ -1,5 +1,34 @@
 # CHANGES
 
+## Unreleased — Bash approvals stop trusting the first word
+
+- **`ask` asks for the commands that matter**: the old `safe_commands` /
+  `safe_prefixes` whitelist ran before any path check, so `cat ~/.ssh/id_rsa`,
+  `env`, `find . -exec …` and `git diff --no-index <outside>` ran without a
+  prompt. `lib/par_code_approvals.screen_command` now owns the decision:
+  inspection commands pass only when every path is inside the project;
+  outside, sensitive, unresolved (`$`/`~`), `find -exec/-delete`, `env`,
+  shell `-c`, `xargs`, privilege and container tools always ask.
+- **`a` approves one command, not a wildcard**: a positive answer saves the
+  exact command; legacy `<word> *` patterns from older versions are ignored
+  with a startup notice, so replaying old approvals cannot widen the gate.
+  `ask` still prompts for non-inspection commands it always asked for (`make`,
+  `pytest`, `git push`); `auto_project` keeps its path policy but no longer
+  auto-runs shell strings or `env`. `PAR_APPROVAL_STRICT=1` forces every bash
+  command to ask, as the one-command safety fallback.
+- **Sensitive names are explicit**: dotenv files, private keys, certificate /
+  keystore suffixes and `.ssh`/`.aws`/`.gnupg` paths ask even when they live in
+  the project — including bare filenames such as `id_rsa` or `server.pem` — and
+  `--flag=value` options have their value classified too.
+- **Compaction keeps the archive**: the full conversation is persisted; only a
+  compacted copy goes to the model, and the new tail is merged back after the
+  turn — including cancelled and failed turns. The prefix check compares the
+  message shape (role, tool-call and block counts), so the engine's system
+  decoration cannot drop the tail. The checkpoint summary is appended to the
+  archive, and the notice renders through the TUI instead of a throwaway stdout
+  backend. `PAR_COMPACT_NON_DESTRUCTIVE=0` restores the old destructive
+  behaviour for one release.
+
 ## v0.18.13 — Model picker works without a listing route (released 2026-12-10)
 
 - **The composer box closes**: the input's top border gains its right corner and
