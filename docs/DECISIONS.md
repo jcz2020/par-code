@@ -3880,3 +3880,101 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `test/integration/lib/harness.sh`、`test/integration/run.sh`、`test/integration/lib/harness_self_test.sh`、`CHANGES.md`。
 
 **回退方式**: 回退本提交，恢复 `if ( "$func" )` 与 `return 1`。
+
+## [2026-12-11] v0.19.0：安全与数据批次合并
+
+**Tag**: Decision
+
+**变更前**: 计划把安全/数据（A）与交付/密钥（B）分成两个版本讨论，版本号未定。
+
+**变更后**: A+B 合并为 **v0.19.0** 目标；`dune-project` 仍停在 0.18.13，直到用户明确发版时再 bump，并同步 `test/test_par_code.ml:2`。
+
+**原因**: 安全绕过、破坏性压缩、安装器/发布门、密钥权限同属“现有行为不可信”，分两次发会让第一批修完仍不能宣称可信；合并成一个有完整验收矩阵的波次更省发布成本。
+
+**影响范围**: `docs/v0.19.0-GAP-PLAN.md`、`CHANGES.md`（发版时）、`docs/DECISIONS.md`；无代码。
+
+**回退方式**: 若范围过大，回退为只发 A 的 v0.18.14，B 顺延；不涉及代码回滚。
+
+## [2026-12-11] bash 审批：项目内自动、项目外必问
+
+**Tag**: Fix
+
+**变更前**: `safe_commands`/`safe_prefixes` 只按首词/字符串前缀直接放行；`cat ~/.ssh/id_rsa`、`env`、`find -exec`、`git diff --no-index <外部>` 绕过弹窗（P0）。`always` 回答 `a` 保存 `<first_word> *`，会把批准范围静默放大。
+
+**变更后**: 白名单只保留无副作用命令；读文件类与 git 读子命令统一走 `classify`（项目内放行，外部/敏感/未解析询问）；`find -exec/-delete`、`env/printenv`、shell `-c`、`xargs`、`sudo/su` 等一律询问；`git --no-index/--ext-diff/--output` 询问；`a` 只保存当前完整命令，历史通配 pattern 不再授权；`ask` 对非白名单命令仍保持“必问”，`auto_project` 才做项目内自动。
+
+**原因**: 审批的承诺是“危险命令先问”；首词/前缀匹配把通道打开，且 `find` 让白名单变成任意执行。
+
+**影响范围**: `lib/par_code_setup.ml`、`lib/par_code_approvals.ml|.mli`、`test/test_par_code_approvals.ml`、`CHANGES.md`、`docs/AGENTS.md`（审批语义）。
+
+**回退方式**: 保留一个版本的“全部必问”安全兜底开关；若新策略不可用，回退到全部询问，不回退到旧首词白名单。
+
+## [2026-12-11] 上下文压缩：完整会话存档 + 压缩副本送模型
+
+**Tag**: Fix
+
+**变更前**: 回合前超预算 → `compact` → `conv := compacted` → 回合末写回；原始消息从 `conversation_messages` 永久消失，历史搜索与 `/sessions` 都无法找回（P1）。
+
+**变更后**: 内存保留完整会话并只持久化它；需要压缩时生成压缩副本，仅把副本传给 `Runtime.invoke ?conversation`；返回后把新增尾巴追加回完整会话。压缩提示走 TUI 转录 sink 或写入事件，不再写临时 stdout backend。
+
+**原因**: 压缩应改变“送给模型的上下文”，不应删除“用户的历史存档”；这是与对照工具的核心差距之一。
+
+**影响范围**: `lib/par_code_context.ml`、`lib/par_code_repl.ml`、`test/test_par_code_context.ml`、`test/test_par_code_repl.ml`、`CHANGES.md`、`docs/AGENTS.md`。
+
+**回退方式**: 环境开关 `PAR_COMPACT_NON_DESTRUCTIVE=0` 回到旧行为一个版本；确认迁移无风险后移除。
+
+## [2026-12-11] 会话树：价值判断先行，暂缓完整树
+
+**Tag**: Decision
+
+**变更前**: 计划把“会话树”列为下一代数据模型，候选方案为宿主最小树或上游消息级树。
+
+**变更后**: 先做价值判断；结论是暂缓完整树。若未来出现真实需求，先实现最小切片（从第 N 条分叉 → 新会话 + parent/label metadata + `/sessions` 分组），再决定是否上游化。
+
+**原因**: 无 issue、无用户请求；现有 `/sessions`+fork、checkpoint、`/undo`、`-c`、max-mode 已覆盖多数替代路径；完整树的存储/搜索/迁移成本高，且可能与未来的上游模型冲突。
+
+**影响范围**: `docs/v0.19.0-GAP-PLAN.md` P6.1；无代码。
+
+**回退方式**: 若用户确认要做，另立实施计划；本决策不阻塞其它批次。
+
+## [2026-12-11] 扩展平台：先提需求 issue，不实现代码
+
+**Tag**: Decision
+
+**变更前**: 计划要求决定“暂不做代码插件”还是“启动扩展 API 设计”。
+
+**变更后**: 在 `jcz2020/par-code` 提一条 feature issue，明确需求、边界与安全约束；本波次不实现任何代码扩展。
+
+**原因**: 扩展平台是产品定位问题，且进程内扩展拥有宿主权限；先把需求与安全模型公开化，避免在代码里先做一个不可撤销的扩展点。
+
+**影响范围**: GitHub issue（待回填链接）、`docs/v0.19.0-GAP-PLAN.md` P6.2；无代码。
+
+**回退方式**: 关闭/改写 issue 即可；不影响 A–C 批次。
+
+## [2026-12-11] 上游缺口：工具结果 preview 固定 500 字节
+
+**Tag**: Gap
+
+**变更前**: 宿主 TUI 展开工具行只能看到 `Tool_completed.result_preview`；引擎在 `core/engine.ml:1255-1257` 把超过 500 字节的结果截成前 500 字节 + `... (N bytes total)`。宿主自有结果可落盘 32K，但引擎内建（如 bash）结果没有完整入口。
+
+**变更后**: 按项目规则在 `jcz2020/par` 报 issue，请求可配置 preview 上限或完整结果访问；等待上游修复，不在 par-code 侧自建替代存储。非破坏压缩经核实只需宿主 `~save:false` + 完整会话存档，不需要 SDK 配合，故不另报。
+
+**原因**: “展开”看不到完整输出是真实的可用性缺口；按项目边界只报缺陷，不绕开。
+
+**影响范围**: GitHub issue（待回填链接）、`test_par_code_tool_summary.ml`（如未来上游提供完整结果，补相应测试）；无代码。
+
+**回退方式**: 若上游拒绝，记录决定并在 TUI 保留现有 excerpt 与磁盘路径提示；不建平行存储。
+
+## [2026-12-11] issue 已建：#60 扩展需求、#46 上游 preview
+
+**Tag**: Record
+
+**变更前**: 2026-12-11 的决策只写了“将提 issue”，没有编号。
+
+**变更后**: par-code 扩展平台需求为 https://github.com/jcz2020/par-code/issues/60；上游工具结果 preview 缺口为 https://github.com/jcz2020/par/issues/46。会话树仍按价值判断暂缓，未建 issue。
+
+**原因**: 把公开讨论入口固定下来，后续评论与验收能回到同一编号。
+
+**影响范围**: `docs/v0.19.0-GAP-PLAN.md`、`docs/DECISIONS.md`；无代码。
+
+**回退方式**: 若需求否决不实现，关闭对应 issue 并保留记录。
