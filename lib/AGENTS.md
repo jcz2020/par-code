@@ -1,6 +1,6 @@
 # lib/ — the `par_code` library
 
-**Score 15** — 71 files (42 `.ml`, 27 `.mli`, `dune`), ~17k LOC. Earned its file: the entire product core; every other directory consumes it.
+**Score 15** — 71 files (43 `.ml`, 27 `.mli`, `dune`), ~18k LOC. Earned its file: the entire product core; every other directory consumes it.
 
 Flat directory — no subdirs; the module set IS the architecture. All modules are top-level `Par_code_*` (`(wrapped false)` in `dune`). Adding a module = one file; `lib/dune` is a single library stanza.
 
@@ -8,12 +8,12 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 
 | Task | Modules (LOC) |
 |---|---|
-| Runtime bootstrap: tools, agents, middleware, bash approval | `par_code_setup.ml` (960) |
+| Runtime bootstrap: tools, agents, middleware, bash approval | `par_code_setup.ml` (1003) |
 | Skills: discovery, remote sync, body injection, `/distill` proposal + atomic write | `par_code_skills.ml` (350) + `par_code_distill.ml` (374) |
-| REPL loop, slash commands, goal/chain driver, resume, cancellation, save gating | `par_code_repl.ml` (1842) + `par_code_repl_io.ml` (301) |
-| Full-screen Notty TUI: frame, status, input editing, modal, scrollback, mouse | `par_code_screen.ml` (2291) — sole terminal owner |
-| Rendering: image algebra, ANSI backend, tables/cost, streaming markdown | `par_code_ui.ml` (1123) + `par_code_ui_markdown.ml` (349) |
-| Config (40 fields, embedded main-agent prompt) + wizard | `par_code_config.ml` (805) + `par_code_config_wizard.ml` (226) |
+| REPL loop, slash commands, goal/chain driver, resume, cancellation, save gating | `par_code_repl.ml` (2248) + `par_code_repl_io.ml` (301) |
+| Full-screen Notty TUI: frame, status, input editing, modal, scrollback, mouse | `par_code_screen.ml` (4202) — sole terminal owner |
+| Rendering: image algebra, ANSI backend, tables/cost, streaming markdown | `par_code_ui.ml` (1239) + `par_code_ui_markdown.ml` (349) |
+| Config (40 fields, embedded main-agent prompt) + wizard | `par_code_config.ml` (896) + `par_code_config_wizard.ml` (226) |
 | Memory: SQLite/FTS5/vec0, export, prune, storage reclaim + tool bindings | `par_code_memory.ml` (700) + `par_code_memory_tools.ml` (282) |
 | Plan mode: six-section gate, synthesizer fallback, plan files | `par_code_plan_tools.ml` (574) |
 | Long-session continuity: periodic/manual checkpoint + memory extraction | `par_code_checkpoint.ml` (449) + `par_code_extractor.ml` (258) |
@@ -21,12 +21,12 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 | Best-of-N: candidates + selector | `par_code_max_mode.ml` (168) + `par_code_selector.ml` (133) |
 | Model sandbox: approvals, permission rules, edit preview, line diff | `par_code_approvals.ml`, `par_code_permissions.ml` (145), `par_code_edit_preview.ml` (153), `par_code_diff.ml` (127) |
 | Tool plumbing: result capping/hygiene, one-line summaries, `!cmd` passthrough | `par_code_payload.ml` (348), `par_code_tool_summary.ml` (284), `par_code_shell.ml` |
-| Sessions / subagents / upgrade / snapshot / git | `par_code_session.ml` (210), `par_code_delegate.ml` (340), `par_code_upgrade.ml` (683), `par_code_snapshot.ml`, `par_code_git_tools.ml` (218) |
+| Sessions / subagents / upgrade / snapshot / git | `par_code_session.ml` (210), `par_code_delegate.ml` (340), `par_code_upgrade.ml` (850), `par_code_snapshot.ml`, `par_code_git_tools.ml` (218) |
 | Workflows on files (v0.10.0) | `par_code_flow.ml` (185) — `.par/flows/<id>.json` → `/flow` |
 
 ## CONVENTIONS
 
-- 800-line file limit — extract when exceeded. Over the line today: `screen` (2291), `repl` (1842), `ui` (1123), `setup` (960), `config` (805). `repl_io`/`config_wizard` exist because of this rule; split off pure cores, not new coupling.
+- 800-line file limit — extract when exceeded. Over the line today: `screen` (4202), `repl` (2248), `ui` (1239), `setup` (1003), `config` (896). `repl_io`/`config_wizard` exist because of this rule; split off pure cores, not new coupling.
 - v0.9.0 W0/W1: user skills live at `./.par/skills/<id>/skill.md` (project first) and `~/.par/skills/`; only `trigger: manual` is registered; the REPL adds `/skills` and `/<id>`; the SDK does not consume `body_path`, so `Par_code_skills.read_body` injects the body via `~system_prompt_appendix`.
 - v0.9.0 W2: `/distill` calls the tools-free `skill-distiller` agent for one JSON proposal; `par_code_distill` validates id/reserved/builtin/existing/description/body, shows it, writes via temp-file parse + rename, backs up to `.par/backups/skills/` on `--force`, then reloads; Build mode only. `--id <id>` pins the target id (overriding the model's pick) and is what makes `--force` reachable; the model call runs on `Runtime.invoke` with a REPL cancellation token (`?on_invoke` scopes it to the call), so Ctrl+C cancels instead of exiting.
 - v0.11.0 远程 skill：`skill_sources` 里的 URL 在启动与 `/skills reload` 下载到 `~/.par/skills-remote/<id>/skill.md`，再作为 `Remote` 来源扫描；优先级 project > user > remote，远程永远不覆盖本地同名 id。远程内容按不可信输入处理：只收 markdown，id 必须匹配 `[a-z0-9-]` 且不撞保留命令/内置 skill，单文件 256 KiB 上限，失败保留旧缓存。Eio 的 brand 参数放不进模块级 ref，按 SDK 的做法用 `Obj.repr` 存、`Obj.obj` 取。
@@ -46,8 +46,9 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 - v0.18.11 窄屏与升级完整性：`status_bar_text`/`search_line`/`picker_footer`/`picker_title` 是状态栏、Ctrl-R、picker 的降级入口（模型名可省略，`build`/`plan` 留到最后，picker 容量 0 时显示 `too small`，18 列放不下时缩短为 `tiny`，且 Enter 无效）；`layout_heights` 允许 body=0，`status_row_visible`/`rule_row_visible` 决定 2/3 行窗口保留哪些固定行；`mouse_release` 让未移动的 Release 成为点击（`tap to expand` 可点）；`frame_sig` 含终端尺寸且 Resize 后 0.5s 重绘，并且每次 render 前 `Unix.tcflow stdout TCOON` 恢复被停住的 pty 输出（#49 macOS `/help`+Ctrl-O 后写成功但 master 读不到），`PAR_TUI_RESIZE_LOG` 可追踪 render/paint；升级侧 `package_files`+`install_files_core` 整包备份/落位/冒烟/回滚，`installed_files` 供卸载，`fetch_latest_tag ~force:true` 让显式 update 忽略 24h 启动缓存，`check_report` 统一 `--check` 文案与退出码。
 - v0.18.12 回合内命令：`is_command_line`（首 token 在 `Par_code_ui.commands` 里）命中后，设置类 `/model`（带参数直接切，裸命令优先用 `models_cache`/配置，必要时 0.8s 超时调 listing 后弹 picker）与 `/verbosity` 由 REPL 的 `set_command_hook` 立即执行；其余命令进 `pending_lines`，回合结束后的 `read_line` 直接返回并照常分发。`deliver_or_defer` 在工具边界/收尾兜底，绝不把命令 `Runtime.steer` 成用户消息。
 - v0.18.13 模型手输与列表完整性：`pick ~allow_custom:true` 在 query 无匹配时把输入作为答案；`/model` 列表来自 `models_cache`→配置→1.5s（回合中 0.8s）listing，且始终把当前模型并入；listing 失败时先提示再开 picker，不再只报 warning。`Par_code_session.list_sessions_from_db` 从 `conversations` 左连 `events`，fork 出来的会话（无事件）立即出现在 `par session list`，时间取 `updated_at`。SDK 自带 demo skill 以 `Manual`+`All_tools` 注册：不再被 “audit”/“review” 等词自动激活并叠出 `Only[read;grep;find]` 把 bash 剥掉。
+- v0.19.0 TUI 正确性（未发版）：回合/命令 ticker 活跃时只有它绘制，backend sink 只 append；`t.pending_bx` 是 pending 工具块的稳定缓存记录，行/展开变化才 bump `bx_rev`；`/sessions N`（1–200）可加载更多，重放后报告无法重放的 tool/system 消息数；composer 在 `Term.image` 后用 `Term.cursor` 定位硬件光标（modal/picker/search 隐藏），IME #59 的 macOS 真机验证仍走 issue；长审批 footer 保留 `[enter] deny`；复制 toast 改说“sent … to the clipboard”（不声称 OSC 52 一定被采纳）；`@` 索引是 `file_scan` 状态机，每次按键/pump 最多 200 项，点文件纳入、构建/依赖目录跳过。`bench/bench_frame.ml` 是无头帧基准（100/1000/10000 条）；`handle_key` 已导出供按键序列测试。
 - v0.15.7 结果与取消：宿主注册工具与 MCP 工具都过 `Par_code_payload.cap_handler_result`（`tool_output_chars` 默认 32K，超出写 `.par/tool-results/` + 路径）；PAR 0.18 起 `runtime_config.max_tool_result_chars` 也在 engine 层封顶，bash 的重建 handler 由它覆盖（bash 无落盘）。MCP 启动时 `wrap_mcp_bindings` + `update_agent_tools` 挂主 agent，重名工具跳过以免顶掉内置 handler。取消交给 SDK 原生 socket shutdown；`/flow run` 无 token，仍用宿主 `with_interrupt`。弹窗里 Esc 只拒绝当前步，Ctrl-C 才取消整轮（状态栏如实显示）。
-- v0.13.0 W1 权限规则：`~/.par/permissions.json` + `./.par/permissions.json` 的 `rules`，按顺序**第一条命中生效**；`tool` 可为 `*`，`match` 是 bash 命令 / 文件工具路径的大小写不敏感子串。`deny` 走 tool_call_hook 对所有工具生效，`allow`/`ask` 对 bash 在审批决策里生效。用户级规则先读，项目级后读（运维 deny 压过仓库 allow）。Yojson 的 `member` 对非对象会抛，取字段一律防御式（工具入参可能是 null）。
+- v0.13.0 W1 权限规则：`~/.par/permissions.json` + `./.par/permissions.json` 的 `rules`，`tool` 可为 `*`，`match` 是 bash 命令 / 文件工具路径的大小写不敏感子串。`deny` 走 tool_call_hook 对所有工具生效；`allow`/`ask` 对 bash 在审批决策里生效。v0.19.0 起用户级与项目级规则同时参与：任意 `deny` 优先，否则第一条命中生效（用户级 allow 不再遮项目 deny）。非 bash 工具的 `ask` 失败关闭（Block），不会静默放行。Yojson 的 `member` 对非对象会抛，取字段一律防御式（工具入参可能是 null）。
 - v0.10.0 并发：`delegate_batch` 直接走 SDK 的 `Runtime.invoke_parallel`（`~parallel_limit:4 ~failure_policy:Continue_on_failure`），成功/失败两个列表各自保序，用 `merge_batch_results` 按 `spec.input` 双指针归并回输入序；**不要比较 spec 结构**——含 approval handler（函数字段），`(=)` 会抛。并行子任务必须只读（`delegate_batch` 只收 `explore`）。max-mode 仍走自己的 `Eio.Fiber.all`：它需要 usage，而 `invoke_parallel` 的 step 结果只回 text/tool_calls。
 - v0.10.0 工作流：流程定义放 `.par/flows/<id>.json`（内容就是 `workflow_def` 的 yojson），`/flow run` 用 **同步** `submit_workflow`（输入循环在同一个线程里跑，`submit_workflow_async` 的 fiber 在等输入时不会被调度），并起一个后台 fiber 每 5 秒打 `[flow] still running (Ns)`；定义里出现 `planner`/`par`/`general` 这类可能停下的 agent 时先警告 —— **但审批提示仍会送到终端，用户看得到也能回答**，不要把它当成挂死。格式由 `[@@deriving yojson]` 决定：step 是 `["Agent_call", {...}]`，空构造子如 `["Continue_on_failure"]`，`variables` 是 `[[name, value]]`。
 - v0.10.0 崩溃恢复：REPL 与 `par ask` 的 invoke 都带 `~durable:true`；启动用 `list_orphaned_invokes` 提示孤儿行，`/resume [id|discard]` 走 `recover_invoke`；`Runtime` 没有删除入口，discard 通过 setup 暴露的 persistence service 调 `delete_invoke_checkpoint_fn`。语义至少一次：崩溃时在跑的那一轮重跑、已完成的工具批次不重跑；等审批挂起的运行不进孤儿列表。

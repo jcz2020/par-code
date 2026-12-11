@@ -13,11 +13,12 @@ par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，ag
 ```
 par-code/
 ├── bin/              # Cmdliner CLI：main.ml 739 行，36 flag → bin/AGENTS.md
-├── lib/              # 42 .ml + 27 .mli，~17k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
-├── test/             # Alcotest 35 exe / 595 用例 → test/AGENTS.md
+├── lib/              # 43 .ml + 27 .mli，~17k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
+├── test/             # Alcotest 36 exe / 697 用例 → test/AGENTS.md
 │   └── integration/  # 14 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
-├── scripts/          # install.sh / build-macos.sh / checksums.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
+├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
+├── bench/            # 无头帧构造基准（100/1000/10000 entry）
 ├── spike/            # Notty 探针，仍在编译
 ├── examples/flows/   # flow JSON fixtures
 ├── .github/          # ci.yml（push/PR matrix）+ release.yml（stable tag 触发）

@@ -3978,3 +3978,45 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/v0.19.0-GAP-PLAN.md`、`docs/DECISIONS.md`；无代码。
 
 **回退方式**: 若需求否决不实现，关闭对应 issue 并保留记录。
+
+## [2026-12-11] 安装、升级与发布：staging、校验和、测试门
+
+**Tag**: Fix
+
+**变更前**: 安装器直接解压到 `PREFIX/bin` 并原地覆盖；macOS zip 多一层目录导致 `par` 找不到；缺校验和时只告警继续；HTTP 206 被当作失败；源码升级执行未校验的 tag 归档；相对符号链接按 cwd 解析；`--uninstall` 猜 `~/.par/bin`；release 不跑测试、dispatch 可用任意 ref/版本发布。
+
+**变更后**: 安装器先解压到 `PREFIX/bin/.par-stage.<pid>`，备份旧 binary/库，`par --version` 冒烟通过后才落位，失败完整回滚；macOS 包自动拍平一层；缺校验和默认拒绝（`--allow-no-checksum` / `PAR_ALLOW_NO_CHECKSUM=1` 才继续），`checksums.txt` 同时接受旧式裸哈希与新式“哈希 + 文件名”；接受 206 续传；源码升级下载 release 源码包并校验发布的 SHA-256，校验通过才解压；符号链接按链接所在目录解析并 realpath；`--uninstall` 用运行中的可执行路径；release 新增 `verify` job（tag/input 必须等于 `dune-project`，dispatch 仅限 `refs/heads/main`，跑 build + `dune runtest`），Linux 产物解包后跑 `par --version`，macOS 产物解压后同样冒烟。
+
+**原因**: 交付链的承诺是“装上去的确实是这个版本、失败不动旧版本”；原实现把下载、解压、覆盖、发布各自当作独立步骤，任一步失败都可能留下半套文件或发布未测试的树。
+
+**影响范围**: `scripts/install.sh`、`scripts/checksums.sh`、`scripts/build-macos.sh`、`scripts/docker/linux-bundle.Dockerfile`、`.github/workflows/release.yml`、`lib/par_code_upgrade.ml|.mli`、`bin/main.ml`、`test/test_par_code.ml`、`test/integration/lib/installer_test.sh`、`test/integration/cli/upgrade_test.sh`。
+
+**回退方式**: 安装器保留旧版本脚本一个 release；发布门是独立 job，可先降为 warn；源码升级可临时设 `PAR_UPGRADE_FORCE_SOURCE=1` 走安装器兜底。
+
+## [2026-12-11] 密钥与权限：最小可见、deny 优先、ask 失败关闭
+
+**Tag**: Fix
+
+**变更前**: `~/.par` 0755，`config.json`/`par.db`/`history` 0644；`config show` 泄露 key 的前后各 4 位；向导把完整 key 作为默认值回显；用户级 `allow` 可遮项目 `deny`；非 bash 工具的 `ask` 规则静默放行；goal 激活时 `ask` 升级为 `auto_project` 无提示；配置浮点字段只接受 `Float`，解析失败统一显示“No config found”。
+
+**变更后**: `~/.par` 0700，配置/数据库/历史/payload 0600（已有文件在访问时修复）；key 一律显示 `****`，`api_base`/`db_uri`/embedding URL 的 userinfo 脱敏；向导留空保留旧 key、不回显；`decide` 先找任意 `Deny` 再按首条命中；非 bash 的 `ask` 返回 Block；goal 升级只提示一次；`get_f`/`get_of` 接受 Int，`load` 记录具体解析错误并由 `config show` 显示。
+
+**原因**: 本地密钥和审批弹窗是用户唯一能看见的安全边界；把“看过并同意”降级成“默认允许”或把密钥写进终端历史，都会让边界名存实亡。
+
+**影响范围**: `lib/par_code_config.ml`、`lib/par_code_config_wizard.ml`、`lib/par_code_memory.ml`、`lib/par_code_permissions.ml`、`lib/par_code_repl_io.ml`、`lib/par_code_setup.ml`、`bin/main.ml`、`README.md`、`test/test_par_code_config.ml`、`test/test_par_code_permissions.ml`。
+
+**回退方式**: 权限位可用显式 `chmod` 修复脚本回退；key 掩码/URL 脱敏是纯展示，可单独回退；`ask` 的 Block 可改回 Allow 一个版本，但不回退到用户 allow 遮 deny。
+
+## [2026-12-11] TUI 正确性：单绘制者、重放边界、硬件光标与有界索引
+
+**Tag**: Fix
+
+**变更前**: 回合中 backend sink 与 ticker 都可能写 Notty；`pending_block` 每帧新建记录，`bx_rev` 永远为 0，缓存无法命中；`/sessions` 固定 20 条且重放只显示 user/assistant 文本，工具/系统消息静默消失；composer 从不调用 `Term.cursor`，macOS 输入法预编辑没有硬件光标（#59）；长审批 footer 丢掉 Enter=拒绝；复制 toast 声称已复制；`@` 首次索引同步扫全树。
+
+**变更后**: 回合/命令 ticker 活跃时只有 ticker 绘制，sink 只 append；pending 工具块使用 `t.pending_bx` 稳定记录，行/展开变化才 bump `bx_rev`；`/sessions N`（上限 200）可加载更多，重放后报告“N message(s) contain tool/system content not replayed”；composer 按 `scroll_before` 计算硬件光标并在 `Term.image` 后调用 `Term.cursor`，modal/picker/search 隐藏；长审批 footer 以 `[enter] deny` 开头；toast 改为 “sent N characters to the clipboard”（不声称终端已采纳）；`@` 索引改为可恢复的 `file_scan`，每次按键/pump 最多处理 200 项，点文件纳入、构建/依赖目录跳过。
+
+**原因**: 双绘制会在 macOS 冻结整屏；缓存键永远为 0 让长回合每帧重排；静默省略工具消息会让用户把旧会话当成完整上下文；IME 预编辑没有硬件光标是输入法不可用的结构性原因；同步扫盘会在首次 `@` 时卡住 composer。
+
+**影响范围**: `lib/par_code_screen.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_session.ml|.mli`、`lib/par_code_ui.ml`、`bench/`、`scripts/bench-frame.sh`、`test/test_par_code_screen.ml`、`test/test_par_code_session.ml`。
+
+**回退方式**: 逐项独立；单绘制者可用 sink 直接 render 回退（不推荐），`/sessions` 限制/重放提示与 `@` 扫描可单独回退；硬件光标在 `Term.cursor` 调用处可禁用。macOS 真机验证仍走 #59 issue 评论，不在宿主侧假设已通过。

@@ -40,6 +40,14 @@ Or ask a single question without the interface:
 par ask "Why does the release workflow pin actions to commit SHAs?"
 ```
 
+The installer verifies the published SHA-256 and refuses to install when no
+checksum is available (`--allow-no-checksum` or `PAR_ALLOW_NO_CHECKSUM=1` is
+the explicit override).
+`par upgrade` stages the new binary and libraries, runs `par --version`, and
+restores the old set if anything fails. On a platform without a prebuilt
+binary it downloads the release source archive, verifies its published
+SHA-256, and builds from source.
+
 Continue where you left off — the most recent conversation, or one by id or
 unique prefix:
 
@@ -98,8 +106,9 @@ test commands before claiming success.
 Memory lives in SQLite under `~/.par/par.db` with FTS5 full-text search and
 optional vector search, scoped per project (keyed on the git root). A compact
 index is injected into the system prompt each turn; the agent can call
-`recall_memory` / `remember_memory` itself, and on exit it extracts what it
-learned. You stay in control:
+`recall_memory` / `remember_memory` itself. Periodic checkpoints extract
+salient facts during long sessions, and you can ask it to remember something
+explicitly at any time. You stay in control:
 
 ```sh
 par memory list

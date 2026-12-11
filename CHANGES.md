@@ -28,6 +28,32 @@
   archive, and the notice renders through the TUI instead of a throwaway stdout
   backend. `PAR_COMPACT_NON_DESTRUCTIVE=0` restores the old destructive
   behaviour for one release.
+- **Install, upgrade and release are one transaction**: the installer extracts
+  into a staging directory, keeps the old binary and bundled libraries until a
+  `par --version` smoke test passes, and rolls back on any failure; the macOS
+  zip's extra directory is flattened; missing checksums refuse by default
+  (`--allow-no-checksum` / `PAR_ALLOW_NO_CHECKSUM=1` is the explicit override); HTTP 206 resumes are
+  accepted; source upgrades download the release source archive and verify
+  its published SHA-256 before extracting; relative symlinks resolve against
+  the link, so `update` and `--uninstall` operate on the real install.
+- **Release cannot publish an unverified tree**: a `verify` job checks that the
+  tag/input equals `dune-project`, requires dispatch from `refs/heads/main`,
+  runs build + `dune runtest`, and smoke-tests each Linux artifact; the
+  macOS job unzips and runs `par --version` before uploading. The SQLite
+  amalgamation sets `SQLITE_DEFAULT_FILE_PERMISSIONS=0600`.
+- **Secrets and permissions are least-privilege**: `~/.par` is 0700 and
+  `config.json`, `par.db`, `history` and payload dumps are 0600 (existing files
+  are hardened on access); `config show` prints `****` for keys and hides URL
+  userinfo; the wizard no longer echoes a stored key; `deny` wins over a
+  broader `allow`; a non-bash `ask` rule fails closed; goal-driven
+  `ask → auto_project` prints a one-time notice.
+- **TUI correctness debt cleared**: only the turn/shell ticker paints while it
+  is active (the backend sink appends), the running tool block keeps one stable
+  cache record, `/sessions N` raises the list limit and replay reports omitted
+  tool/system messages, the composer places the hardware cursor (IME #59),
+  the long approval footer keeps `[enter] deny`, and `@` completion walks the
+  tree in bounded steps instead of blocking the first keypress. A headless
+  frame benchmark and key-sequence tests lock the behavior in.
 
 ## v0.18.13 — Model picker works without a listing route (released 2026-12-10)
 

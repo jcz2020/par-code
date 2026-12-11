@@ -1,6 +1,6 @@
 # test/integration/ — bash/tmux e2e harness
 
-**Score 9** — 21 files (15 `*_test.sh`, `run.sh`, `README.md`, 4 shared files), 3 subdirs, ~1.8k LOC. Earned its file: distinct domain (bespoke harness sharing zero code with the Alcotest suite).
+**Score 9** — 26 files (20 `*_test.sh`, `run.sh`, `README.md`, `AGENTS.md`, 3 shared helpers), 3 subdirs, ~2.2k LOC. Earned its file: distinct domain (bespoke harness sharing zero code with the Alcotest suite).
 
 `run.sh` (38 LOC) cds to the project root, discovers `cli/*_test.sh` + `repl/*_test.sh` + `lib/*_test.sh` via `find | sort`, runs each with `bash`, prints `Files: N passed, M failed`, exits non-zero on any failure. No LLM and no external network: CLI tests exec the built binary; REPL tests point the dummy config at the dead endpoint `http://127.0.0.1:9`. The one exception is a loopback-only fault-injection server (`lib/silent_provider.py`), which binds `127.0.0.1:0`, writes its port to argv[1], sends SSE headers, then goes silent forever (the Esc-cancels-stalled-turn test).
 
@@ -11,9 +11,9 @@
 | Discovery + runner | `run.sh` |
 | Shared env | `lib/config.sh` (25) — `PAR_BIN` (default `_build/default/bin/main.exe`, rebased onto the project root), `PROMPT_TIMEOUT=8`, `POLL_INTERVAL=0.1`, `CLI_TIMEOUT=10`, `write_dummy_config` |
 | Shared API | `lib/harness.sh` (172) — `setup_home teardown_home par_cli tmux_spawn tmux_wait_for tmux_send tmux_capture assert_contains assert_not_contains assert_exit_zero fail pass test_case run_tests` |
-| CLI subcommand e2e (no tmux) | `cli/` — `config_set_test.sh` (286 LOC, bulk round-trip + one case per field), `memory`, `plan`, `session`, `version_config` |
+| CLI subcommand e2e (no tmux) | `cli/` — `config_set_test.sh` (286 LOC, bulk round-trip + one case per field), `memory`, `plan`, `session`, `upgrade` (uninstall/symlink), `version_config` |
 | REPL e2e (tmux) | `repl/` — `basics`, `cjk_input`, `goal_chain`, `max_mode`, `modes`, `resize`, `resume`, `silent_provider`, `startup` |
-| Fault injection | `lib/silent_provider.py` — std-lib only, port file handshake, never writes a byte |
+| Fault injection / installer | `lib/silent_provider.py` (std-lib only, port file handshake, never writes a byte); `lib/installer_test.sh` (fake zip, rollback, checksums) |
 | Harness self-check (#58) | `lib/harness_self_test.sh` — a helper that only `return 1` must fail the case and the runner |
 
 ## CONVENTIONS
