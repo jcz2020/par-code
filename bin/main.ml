@@ -123,7 +123,13 @@ let cmd_config_show () =
   match Par_code_config.load () with
   | Some cfg -> Par_code_config.show cfg
   | None ->
-    Par_code_ui.render_notice ui "No config found. Run `par config` to create one."
+    (match Par_code_config.last_error () with
+     | Some e ->
+       Par_code_ui.render_error ui
+         (Printf.sprintf "Cannot read the configuration:\n%s" e)
+     | None ->
+       Par_code_ui.render_notice ui
+         "No config found. Run `par config` to create one.")
 
 let term_config_show =
   let open Term in
@@ -194,7 +200,7 @@ let cmd_upgrade check_opt to_opt uninstall_opt purge_opt =
         exit 2
       end
     end;
-    let bin_dir = Filename.concat dir "bin" in
+    let bin_dir = Par_code_upgrade.running_bin_dir () in
     let cache = Filename.concat dir ".latest-cache.json" in
     let owned = Par_code_upgrade.installed_files ~bin_dir in
     if owned = [] then Par_code_ui.render_notice ui "Nothing to remove.";

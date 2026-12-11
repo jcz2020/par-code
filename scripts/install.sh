@@ -45,20 +45,11 @@ trap cleanup EXIT
 ensure_target_writable() {
     _bin="$PREFIX/bin"
     mkdir -p "$_bin" 2>/dev/null || { error "cannot create $_bin"; exit 1; }
-    _t="$_bin/par"
-    [ -e "$_t" ] || return 0
-    [ -w "$_t" ] && return 0
-    # The file can be unwritable while the directory is ours (a previous
-    # `curl | sudo bash` leaves a root-owned binary). Replacing it then only
-    # needs write permission on the directory: unlink, do not open for writing.
-    if [ -w "$_bin" ] && rm -f "$_t" 2>/dev/null; then
-        info "removed the unwritable $_t before installing"
-        return 0
-    fi
-    error "cannot replace $_t (its directory is not writable; likely owned by another user)"
-    error "fix: sudo rm -f '$_t'  &&  re-run this installer"
-    error "  (or, to elevate the whole pipeline: curl <url> | sudo bash)"
-    exit 1
+    [ -w "$_bin" ] || {
+        error "cannot write $_bin (likely owned by another user)"
+        error "fix: sudo chown -R \$(id -u):\$(id -g) '$_bin'  &&  re-run this installer"
+        exit 1
+    }
 }
 
 # detect_platform: uname -s/-m → linux-x64 | darwin-arm64. Falls through to source compile for others.
@@ -148,7 +139,7 @@ download_asset() {
     if command -v curl >/dev/null 2>&1; then
         _code="$(curl -fL --retry 3 --retry-delay 2 -C - -w '%{http_code}' -o "$PARTIAL_FILE" "$_url" 2>/dev/null)" || {
             error "download failed"; rm -f "$PARTIAL_FILE"; PARTIAL_FILE=""; exit 1; }
-        [ "$_code" = "200" ] || {
+        [ "$_code" = "200" ] || [ "$_code" = "206" ] || {
             error "HTTP $_code"; rm -f "$PARTIAL_FILE"; PARTIAL_FILE=""; exit 1; }
     elif command -v wget >/dev/null 2>&1; then
         wget -c -q -O "$PARTIAL_FILE" "$_url" 2>/dev/null || {
@@ -162,6 +153,20 @@ download_asset() {
 }
 
 # verify_sha256: download checksum, compare via sha256sum/shasum/openssl.
+# Old releases publish bare hashes; new ones publish "<hash>  <filename>"
+# and checksums.txt carries filenames. Both forms are accepted.
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print $NF}'
+    else
+        return 1
+    fi
+}
+
 verify_sha256() {
     _asset_url="$1"; _asset_path="$2"
     _ck_url="${_asset_url}.sha256"
@@ -171,24 +176,43 @@ verify_sha256() {
     _expected=""
     # Try per-asset .sha256
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$_ck_file" "$_ck_url" 2>/dev/null && [ -s "$_ck_file" ] && _expected="$(awk '{print $1}' "$_ck_file" | tr -d '\r\n')" || true
+        curl -fsSL -o "$_ck_file" "$_ck_url" 2>/dev/null && [ -s "$_ck_file" ] && _expected="$(awk 'NR==1 {print $1}' "$_ck_file" | tr -d '\r\n')" || true
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$_ck_file" "$_ck_url" 2>/dev/null && [ -s "$_ck_file" ] && _expected="$(awk '{print $1}' "$_ck_file" | tr -d '\r\n')" || true
+        wget -q -O "$_ck_file" "$_ck_url" 2>/dev/null && [ -s "$_ck_file" ] && _expected="$(awk 'NR==1 {print $1}' "$_ck_file" | tr -d '\r\n')" || true
     fi
-    # Fallback: checksums.txt
+    # Fallback: checksums.txt. Prefer the line naming this asset; old releases
+    # list only hashes, in which case the actual hash must be a member.
     if [ -z "$_expected" ]; then
         if command -v curl >/dev/null 2>&1; then curl -fsSL -o "$_cs_file" "$_cs_url" 2>/dev/null || true
         elif command -v wget >/dev/null 2>&1; then wget -q -O "$_cs_file" "$_cs_url" 2>/dev/null || true; fi
-        [ -s "$_cs_file" ] && _expected="$(grep "$(basename "$_asset_url")" "$_cs_file" 2>/dev/null | head -1 | awk '{print $1}' | tr -d ' \r\n')" || true
+        if [ -s "$_cs_file" ]; then
+            _expected="$(grep -F "$(basename "$_asset_url")" "$_cs_file" 2>/dev/null | head -1 | awk '{print $1}' | tr -d ' \r\n')" || true
+        fi
+    fi
+    _actual="$(sha256_file "$_asset_path" 2>/dev/null)" || {
+        rm -f "$_ck_file" "$_cs_file"
+        if [ "${PAR_ALLOW_NO_CHECKSUM:-0}" = "1" ]; then
+            warn "no SHA256 tool; continuing because PAR_ALLOW_NO_CHECKSUM=1"
+            return 0
+        fi
+        error "no SHA256 tool; refusing to install unverified (set PAR_ALLOW_NO_CHECKSUM=1 to override)"
+        rm -f "$_asset_path"
+        exit 1
+    }
+    if [ -z "$_expected" ] && [ -s "$_cs_file" ] && grep -qE "^${_actual}([[:space:]]|$)" "$_cs_file"; then
+        _expected="$_actual"
     fi
     rm -f "$_ck_file" "$_cs_file"
-    if [ -z "$_expected" ]; then warn "checksum not found; skipping verification"; return 0; fi
-    # Compute actual hash (portable: sha256sum → shasum → openssl)
-    _actual=""
-    if command -v sha256sum >/dev/null 2>&1; then _actual="$(sha256sum "$_asset_path" | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then _actual="$(shasum -a 256 "$_asset_path" | awk '{print $1}')"
-    elif command -v openssl >/dev/null 2>&1; then _actual="$(openssl dgst -sha256 "$_asset_path" | awk '{print $NF}')"
-    else warn "no SHA256 tool; skipping"; return 0; fi
+    if [ -z "$_expected" ]; then
+        if [ "${PAR_ALLOW_NO_CHECKSUM:-0}" = "1" ]; then
+            warn "checksum not found; continuing because PAR_ALLOW_NO_CHECKSUM=1"
+            return 0
+        fi
+        error "checksum not found for $(basename "$_asset_url")"
+        error "refusing to install unverified; set PAR_ALLOW_NO_CHECKSUM=1 to override"
+        rm -f "$_asset_path"
+        exit 1
+    fi
     if [ "$_actual" != "$_expected" ]; then
         error "checksum mismatch (expected: $_expected, got: $_actual)"
         rm -f "$_asset_path"; exit 1
@@ -199,20 +223,80 @@ verify_sha256() {
 # install_binary: extract tar.gz/zip to $PREFIX/bin/, chmod +x, strip macOS quarantine.
 install_binary() {
     _asset="$1"
-    mkdir -p "$PREFIX/bin"
+    _bin="$PREFIX/bin"
+    mkdir -p "$_bin"
     ensure_target_writable
-    info "installing to $PREFIX/bin/ ..."
+    _stage="$_bin/.par-stage.$$"
+    _backup="$_bin/.par-backup.$$"
+    rm -rf "$_stage" "$_backup"
+    mkdir -p "$_stage" "$_backup" || { error "cannot create staging dir"; exit 1; }
+    _placed=""
+    restore_install() {
+        for _n in $_placed; do rm -f "$_bin/$_n"; done
+        for _f in "$_backup"/*; do
+            [ -e "$_f" ] || continue
+            mv "$_f" "$_bin/$(basename "$_f")" 2>/dev/null || true
+        done
+        rm -rf "$_stage" "$_backup"
+    }
+    info "installing to $_bin/ ..."
     case "$PLATFORM" in
         linux-*)
-            tar -xzf "$_asset" -C "$PREFIX/bin" 2>/dev/null || { error "extract failed"; exit 1; } ;;
+            tar -xzf "$_asset" -C "$_stage" 2>/dev/null || { restore_install; error "extract failed"; exit 1; } ;;
         darwin-*)
-            unzip -oq "$_asset" -d "$PREFIX/bin" 2>/dev/null || { error "extract failed"; exit 1; }
-            xattr -d com.apple.quarantine "$PREFIX/bin/par" 2>/dev/null || true
-            xattr -d com.apple.quarantine "$PREFIX/bin/"*.dylib 2>/dev/null || true ;;
+            unzip -oq "$_asset" -d "$_stage" 2>/dev/null || { restore_install; error "extract failed"; exit 1; } ;;
     esac
-    chmod +x "$PREFIX/bin/par" || { error "chmod failed"; exit 1; }
+    # The macOS zip contains par-<platform>/; flatten one level so the binary
+    # and its dylibs land next to each other in $PREFIX/bin.
+    if [ ! -f "$_stage/par" ]; then
+        _nested=""
+        for _d in "$_stage"/*; do
+            if [ -d "$_d" ] && [ -f "$_d/par" ]; then _nested="$_d"; break; fi
+        done
+        if [ -z "$_nested" ]; then restore_install; error "archive has no par binary"; exit 1; fi
+        for _f in "$_nested"/*; do [ -e "$_f" ] && mv "$_f" "$_stage/" ; done
+        rmdir "$_nested" 2>/dev/null || true
+    fi
+    if ! "$_stage/par" --version >/dev/null 2>&1; then
+        restore_install
+        error "the downloaded binary failed its --version smoke test"
+        exit 1
+    fi
+    _files=""
+    for _f in "$_stage"/*; do [ -f "$_f" ] && _files="$_files $(basename "$_f")"; done
+    for _n in $_files; do
+        if [ -e "$_bin/$_n" ]; then
+            mv "$_bin/$_n" "$_backup/$_n" || { restore_install; error "cannot back up $_bin/$_n"; exit 1; }
+        fi
+    done
+    for _n in $_files; do
+        if ! mv "$_stage/$_n" "$_bin/$_n"; then
+            restore_install
+            error "cannot install $_bin/$_n"
+            exit 1
+        fi
+        _placed="$_placed $_n"
+    done
+    chmod +x "$_bin/par" || { restore_install; error "chmod failed"; exit 1; }
+    case "$PLATFORM" in
+        darwin-*)
+            xattr -d com.apple.quarantine "$_bin/par" 2>/dev/null || true
+            xattr -d com.apple.quarantine "$_bin/"*.dylib 2>/dev/null || true ;;
+    esac
+    rm -rf "$_backup" "$_stage"
     rm -f "$_asset"
-    success "installed $PREFIX/bin/par"
+    success "installed $_bin/par"
+}
+
+# Source builds replace only the binary; the temp name sits next to the real
+# target so a failed copy or smoke test leaves the old binary untouched.
+install_file_atomic() {
+    _src="$1"; _dst="$2"
+    _tmp="${_dst}.new.$$"
+    cp -f "$_src" "$_tmp" || { rm -f "$_tmp"; return 1; }
+    chmod +x "$_tmp" || { rm -f "$_tmp"; return 1; }
+    "$_tmp" --version >/dev/null 2>&1 || { rm -f "$_tmp"; return 1; }
+    mv "$_tmp" "$_dst" || { rm -f "$_tmp"; return 1; }
 }
 
 # maybe_update_path: add $PREFIX/bin to shell rc via idempotent markers.
@@ -458,13 +542,10 @@ install_from_source() {
     fi
     mkdir -p "$PREFIX/bin"
     ensure_target_writable
-    rm -f "$PREFIX/bin/par" 2>/dev/null || true
-    cp -f "$_built" "$PREFIX/bin/par" || {
-        error "cp failed to write $PREFIX/bin/par"
-        error "if it is owned by another user: sudo rm -f '$PREFIX/bin/par'"
+    install_file_atomic "$_built" "$PREFIX/bin/par" || {
+        error "failed to install the built binary (smoke test or rename failed)"
         exit 1
     }
-    chmod +x "$PREFIX/bin/par"
 
     SRC_DIR=""
     cd - >/dev/null 2>&1 || true
@@ -492,12 +573,14 @@ Options:
   --prefix <path>  Install directory (default: $HOME/.par)
   --version <ver>  Pin specific version (e.g. v0.2.1)
   --from-source    Compile from source instead of downloading pre-built binary
+  --allow-no-checksum  Install even when no checksum is published (unsafe)
   --help           Show this help
 
 Environment:
   PAR_PREFIX                Install directory override
   PAR_MIRROR                Mirror host (default: github.com)
   PAR_DISABLE_UPDATE_CHECK  Skip version fetch (for par upgrade)
+  PAR_ALLOW_NO_CHECKSUM=1   Install even when no checksum is published (unsafe)
 
 Examples:
   curl -fsSL https://github.com/jcz2020/par-code/releases/latest/download/install.sh | sh
@@ -515,6 +598,7 @@ while [ $# -gt 0 ]; do
         --prefix)  [ $# -lt 2 ] && { error "--prefix needs <path>"; exit 1; }; PREFIX="$2"; shift 2 ;;
         --version) [ $# -lt 2 ] && { error "--version needs <tag>"; exit 1; }; TAG="$2"; shift 2 ;;
         --from-source) FROM_SOURCE=1; shift ;;
+        --allow-no-checksum) PAR_ALLOW_NO_CHECKSUM=1; shift ;;
         --help|-h) show_help; exit 0 ;;
         -*) error "unknown: $1 (see --help)"; exit 1 ;;
         *)  error "unexpected: $1 (see --help)"; exit 1 ;;

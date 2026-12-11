@@ -73,6 +73,7 @@ build_sqlite3_amalgamation() {
         -arch arm64 \
         -install_name @rpath/libsqlite3.0.dylib \
         -DSQLITE_ENABLE_FTS5 \
+        -DSQLITE_DEFAULT_FILE_PERMISSIONS=0600 \
         -DSQLITE_ENABLE_JSON1 \
         -DSQLITE_THREADSAFE=1 \
         -DSQLITE_DEFAULT_MEMSTATUS=0 \
@@ -268,7 +269,7 @@ fi
 # --- checksum ----------------------------------------------------------------
 
 info "generating sha256 ..."
-shasum -a 256 "$ZIP_PATH" | awk '{print $1}' > "$ZIP_PATH.sha256"
+( cd "$(dirname "$ZIP_PATH")" && shasum -a 256 "$(basename "$ZIP_PATH")" ) > "$ZIP_PATH.sha256"
 
 # --- summary -----------------------------------------------------------------
 

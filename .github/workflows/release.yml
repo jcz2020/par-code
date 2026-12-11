@@ -30,9 +30,64 @@ permissions:
 
 jobs:
   # =========================================================================
+  # Job 0: Verify — tests, version/tag agreement, before anything is built
+  # =========================================================================
+  verify:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Validate version against dune-project
+        run: |
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          case "$VERSION" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "invalid release tag: $VERSION"; exit 1 ;;
+          esac
+          PROJECT=$(sed -n 's/.*(version "\([^"]*\)").*/\1/p' dune-project | head -1)
+          if [ "${VERSION#v}" != "$PROJECT" ]; then
+            echo "release tag $VERSION does not match dune-project version $PROJECT"
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            if [ "${{ github.ref }}" != "refs/tags/$VERSION" ]; then
+              echo "tag push ref ${{ github.ref }} does not match $VERSION"
+              exit 1
+            fi
+          else
+            if [ "${{ github.ref }}" != "refs/heads/main" ]; then
+              echo "workflow_dispatch must run from refs/heads/main, got ${{ github.ref }}"
+              exit 1
+            fi
+          fi
+          echo "version $VERSION matches dune-project and ref"
+
+      - uses: ocaml/setup-ocaml@373b552c174ac93d90f860bcb385fd2691be06e6  # v3.2.0
+        with:
+          ocaml-compiler: 5.4.0
+          dune-cache: true
+
+      - name: Pin PAR SDK
+        run: |
+          opam pin add par https://github.com/jcz2020/par.git#v0.18.1-beta.20261201 -y || rc=$?
+          if [ -n "${rc:-}" ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
+
+      - name: Install dependencies
+        run: opam install . --deps-only --with-test -y
+
+      - name: Build
+        run: opam exec -- dune build
+
+      - name: Test
+        run: opam exec -- dune runtest
+
+  # =========================================================================
   # Job 1: Linux x86_64 — build inside AlmaLinux 8 container for max compat
   # =========================================================================
   build-linux:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -58,6 +113,11 @@ jobs:
           cp /tmp/par-extract/par-v*-linux-x64.tar.gz .
           cp /tmp/par-extract/par-v*-linux-x64.tar.gz.sha256 .
           ls -lh par-v*.tar.gz*
+          mkdir -p /tmp/par-smoke
+          tar -xzf par-v*-linux-x64.tar.gz -C /tmp/par-smoke
+          /tmp/par-smoke/par --version
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          /tmp/par-smoke/par --version | grep -q "${VERSION#v}"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -72,6 +132,7 @@ jobs:
   # Job 2: Linux arm64 — build on native ARM runner for Raspberry Pi / Graviton
   # =========================================================================
   build-linux-arm64:
+    needs: verify
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -95,6 +156,11 @@ jobs:
           cp /tmp/par-extract/par-v*-linux-arm64.tar.gz .
           cp /tmp/par-extract/par-v*-linux-arm64.tar.gz.sha256 .
           ls -lh par-v*.tar.gz*
+          mkdir -p /tmp/par-smoke-arm64
+          tar -xzf par-v*-linux-arm64.tar.gz -C /tmp/par-smoke-arm64
+          /tmp/par-smoke-arm64/par --version
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          /tmp/par-smoke-arm64/par --version | grep -q "${VERSION#v}"
 
       - name: Upload Linux ARM64 artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
@@ -109,6 +175,7 @@ jobs:
   # Job 3: macOS arm64 — build on macos-15 runner, bundle dylibs
   # =========================================================================
   build-macos:
+    needs: verify
     runs-on: macos-15
     env:
       ORIGINAL_CWD: ${{ github.workspace }}  # contract with build-macos.sh
@@ -141,6 +208,15 @@ jobs:
       - name: Build + bundle + package
         run: bash scripts/build-macos.sh ${{ github.event.inputs.version || github.ref_name }}
 
+      - name: Smoke test the macOS binary
+        run: |
+          mkdir -p /tmp/par-mac
+          unzip -oq par-v*-darwin-arm64.zip -d /tmp/par-mac
+          PAR=$(find /tmp/par-mac -type f -name par | head -1)
+          "$PAR" --version
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          "$PAR" --version | grep -q "${VERSION#v}"
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
@@ -158,6 +234,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+
+      - name: Build source archive
+        run: |
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${VERSION#v}"
+          git archive --format=tar.gz --prefix="par-code-${VER}/" \
+            -o "par-${VERSION}-source.tar.gz" HEAD
+          sha256sum "par-${VERSION}-source.tar.gz" | awk '{print $1}' \
+            > "par-${VERSION}-source.tar.gz.sha256"
 
       - name: Download all platform artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
@@ -196,6 +281,8 @@ jobs:
             par-v*-linux-arm64.tar.gz.sha256
             par-v*-darwin-arm64.zip
             par-v*-darwin-arm64.zip.sha256
+            par-v*-source.tar.gz
+            par-v*-source.tar.gz.sha256
             checksums.txt
             scripts/install.sh
           draft: false

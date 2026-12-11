@@ -2,6 +2,52 @@ let (let*) = Result.bind
 
 let current_version () = Par_code_version.version
 
+(** Resolve a possibly relative symlink one level; relative targets are
+    joined to the symlink's own directory, not the caller's cwd. *)
+let resolve_bin_path ~(executable : string) : string =
+  let abs =
+    if Filename.is_relative executable then
+      Filename.concat (Sys.getcwd ()) executable
+    else executable
+  in
+  let target = try Unix.readlink abs with _ -> abs in
+  let resolved =
+    if Filename.is_relative target then
+      Filename.concat (Filename.dirname abs) target
+    else target
+  in
+  (* Canonicalize ".." and any symlink chain. A missing target is not an
+     error here; callers only need a best-effort path. *)
+  try Unix.realpath resolved with _ -> resolved
+
+let normalize_target (t : string) : string =
+  if String.length t > 0 && t.[0] = 'v' then t else "v" ^ t
+
+let executable_path () =
+  (* On Linux /proc/self/exe is the real binary even when the process was
+     started through PATH or a symlink. macOS has no /proc; resolve argv[0]
+     through PATH (or cwd for a relative path with a slash) instead. *)
+  try Unix.readlink "/proc/self/exe"
+  with _ ->
+    let name = Sys.executable_name in
+    if not (Filename.is_relative name) then name
+    else if String.contains name '/' then Filename.concat (Sys.getcwd ()) name
+    else
+      let path = Option.value (Sys.getenv_opt "PATH") ~default:"" in
+      let dirs = String.split_on_char ':' path in
+      match
+        List.find_map
+          (fun dir ->
+             let candidate = Filename.concat dir name in
+             if Sys.file_exists candidate then Some candidate else None)
+          dirs
+      with
+      | Some candidate -> candidate
+      | None -> name
+
+let running_bin_dir () =
+  Filename.dirname (resolve_bin_path ~executable:(executable_path ()))
+
 (* v0.15.1: the update notice compared for inequality, so a stale cached tag
    (or any older release) printed "is available" while the running version was
    already newer. Compare numerically instead. *)
@@ -270,8 +316,15 @@ let detect_platform () =
     Error (`Download_failed (Printf.sprintf "Unsupported platform: %s/%s" os arch))
 
 let verify_sha256 ~expected data =
+  (* Releases may publish either a bare hash or `sha256sum` output
+     (`<hash>  <filename>`); compare the first field in both cases. *)
+  let expected =
+    match String.split_on_char ' ' (String.trim expected) with
+    | x :: _ -> x
+    | [] -> ""
+  in
   let computed = Digestif.SHA256.digest_string data |> Digestif.SHA256.to_hex in
-  String.lowercase_ascii computed = String.lowercase_ascii (String.trim expected)
+  String.lowercase_ascii computed = String.lowercase_ascii expected
 
 let rec rm_rf path =
   if Sys.file_exists path then
@@ -357,6 +410,7 @@ let copy_into src dst =
        end
      in
      copy ();
+     (try Unix.fsync (Unix.descr_of_out_channel oc) with _ -> ());
      close_out oc;
      close_in ic;
      (try Unix.chmod tmp (Unix.stat src).Unix.st_perm with _ -> ());
@@ -387,7 +441,11 @@ let install_files_core ~(files : (string * string) list)
     List.iter
       (fun (dst, old) ->
          if Sys.file_exists old then
-           (try Unix.rename old dst with _ -> ()))
+           try Unix.rename old dst with
+           | Unix.Unix_error (e, _, _) ->
+             Printf.eprintf
+               "[upgrade] rollback failed for %s: %s (old file kept at %s)\n%!"
+               dst (Unix.error_message e) old)
       backups
   in
   let rec backup = function
@@ -633,60 +691,84 @@ let install_from_source ~env ~sw ~net ~clock ~proc_mgr ~tag ~bin =
       (Printf.sprintf
          "source builds need opam on PATH (dune lives in the opam switch); install opam and retry, or run the official installer:\n  curl -fsSL https://%s/jcz2020/par-code/releases/download/%s/install.sh | bash -s -- --from-source"
          (download_host ()) tag))
+  else if not (command_in_path "git") then
+    Error (`Source_build_failed
+      "source builds need git for the PAR SDK pin; install git and retry")
   else
     let tmp = mkdtemp "par-src-" in
     Fun.protect ~finally:(fun () -> (try rm_rf tmp with _ -> ())) (fun () ->
-      let hdr = [("User-Agent", user_agent)] in
-      let url =
-        Printf.sprintf
-          "https://%s/jcz2020/par-code/archive/refs/tags/%s.tar.gz"
-          (download_host ()) tag in
-      let reported = ref 0 in
-      let on_start length =
-        match length with
-        | Some n -> info "downloading source archive for %s (%.1f MB)" tag (mb n)
-        | None -> info "downloading source archive for %s" tag in
-      let on_chunk ~total ~length =
-        if total - !reported >= 2 * 1024 * 1024 then begin
-          reported := total;
-          match length with
-          | Some n -> info "  %.1f / %.1f MB" (mb total) (mb n)
-          | None -> info "  %.1f MB" (mb total)
-        end in
+      let hdr = [ ("User-Agent", user_agent) ] in
+      let base =
+        Printf.sprintf "https://%s/jcz2020/par-code/releases/download/%s"
+          (download_host ()) tag
+      in
+      let asset = Printf.sprintf "par-%s-source.tar.gz" tag in
+      let url = base ^ "/" ^ asset in
       let* archive =
         download_with_retries ~clock ~attempts:3 ~what:"source archive"
           (fun () ->
              try
                let (s, _, _, body) =
-                 http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
+                 http_get ~clock ~net ~sw ~headers:hdr url
+               in
                if s = 200 then Ok body
-               else Error (`Download_failed
-                 (Printf.sprintf "source archive for %s: HTTP %d" tag s))
+               else
+                 Error
+                   (`Download_failed
+                     (Printf.sprintf "source archive for %s: HTTP %d" tag s))
              with exn ->
-               Error (`Download_failed
-                 (Printf.sprintf
-                    "network error while downloading the source archive (%s)"
-                    (Printexc.to_string exn))))
+               Error
+                 (`Download_failed
+                   (Printf.sprintf
+                      "network error while downloading the source archive (%s)"
+                      (Printexc.to_string exn))))
+        |> Result.map_error (function
+             | `Download_failed m -> `Source_build_failed m)
       in
-      let archive_path = Filename.concat tmp "source.tar.gz" in
-      let oc = open_out_bin archive_path in
-      output_string oc archive;
-      close_out oc;
-      let step label cmd =
-        run_in ~env ~proc_mgr ~label ~cwd:tmp cmd
-        |> Result.map_error (fun m -> `Source_build_failed m) in
-      let* () =
-        step "extracting source archive..."
-          (Printf.sprintf "tar xzf %s" (Filename.quote archive_path)) in
-      let* root =
-        match source_root tmp with
-        | Some root -> Ok root
-        | None ->
-          Error (`Source_build_failed "source archive has no dune-project") in
-      let* pin =
-        match par_requirement (read_file (Filename.concat root "dune-project")) with
-        | Some pin -> Ok pin
-        | None ->
+      let* expected =
+        try
+          let (s, _, _, body) =
+            http_get ~clock ~net ~sw ~headers:hdr (url ^ ".sha256")
+          in
+          if s = 200 then
+            Ok
+              (match String.split_on_char ' ' (String.trim body) with
+               | x :: _ -> x
+               | [] -> "")
+          else
+            Error
+              (`Source_build_failed
+                (Printf.sprintf "source checksum for %s: HTTP %d" tag s))
+        with exn ->
+          Error
+            (`Source_build_failed
+              (Printf.sprintf "network error while fetching the source checksum (%s)"
+                 (Printexc.to_string exn)))
+      in
+      if expected = "" || not (verify_sha256 ~expected archive) then
+        Error
+          (`Source_build_failed
+            "source archive checksum mismatch; nothing was changed")
+      else
+        let archive_path = Filename.concat tmp "source.tar.gz" in
+        let oc = open_out_bin archive_path in
+        output_string oc archive;
+        close_out oc;
+        let step label cmd =
+          run_in ~env ~proc_mgr ~label ~cwd:tmp cmd
+          |> Result.map_error (fun m -> `Source_build_failed m) in
+        let* () =
+          step "extracting source archive..."
+            (Printf.sprintf "tar xzf %s" (Filename.quote archive_path)) in
+        let* root =
+          match source_root tmp with
+          | Some root -> Ok root
+          | None ->
+            Error (`Source_build_failed "source archive has no dune-project") in
+        let* pin =
+          match par_requirement (read_file (Filename.concat root "dune-project")) with
+          | Some pin -> Ok pin
+          | None ->
           Error (`Source_build_failed
             "cannot read the PAR SDK requirement from dune-project") in
       let par_url =
@@ -721,14 +803,13 @@ let perform_upgrade_core ~env ~sw ?target () =
   let current = current_version () in
   info "current: %s" current;
   let bin =
-    let raw = Sys.executable_name in
-    let abs = if Filename.is_relative raw then
-      Filename.concat (Sys.getcwd ()) raw else raw in
-    try Unix.readlink abs with _ -> abs in
+    resolve_bin_path ~executable:(executable_path ()) in
   let bin_dir = Filename.dirname bin in
   let clock = Eio.Stdenv.clock env in
   let* tag = (match target with
-    | Some t -> info "installing requested version %s" t; Ok t
+    | Some t ->
+      let t = normalize_target t in
+      info "installing requested version %s" t; Ok t
     | None ->
       info "checking latest release...";
       fetch_latest_tag_core ~net ~sw ~clock ~force:true ~timeout:10.0 ()

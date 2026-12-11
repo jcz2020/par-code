@@ -210,6 +210,41 @@ let test_package_rollback () =
       Alcotest.(check bool) "no backup left behind" false
         (Sys.file_exists (Filename.concat bin "libgmp.so.10.old")))
 
+let test_package_rollback_failure_keeps_backup () =
+  with_temp_dir (fun root ->
+      let staging, bin = pkg_fixture root in
+      let files = package_plan ~staging ~bin in
+      let par = Filename.concat bin "par" in
+      (match
+         Par_code_upgrade.install_files_core ~files
+           ~smoke:(fun () ->
+             (try Sys.remove par with _ -> ());
+             Unix.mkdir par 0o700;
+             write_file (Filename.concat par "blocker") "x";
+             Error "force rollback failure")
+       with
+       | Error (`Smoke_test_failed _) -> ()
+       | Error (`Rename_failed m) -> Alcotest.fail m
+       | Ok () -> Alcotest.fail "a failed smoke test must not succeed");
+      Alcotest.(check bool) "old binary kept when restore cannot rename" true
+        (Sys.file_exists (par ^ ".old"));
+      Alcotest.(check string) "old content is intact" "old-par"
+        (read_file (par ^ ".old"));
+      Alcotest.(check bool) "failed destination is still a directory" true
+        (Sys.is_directory par))
+
+let test_verify_sha256 () =
+  let expected =
+    "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+  in
+  Alcotest.(check bool) "known digest matches" true
+    (Par_code_upgrade.verify_sha256 ~expected "hello");
+  Alcotest.(check bool) "wrong digest is rejected" false
+    (Par_code_upgrade.verify_sha256 ~expected "hello!");
+  Alcotest.(check bool) "sha256sum filename form is accepted" true
+    (Par_code_upgrade.verify_sha256
+       ~expected:(expected ^ "  par-v0.18.13.tar.gz") "hello")
+
 let test_installed_files () =
   with_temp_dir (fun bin ->
       write_file (Filename.concat bin "par") "p";
@@ -220,6 +255,30 @@ let test_installed_files () =
       Alcotest.(check (list string)) "par and bundled libraries only"
         [ Filename.concat bin "par"; Filename.concat bin "libgmp.10.dylib";
           Filename.concat bin "libsqlite3.so.0" ] files)
+
+let test_resolve_bin_path () =
+  with_temp_dir (fun root ->
+      let real = Filename.concat root "real-par" in
+      write_file real "x";
+      let link = Filename.concat root "par" in
+      Unix.symlink "real-par" link;
+      Alcotest.(check string)
+        "relative symlink resolves next to the link, not the cwd" real
+        (Par_code_upgrade.resolve_bin_path ~executable:link);
+      let sub = Filename.concat root "bin" in
+      Unix.mkdir sub 0o700;
+      let up = Filename.concat sub "par" in
+      Unix.symlink "../real-par" up;
+      Alcotest.(check string) "parent-relative symlink resolves" real
+        (Par_code_upgrade.resolve_bin_path ~executable:up);
+      Alcotest.(check string) "plain executable stays absolute" real
+        (Par_code_upgrade.resolve_bin_path ~executable:real))
+
+let test_normalize_target () =
+  Alcotest.(check string) "bare version gets v" "v0.18.13"
+    (Par_code_upgrade.normalize_target "0.18.13");
+  Alcotest.(check string) "tagged version unchanged" "v0.18.13"
+    (Par_code_upgrade.normalize_target "v0.18.13")
 
 let () =
   Alcotest.run "par"
@@ -235,7 +294,12 @@ let () =
                     Alcotest.test_case "check same" `Quick check_report_same;
                     Alcotest.test_case "package install" `Quick test_package_success;
                     Alcotest.test_case "package rollback" `Quick test_package_rollback;
-                    Alcotest.test_case "installed files" `Quick test_installed_files ];
+                    Alcotest.test_case "rollback failure keeps backup" `Quick
+                      test_package_rollback_failure_keeps_backup;
+                    Alcotest.test_case "source checksum" `Quick test_verify_sha256;
+                    Alcotest.test_case "installed files" `Quick test_installed_files;
+                    Alcotest.test_case "symlink path" `Quick test_resolve_bin_path;
+                    Alcotest.test_case "target normalization" `Quick test_normalize_target ];
       "config", [ Alcotest.test_case "paths are ~/.par" `Quick test_config_paths;
                   Alcotest.test_case "JSON round-trip" `Quick test_config_roundtrip;
                   Alcotest.test_case "api key mask" `Quick test_mask_api_key ] ]

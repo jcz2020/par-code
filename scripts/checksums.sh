@@ -6,7 +6,12 @@ set -eu
 cd "$(dirname "$0")/.."
 {
   for f in checksum-*.txt; do
-    [ -f "$f" ] && cat "$f"
+    [ -f "$f" ] || continue
+    # New per-asset files carry "<hash>  <filename>"; older ones carry a bare
+    # hash. Keep a filename (basename only) when present so install.sh can bind
+    # the checksum to the asset it downloaded.
+    awk 'NF >= 2 { n=$2; sub(/^\*/, "", n); sub(/^.*\//, "", n); print $1 "  " n; next }
+         NF == 1 { print $1 }' "$f"
   done
 } | sort -u > checksums.txt
 echo "Wrote checksums.txt ($(wc -l < checksums.txt) entries)"

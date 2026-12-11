@@ -4,6 +4,20 @@
 (** Return the current version string. *)
 val current_version : unit -> string
 
+val resolve_bin_path : executable:string -> string
+(** Resolve a possibly relative symlink one level. *)
+
+val running_bin_dir : unit -> string
+(** Directory of the running executable after symlink resolution; uninstall
+    and update must agree on this directory. *)
+
+val normalize_target : string -> string
+(** Accept [--to 0.18.13] as well as [--to v0.18.13]. *)
+
+val verify_sha256 : expected:string -> string -> bool
+(** Verify a SHA-256 hex digest against [data]; used by prebuilt and source
+    downloads. *)
+
 (** [is_newer ~latest ~current] is true only when [latest] is strictly newer,
     comparing dotted numbers and ignoring a pre-release suffix. *)
 val is_newer : latest:string -> current:string -> bool
