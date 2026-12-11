@@ -4048,3 +4048,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/DECISIONS.md`、`docs/v0.19.0-GAP-PLAN.md`（链接回填）；无代码。
 
 **回退方式**: 若 issue 被关闭/合并，保留本记录；不涉及代码回滚。
+
+## [2026-12-11] 安装器 --from-source 待决策 issue #63
+
+**Tag**: Record
+
+**变更前**: P3 review 指出 scripts/install.sh 的 --from-source 仍走 git clone，没有源码包 SHA-256；它是已知限制，但没有独立讨论入口。
+
+**变更后**: 待决策 issue 为 https://github.com/jcz2020/par-code/issues/63，选项为保持现状 / 新 tag 优先源码包校验并旧 tag 回退 / 全面改用源码包。
+
+**原因**: 这是安装器源码路径的工程取舍，不是当前 v0.19.0 发布阻塞；放到 GitHub 上与 #62 分开拍板。
+
+**影响范围**: `docs/DECISIONS.md`、`docs/v0.19.0-GAP-PLAN.md`；无代码。
+
+**回退方式**: 若决定不改，关闭 #63 并保留记录。
