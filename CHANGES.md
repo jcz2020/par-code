@@ -1,6 +1,6 @@
 # CHANGES
 
-## v0.19.0 — Security, delivery, and TUI correctness (unreleased)
+## v0.19.0 — Security, delivery, and TUI correctness (released 2026-12-12)
 
 - **`ask` asks for the commands that matter**: the old `safe_commands` /
   `safe_prefixes` whitelist ran before any path check, so `cat ~/.ssh/id_rsa`,
