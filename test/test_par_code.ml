@@ -260,6 +260,9 @@ let test_resolve_bin_path () =
   with_temp_dir (fun root ->
       let real = Filename.concat root "real-par" in
       write_file real "x";
+      (* macOS exposes /var as a symlink to /private/var; [resolve_bin_path]
+         canonicalizes the target, so compare against the real path too. *)
+      let real = try Unix.realpath real with _ -> real in
       let link = Filename.concat root "par" in
       Unix.symlink "real-par" link;
       Alcotest.(check string)
