@@ -1,6 +1,6 @@
 # CHANGES
 
-## v0.19.0 — Security, delivery, and TUI correctness (released 2026-12-11)
+## v0.19.0 — Security, delivery, and TUI correctness (unreleased)
 
 - **`ask` asks for the commands that matter**: the old `safe_commands` /
   `safe_prefixes` whitelist ran before any path check, so `cat ~/.ssh/id_rsa`,
@@ -47,6 +47,10 @@
   userinfo; the wizard no longer echoes a stored key; `deny` wins over a
   broader `allow`; a non-bash `ask` rule fails closed; goal-driven
   `ask → auto_project` prints a one-time notice.
+- **PAR SDK follows the camlpdf fix**: the pin moves to
+  `v0.18.2-beta.20261212`, which treats `Op_TJ` as a `Pdf.pdfobject list` and
+  requires `camlpdf >= 2.9.4`; this clears the Ubuntu x64/arm64 CI blocker
+  tracked in #47.
 - **TUI correctness debt cleared**: only the turn/shell ticker paints while it
   is active (the backend sink appends), the running tool block keeps one stable
   cache record, `/sessions N` raises the list limit and replay reports omitted

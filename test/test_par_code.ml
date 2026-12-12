@@ -93,9 +93,9 @@ let test_banner_version () =
 
 let test_par_requirement () =
   Alcotest.(check (option string)) "pinned floor"
-    (Some "0.18.1-beta.20261201")
+    (Some "0.18.2-beta.20261212")
     (Par_code_upgrade.par_requirement
-       "(lang dune 3.17)\n(par (>= 0.18.1-beta.20261201))\n");
+       "(lang dune 3.17)\n(par (>= 0.18.2-beta.20261212))\n");
   Alcotest.(check (option string)) "missing" None
     (Par_code_upgrade.par_requirement "(lang dune 3.17)\n")
 

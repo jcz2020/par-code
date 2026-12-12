@@ -4062,3 +4062,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/DECISIONS.md`、`docs/v0.19.0-GAP-PLAN.md`；无代码。
 
 **回退方式**: 若决定不改，关闭 #63 并保留记录。
+
+## [2026-12-12] PAR v0.18.2-beta.20261212 修复 camlpdf 2.9.4，恢复 v0.19.0 发布
+
+**Tag**: Dependency
+
+**变更前**: PAR `v0.18.1-beta.20261201` 与 camlpdf 2.9.4 的 `Pdfops.Op_TJ` 类型不兼容，main CI run 48864649450 在 Ubuntu x64/arm64 失败；PAR #47 已报，v0.19.0 停在 tag 之前。
+
+**变更后**: 上游发布 `v0.18.2-beta.20261212`，`pdf_loader` 按 `Pdf.pdfobject list` 处理 `Op_TJ`，并要求 `camlpdf >= 2.9.4`。par-code 将 dune-project 地板、CI/release pin、Dockerfile pin 与相关测试/注释同步到该 tag；重跑 main CI 后再决定打 v0.19.0 tag。
+
+**原因**: 这是 #47 的正式上游修复，按项目边界应通过升级 PAR pin 跟进，而不是在 par-code 侧绕开或临时 pin camlpdf。
+
+**影响范围**: `dune-project`、`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`scripts/docker/linux-bundle.Dockerfile`、`lib/par_code_upgrade.ml|.mli`、`test/test_par_code.ml`、`AGENTS.md`；`par_code.opam` 由 dune 重新生成；无 schema/CLI 变更。
+
+**回退方式**: 若新 tag 回归，回退本提交并重新 pin `v0.18.1-beta.20261201`（需同时把 camlpdf 约束回 2.9.x）；不在 PAR 仓库修改代码。

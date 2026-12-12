@@ -78,7 +78,7 @@ val cached_update_notice : current:string -> string option
 val cache_needs_refresh : unit -> bool
 
 (** PAR SDK requirement declared in a [dune-project], e.g.
-    [Some "0.18.1-beta.20261201"] for [`(par (>= 0.18.1-beta.20261201))`].
+    [Some "0.18.2-beta.20261212"] for [`(par (>= 0.18.2-beta.20261212))`].
     The source-upgrade path pins exactly this version. *)
 val par_requirement : string -> string option
 

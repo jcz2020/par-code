@@ -631,7 +631,7 @@ let mkdtemp prefix =
   Unix.mkdir path 0o700;
   path
 
-(* [dune-project] carries `(par (>= 0.18.1-beta.20261201))`; the installer
+(* [dune-project] carries `(par (>= 0.18.2-beta.20261212))`; the installer
    reads it the same way with sed. Parsing it here keeps the source path tied
    to the tag's own requirement instead of a version baked into par. *)
 let par_requirement text =
