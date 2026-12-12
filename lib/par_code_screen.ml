@@ -2616,6 +2616,10 @@ let frame (t : t) : Notty.image =
   let input_lines =
     match String.split_on_char '\n' t.input with [] -> [ "" ] | ls -> ls
   in
+  let empty_composer =
+    t.input = "" && t.editing && t.modal = None && t.picker = None
+    && t.search = None
+  in
   let n_lines = List.length input_lines in
   let cursor_line, cursor_col =
     let before = String.sub t.input 0 t.cursor in
@@ -2774,21 +2778,17 @@ let frame (t : t) : Notty.image =
     | None ->
     let indent = " " ^ t.prompt in
     let cont_indent = String.make (String.length indent) ' ' in
-    (* v0.15.1: an empty composer says what it is for instead of showing a bare
-       prompt; the hint disappears the moment a key arrives. *)
-    let placeholder =
-      t.input = "" && t.editing && t.modal = None && t.picker = None
-    in
-    if placeholder then
-      let hint = placeholder_text ~lead_w:(text_width indent) ~width:w in
-      (t.cursor_pos <-
-         Some
-           ( min (text_width indent) (max 0 (w - 1)),
-             min (max 0 cursor_top) (max 0 (h - 1)) ));
+    (* The placeholder is chrome, not input text: it lives on the composer's
+       top border so a terminal-drawn IME preedit at the input cursor cannot
+       overlap it. The input row below is only the prompt and cursor. *)
+    if empty_composer then begin
+      t.cursor_pos <-
+        Some
+          ( min (text_width indent) (max 0 (w - 1)),
+            min (max 0 cursor_top) (max 0 (h - 1)) );
       I.hsnap ~align:`Left w
-        (I.hcat
-           [ I.string A.(fg green ++ st bold) (sanitize_text indent)
-             ; I.string A.(fg lightblack) (sanitize_text hint) ])
+        (I.string A.(fg green ++ st bold) (sanitize_text indent))
+    end
     else
     let rows =
       List.filteri
@@ -3106,11 +3106,25 @@ let frame (t : t) : Notty.image =
     else
       let border_w = Stdlib.max 1 (w - 1) in
       let top = "╭─ " in
-      let label =
+      let base_label =
         truncate_to_width ~width:(Stdlib.max 0 (border_w - 5)) t.composer_label
       in
+      let empty_hint =
+        if empty_composer then
+          let room =
+            Stdlib.max 0 (border_w - 10 - text_width base_label)
+          in
+          placeholder_text ~lead_w:0 ~width:room
+        else ""
+      in
+      let label =
+        if empty_hint = "" then base_label
+        else
+          truncate_to_width ~width:(Stdlib.max 0 (border_w - 5))
+            (base_label ^ " · " ^ empty_hint)
+      in
       let label_attr =
-        if String.starts_with ~prefix:"plan" label then A.(fg yellow ++ st bold)
+        if String.starts_with ~prefix:"plan" base_label then A.(fg yellow ++ st bold)
         else A.(fg green ++ st bold)
       in
       let rest = " " in

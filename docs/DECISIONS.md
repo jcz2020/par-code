@@ -4076,3 +4076,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `dune-project`、`.github/workflows/ci.yml`、`.github/workflows/release.yml`、`scripts/docker/linux-bundle.Dockerfile`、`lib/par_code_upgrade.ml|.mli`、`test/test_par_code.ml`、`AGENTS.md`；`par_code.opam` 由 dune 重新生成；无 schema/CLI 变更。
 
 **回退方式**: 若新 tag 回归，回退本提交并重新 pin `v0.18.1-beta.20261201`（需同时把 camlpdf 约束回 2.9.x）；不在 PAR 仓库修改代码。
+
+## [2026-12-12] #64：空 composer placeholder 移出 IME 光标行，tail overlay 留在终端层
+
+**Tag**: Fix / Gap
+
+**变更前**: 空 composer 的 `Ask anything · /help for commands` 画在输入行，正好占着硬件 IME 光标；终端把拼音预编辑串画在光标上时，后半段 placeholder 和光标后已有文本会被盖住。
+
+**变更后**: placeholder 只在 composer 顶边框显示；空输入行只画 prompt 和光标。tail 遮挡不拆行、不藏字，作为终端层 preedit overlay 限制记录在 #64；不在 PAR 或 OxideTerm 仓库改代码，也不向外部仓库提 issue。
+
+**原因**: 终端 IME preedit 不向应用发送 composition 事件或宽度，应用层无法知道 preedit 的实际覆盖范围。对照 Codex/Gemini/Claude Code/OpenCode，主流 CLI 只同步真实光标（#59 已做），没有在应用层解决 tail overlay 的先例；OxideTerm 自己的编辑器把 preedit 作为 display-only 插入并平移后续内容，说明完整修法在终端视图层。
+
+**影响范围**: `lib/par_code_screen.ml`、`test/integration/repl/startup_test.sh`、`CHANGES.md`、`docs/DECISIONS.md`；无 schema/CLI/依赖变更，无外部仓库改动。
+
+**回退方式**: 回退本提交即可恢复输入行 placeholder；#64 继续保持 open，等终端层行为改变或 OxideTerm 修复后复验。

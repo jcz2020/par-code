@@ -1,5 +1,14 @@
 # CHANGES
 
+## Unreleased
+
+- **Empty composer hint moves into the border**: the `Ask anything · /help for
+  commands` hint is now part of the composer's top border instead of the input
+  row. The input row contains only the prompt and the hardware cursor, so a
+  terminal-drawn IME preedit cannot overlap the hint. Text after the cursor can
+  still be temporarily covered by the terminal's IME overlay (#64); that is a
+  terminal-layer limitation, not a host-side split or hide-tail workaround.
+
 ## v0.19.0 — Security, delivery, and TUI correctness (released 2026-12-12)
 
 - **`ask` asks for the commands that matter**: the old `safe_commands` /
