@@ -241,7 +241,7 @@ jobs:
           VER="${VERSION#v}"
           git archive --format=tar.gz --prefix="par-code-${VER}/" \
             -o "par-${VERSION}-source.tar.gz" HEAD
-          sha256sum "par-${VERSION}-source.tar.gz" | awk '{print $1}' \
+          sha256sum "par-${VERSION}-source.tar.gz" \
             > "par-${VERSION}-source.tar.gz.sha256"
 
       - name: Download all platform artifacts

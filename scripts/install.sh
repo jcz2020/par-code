@@ -152,6 +152,41 @@ download_asset() {
     success "downloaded $(basename "$_dest")"
 }
 
+# try_download_asset: optional download without exiting on a missing asset.
+# Used for release source archives: old tags do not have one, so a 404 must
+# reach the caller as a fallback decision, not abort the installer.
+try_download_asset() {
+    _url="$1"; _dest="$2"
+    PARTIAL_FILE="${_dest}.partial"
+    if command -v curl >/dev/null 2>&1; then
+        if ! curl -fL --retry 3 --retry-delay 2 -o "$PARTIAL_FILE" "$_url" 2>/dev/null; then
+            rm -f "$PARTIAL_FILE"; PARTIAL_FILE=""; return 1
+        fi
+    elif command -v wget >/dev/null 2>&1; then
+        if ! wget -q -O "$PARTIAL_FILE" "$_url" 2>/dev/null; then
+            rm -f "$PARTIAL_FILE"; PARTIAL_FILE=""; return 1
+        fi
+    else
+        return 1
+    fi
+    if [ ! -s "$PARTIAL_FILE" ]; then
+        rm -f "$PARTIAL_FILE"; PARTIAL_FILE=""; return 1
+    fi
+    mv "$PARTIAL_FILE" "$_dest"; PARTIAL_FILE=""
+    return 0
+}
+
+# download_source_archive: fetch and verify the release source archive for a
+# tag. The archive is preferred over git clone because its published SHA-256
+# binds the bytes the installer will compile. Old tags without the asset return
+# 1 so install_from_source can fall back to the tag ref with a warning.
+download_source_archive() {
+    _tag="$1"; _dest="$2"
+    _url="https://${_mirror}/jcz2020/par-code/releases/download/${_tag}/par-${_tag}-source.tar.gz"
+    try_download_asset "$_url" "$_dest" || return 1
+    verify_sha256 "$_url" "$_dest"
+}
+
 # verify_sha256: download checksum, compare via sha256sum/shasum/openssl.
 # Old releases publish bare hashes; new ones publish "<hash>  <filename>"
 # and checksums.txt carries filenames. Both forms are accepted.
@@ -440,7 +475,7 @@ install_from_source() {
     info "installing par-code from source..."
     echo ""
 
-    for _tool in git cc make; do
+    for _tool in git cc make tar; do
         if ! command -v "$_tool" >/dev/null 2>&1; then
             error "$_tool is required but not found"
             case "$_os" in
@@ -471,14 +506,35 @@ install_from_source() {
     _src_dir="${TMPDIR_RESOLVED}/par-code-src"
     SRC_DIR="$_src_dir"
     rm -rf "$_src_dir"
-    _clone_url="https://${_mirror}/jcz2020/par-code.git"
-    info "cloning par-code..."
+    _source_used=0
     if [ -n "$TAG" ]; then
-        git clone --depth 1 --branch "$TAG" "$_clone_url" "$_src_dir" || {
-            error "git clone failed (tag $TAG)"; exit 1; }
+        _source_archive="${TMPDIR_RESOLVED}/par-${TAG}-source.tar.gz"
+        if download_source_archive "$TAG" "$_source_archive"; then
+            info "extracting verified source archive..."
+            mkdir -p "$_src_dir"
+            if ! tar -xzf "$_source_archive" -C "$_src_dir" --strip-components=1; then
+                rm -f "$_source_archive"
+                error "source archive extraction failed"
+                exit 1
+            fi
+            rm -f "$_source_archive"
+            _source_used=1
+        else
+            warn "source archive + SHA256 unavailable for $TAG; falling back to git clone (source not checksum-verified)"
+        fi
     else
-        git clone --depth 1 "$_clone_url" "$_src_dir" || {
-            error "git clone failed"; exit 1; }
+        warn "no release tag; building the default branch with git clone (source not checksum-verified)"
+    fi
+    if [ "$_source_used" = "0" ]; then
+        _clone_url="https://${_mirror}/jcz2020/par-code.git"
+        info "cloning par-code..."
+        if [ -n "$TAG" ]; then
+            git clone --depth 1 --branch "$TAG" "$_clone_url" "$_src_dir" || {
+                error "git clone failed (tag $TAG)"; exit 1; }
+        else
+            git clone --depth 1 "$_clone_url" "$_src_dir" || {
+                error "git clone failed"; exit 1; }
+        fi
     fi
 
     cd "$_src_dir" || { error "cannot enter source directory"; exit 1; }

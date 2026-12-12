@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased
+## v0.19.1 — IME placeholder and verified source installs (released 2026-12-12)
 
 - **Empty composer hint moves into the border**: the `Ask anything · /help for
   commands` hint is now part of the composer's top border instead of the input
@@ -8,6 +8,14 @@
   terminal-drawn IME preedit cannot overlap the hint. Text after the cursor can
   still be temporarily covered by the terminal's IME overlay (#64); that is a
   terminal-layer limitation, not a host-side split or hide-tail workaround.
+- **Source installs verify the release bytes**: `install.sh --from-source`
+  prefers the release's `source.tar.gz` and verifies its published SHA-256
+  before extracting. Tags that predate the source asset fall back to the tag
+  clone with an explicit `source not checksum-verified` warning.
+- **Source checksums are machine-checkable**: the release now writes
+  `par-<tag>-source.tar.gz.sha256` in the standard `hash  filename` form, so
+  `checksums.txt` has a filename for every asset and `sha256sum -c` can verify
+  the complete set.
 
 ## v0.19.0 — Security, delivery, and TUI correctness (released 2026-12-12)
 

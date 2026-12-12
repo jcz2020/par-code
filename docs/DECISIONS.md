@@ -4083,10 +4083,24 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 
 **变更前**: 空 composer 的 `Ask anything · /help for commands` 画在输入行，正好占着硬件 IME 光标；终端把拼音预编辑串画在光标上时，后半段 placeholder 和光标后已有文本会被盖住。
 
-**变更后**: placeholder 只在 composer 顶边框显示；空输入行只画 prompt 和光标。tail 遮挡不拆行、不藏字，作为终端层 preedit overlay 限制记录在 #64；不在 PAR 或 OxideTerm 仓库改代码，也不向外部仓库提 issue。
+**变更后**: placeholder 只在 composer 顶边框显示；空输入行只画 prompt 和光标。tail 遮挡不拆行、不藏字，作为终端层 preedit overlay 限制记录在 #64；不在 PAR 或终端仓库改代码，也不向外部仓库提 issue。
 
-**原因**: 终端 IME preedit 不向应用发送 composition 事件或宽度，应用层无法知道 preedit 的实际覆盖范围。对照 Codex/Gemini/Claude Code/OpenCode，主流 CLI 只同步真实光标（#59 已做），没有在应用层解决 tail overlay 的先例；OxideTerm 自己的编辑器把 preedit 作为 display-only 插入并平移后续内容，说明完整修法在终端视图层。
+**原因**: 终端 IME preedit 不向应用发送 composition 事件或宽度，应用层无法知道 preedit 的实际覆盖范围。对照主流 CLI/TUI 实现，应用层只同步真实光标（#59 已做），没有解决 tail overlay 的先例；终端自身的编辑器把 preedit 作为 display-only 插入并平移后续内容，说明完整修法在终端视图层。
 
 **影响范围**: `lib/par_code_screen.ml`、`test/integration/repl/startup_test.sh`、`CHANGES.md`、`docs/DECISIONS.md`；无 schema/CLI/依赖变更，无外部仓库改动。
 
-**回退方式**: 回退本提交即可恢复输入行 placeholder；#64 继续保持 open，等终端层行为改变或 OxideTerm 修复后复验。
+**回退方式**: 回退本提交即可恢复输入行 placeholder；#64 继续保持 open，等终端层行为改变或终端修复后复验。
+
+## [2026-12-12] #63 B：源码安装优先校验 release source.tar.gz
+
+**Tag**: Delivery / Security
+
+**变更前**: `scripts/install.sh --from-source` 只按 tag `git clone`，依赖 TLS + tag ref，没有源码包字节校验；release 的 source `.sha256` 还是裸哈希，`checksums.txt` 的源码行无法被 `sha256sum -c` 直接使用。
+
+**变更后**: 新 tag 优先下载 `par-<tag>-source.tar.gz`，用随资产发布的 SHA-256 校验后解压、构建；没有源码包的旧 tag 回退 `git clone --branch <tag>`，并打印明确的 `source not checksum-verified` 警告。release 的 source `.sha256` 改为标准 `hash  filename`，`checksums.txt` 每行都有文件名。
+
+**原因**: #63 的 B 方案在不破坏旧 tag 安装的前提下，把新 release 的源码安装绑定到可验证的字节；旧 tag 没有 source 资产，只能保留 tag 级回退并显式告知未校验。
+
+**影响范围**: `scripts/install.sh`、`.github/workflows/release.yml`、`test/integration/lib/installer_test.sh`、`CHANGES.md`；无 PAR 变更、无外部 issue。
+
+**回退方式**: 回退本提交即可恢复仅 git clone 的旧路径；已发布的新 tag 资产不受影响。
