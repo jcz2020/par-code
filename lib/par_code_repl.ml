@@ -491,6 +491,163 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              "[provider] %s has no model yet; use /model %s/<model>" p.name p.name)
       else apply_model_now ~provider:p.name model
   in
+  let connect_now () =
+    let cfg = current_config () in
+    let choices = Par_code_connect.provider_choices () in
+    let custom_item = "  + custom provider (id + endpoint)" in
+    let items =
+      List.map
+        (fun (n, (p : Par_code_providers.preset)) ->
+           Printf.sprintf "%2d) %-26s %s" n p.label p.id)
+        choices
+      @ [ custom_item ]
+    in
+    let read_prompt ?(secret = false) prompt =
+      match Par_code_screen.read_line screen ~secret ~prompt with
+      | Some s -> String.trim s
+      | None -> ""
+    in
+    let existing_for name =
+      Par_code_providers.find_profile (Par_code_config.profiles cfg) name
+    in
+    let finish (p : Par_code_providers.profile) model =
+      if model = "" then
+        Par_code_ui.render_error ui
+          (Printf.sprintf
+             "[connect] %s needs a model; use /model %s/<model>" p.name p.name)
+      else begin
+        let cfg = Par_code_config.upsert_profile cfg p in
+        Par_code_config.save cfg;
+        Par_code_ui.render_success ui
+          (Printf.sprintf "[connect] saved %s" p.name);
+        apply_model_now ~provider:p.name model
+      end
+    in
+    match Par_code_screen.pick screen ~title:"Connect a provider" ~items ~initial:0 () with
+    | None -> Par_code_ui.render_notice ui "[connect] cancelled"
+    | Some chosen ->
+      let idx =
+        Option.value (List.find_index (( = ) chosen) items) ~default:0
+      in
+      if idx < List.length choices then begin
+        let _, (preset : Par_code_providers.preset) = List.nth choices idx in
+        let existing = existing_for preset.id in
+        let key_note =
+          match existing with
+          | Some p when p.api_key <> "" -> "Enter keeps the saved key"
+          | _ ->
+            (match preset.key_env with
+             | Some env -> Printf.sprintf "Enter reads %s" env
+             | None -> "Enter leaves it empty")
+        in
+        let typed_key =
+          read_prompt ~secret:true
+            (Printf.sprintf "%s API key (%s): " preset.label key_note)
+        in
+        let key =
+          if typed_key <> "" then typed_key
+          else match existing with Some p -> p.api_key | None -> ""
+        in
+        let base_default =
+          match existing with
+          | Some p -> (match p.api_base with Some b -> b | None -> preset.api_base)
+          | None -> preset.api_base
+        in
+        let typed_base =
+          read_prompt (Printf.sprintf "API base [%s]: " base_default)
+        in
+        let base = if typed_base = "" then base_default else typed_base in
+        let base_opt = if base = "" then None else Some base in
+        let models =
+          match existing with
+          | Some p when p.models <> [] -> p.models
+          | _ -> preset.models
+        in
+        let model_default =
+          match existing with
+          | Some p when p.model <> "" -> p.model
+          | _ -> (match models with m :: _ -> m | [] -> "")
+        in
+        let typed_model =
+          read_prompt (Printf.sprintf "Model [%s]: " model_default)
+        in
+        let model = if typed_model = "" then model_default else typed_model in
+        let repo : Par_code_providers.profile =
+          { name = preset.id;
+            api = preset.api;
+            api_base = base_opt;
+            api_key = key;
+            models;
+            model;
+            headers = (match existing with Some p -> p.headers | None -> []);
+            session_header =
+              Par_code_providers.infer_session_header ~id:preset.id base_opt }
+        in
+        finish repo model
+      end
+      else begin
+        let name = read_prompt "Provider id (e.g. my-gateway): " in
+        if name = "" then Par_code_ui.render_notice ui "[connect] cancelled"
+        else begin
+          let existing = existing_for name in
+          let base_default =
+            match existing with
+            | Some p -> (match p.api_base with Some b -> b | None -> "")
+            | None -> ""
+          in
+          let typed_base = read_prompt (Printf.sprintf "API base [%s]: " base_default) in
+          let base = if typed_base = "" then base_default else typed_base in
+          let base_opt = if base = "" then None else Some base in
+          let protocol_default =
+            match existing with
+            | Some p -> Par_code_providers.string_of_api p.api
+            | None -> "openai"
+          in
+          let protocol =
+            let s = read_prompt
+                (Printf.sprintf "Protocol (openai/anthropic/ollama) [%s]: "
+                   protocol_default) in
+            if s = "" then protocol_default else s
+          in
+          let typed_key =
+            read_prompt ~secret:true "API key (Enter keeps the saved key): "
+          in
+          let key =
+            if typed_key <> "" then typed_key
+            else match existing with Some p -> p.api_key | None -> ""
+          in
+          let model =
+            read_prompt
+              (Printf.sprintf "Model [%s]: "
+                 (match existing with Some p -> p.model | None -> ""))
+          in
+          let models_str =
+            read_prompt
+              (Printf.sprintf "Models, comma-separated [%s]: "
+                 (match existing with
+                  | Some p -> String.concat "," p.models
+                  | None -> ""))
+          in
+          let models =
+            String.split_on_char ',' models_str
+            |> List.map String.trim
+            |> List.filter (fun s -> s <> "")
+          in
+          let repo : Par_code_providers.profile =
+            { name;
+              api = Par_code_providers.api_of_string protocol;
+              api_base = base_opt;
+              api_key = key;
+              models;
+              model;
+              headers = (match existing with Some p -> p.headers | None -> []);
+              session_header =
+                Par_code_providers.infer_session_header ~id:name base_opt }
+          in
+          finish repo model
+        end
+      end
+  in
   let verbosity_label = function
     | `Minimal -> "minimal"
     | `Normal -> "normal"
@@ -1620,6 +1777,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               apply_provider_now name);
            loop ()
            end
+         | "/connect" -> connect_now (); loop ()
          | line
            when String.length line >= 9
                 && String.sub line 0 9 = "/sessions"

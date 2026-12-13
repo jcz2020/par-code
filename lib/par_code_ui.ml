@@ -1159,6 +1159,7 @@ let commands : (string * string) list =
     ("/verbosity", "Transcript density: minimal|normal|high (no arg cycles)");
     ("/model", "Switch the model for this session (profile/model picks a provider)");
     ("/provider", "Switch the active provider profile (opencode, anthropic, …)");
+    ("/connect", "Add/switch a provider: picker, masked key, Enter defaults");
     ("/sessions", "Pick a saved session to continue (N = list limit, default 20)");
     ("/cost", "Show session token usage");
     ("/plan", "Switch to plan mode (read-only; produces a plan file)");
@@ -1183,7 +1184,7 @@ let command_description cmd =
 (* v0.18.1: /help reads as sections instead of one flat 20-line list. Every
    command belongs to exactly one group (a unit test checks coverage). *)
 let command_groups : (string * string list) list =
-  [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/provider"; "/sessions";
+  [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/provider"; "/connect"; "/sessions";
                    "/cost"; "/reset" ]);
     ("Work", [ "/plan"; "/build"; "/goal"; "/max" ]);
     ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume" ]);

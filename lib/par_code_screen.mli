@@ -301,10 +301,11 @@ val run : t -> tick:(t -> unit) -> unit
 (** Frame loop: drain keys, call [tick], render. In browsing mode q quits and
     j/k, Up/Down, PgUp/PgDn scroll. *)
 
-val read_line : t -> prompt:string -> string option
+val read_line : ?secret:bool -> t -> prompt:string -> string option
 (** Read one line through the frame (cursor, history, Tab completion). [None]
     means the screen was closed. An empty string means the line was cancelled
-    (Ctrl-C). *)
+    (Ctrl-C). [~secret:true] renders bullets, hides the text from the frame
+    and does not store it in history. *)
 
 val pump : t -> tick:(t -> unit) -> unit
 (** One UI pass; useful from streaming callbacks that need to repaint while an

@@ -270,6 +270,9 @@ type t = {
   mutable hist_draft : (string * int) option;
   mutable submitted : string option;
   mutable editing : bool;          (* keys go to the input line *)
+  (* v0.20.2: API keys typed into the composer are rendered as bullets and
+     never enter the prompt history. *)
+  mutable secret_input : bool;
   mutable last_ctrl_c : float option;
   (* Width-dependent chrome is rebuilt after SIGWINCH. *)
   mutable on_resize : (unit -> unit) option;
@@ -407,6 +410,7 @@ let create_with_term (term : Notty_unix.Term.t) : t =
     hist_draft = None;
     submitted = None;
     editing = false;
+    secret_input = false;
     last_ctrl_c = None;
     on_resize = None;
     on_command = None;
@@ -468,6 +472,9 @@ let utf8_of_uchar (u : Uchar.t) : string =
   let b = Buffer.create 4 in
   Uutf.Buffer.add_utf_8 b u;
   Buffer.contents b
+
+let utf8_count (s : string) : int =
+  Uutf.String.fold_utf_8 (fun n _ _ -> n + 1) 0 s
 
 let sanitize_text (s : string) : string =
   let b = Buffer.create (String.length s) in
@@ -2789,6 +2796,24 @@ let frame (t : t) : Notty.image =
       I.hsnap ~align:`Left w
         (I.string A.(fg green ++ st bold) (sanitize_text indent))
     end
+    else if t.secret_input then begin
+      (* v0.20.2: bullets only; the key never reaches the frame or the
+         terminal's own echo (the composer is drawn by notty). *)
+      let bullets =
+        String.concat "" (List.init (utf8_count t.input) (fun _ -> "•"))
+      in
+      let avail = max 0 (w - text_width indent) in
+      let shown = prefix_within bullets avail in
+      if input_visible then
+        t.cursor_pos <-
+          Some
+            ( min (max 0 (text_width indent + text_width shown)) (max 0 (w - 1)),
+              min (max 0 cursor_top) (max 0 (h - 1)) );
+      I.hsnap ~align:`Left w
+        (I.hcat
+           [ I.string A.(st bold) (sanitize_text indent)
+             ; I.string A.empty (sanitize_text shown) ])
+    end
     else
     let rows =
       List.filteri
@@ -3337,11 +3362,12 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
     | `Enter when t.turn_active ->
       let line = t.input in
       if String.trim line <> "" then begin
-        echo_user_line t line;
+        if not t.secret_input then echo_user_line t line;
         let expanded = expand_pastes t line in
         t.input <- "";
         t.cursor <- 0;
-        if not t.skip_history_once then history_push t line;
+        if not t.secret_input && not t.skip_history_once then
+          history_push t line;
         t.skip_history_once <- false;
         (* (unreleased): /exit and /quit are commands, not model input. Queuing
            them made quitting wait for a turn the provider can keep open long
@@ -3372,8 +3398,8 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
       (if t.tool_block <> [] then flush_tools t);
       (* The frame owns the screen: once the input line clears, the message
          the user just sent would be gone. Keep it in the transcript, the way
-         a shell keeps the command line it echoed. *)
-      echo_user_line t line
+         a shell keeps the command line it echoed. Secrets never appear. *)
+      if not t.secret_input then echo_user_line t line
     | `Escape when t.select_mode ->
       t.select_mode <- false;
       t.sel <- None;
@@ -4093,8 +4119,9 @@ let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int)
     loop ()
   end
 
-let read_line (t : t) ~(prompt : string) : string option =
+let read_line ?(secret = false) (t : t) ~(prompt : string) : string option =
   set_prompt t prompt;
+  t.secret_input <- secret;
   t.input <- "";
   t.cursor <- 0;
   t.pastes <- [];
@@ -4115,14 +4142,15 @@ let read_line (t : t) ~(prompt : string) : string option =
       match t.pending_lines with
       | line :: rest ->
         t.pending_lines <- rest;
-        history_push t line;
+        if not t.secret_input then history_push t line;
         Some line
       | [] ->
       match t.submitted with
       | Some line ->
         t.editing <- false;
         t.submitted <- None;
-        if t.skip_history_once then t.skip_history_once <- false
+        if t.secret_input then ()
+        else if t.skip_history_once then t.skip_history_once <- false
         else history_push t line;
         Some line
       | None ->
@@ -4146,7 +4174,7 @@ let read_line (t : t) ~(prompt : string) : string option =
         end;
         loop ()
   in
-  loop ()
+  Fun.protect ~finally:(fun () -> t.secret_input <- false) loop
 
 let stop (t : t) = t.running <- false
 
