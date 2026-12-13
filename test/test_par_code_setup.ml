@@ -58,6 +58,7 @@ let with_test_runtime f =
           event_retention_seconds = 0.0;
           max_tool_schema_tokens = None;
           max_tool_result_chars = 32_768;
+          tool_result_preview_chars = 500;
           mcp_sampling = Par.Types.Disabled }
       in
       match Runtime.create ~config sw with

@@ -4104,3 +4104,61 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `scripts/install.sh`、`.github/workflows/release.yml`、`test/integration/lib/installer_test.sh`、`CHANGES.md`；无 PAR 变更、无外部 issue。
 
 **回退方式**: 回退本提交即可恢复仅 git clone 的旧路径；已发布的新 tag 资产不受影响。
+
+
+## [2026-12-13] v0.20.0 多模型提供商：profiles + 路由 llm service；OpenCode Go 等上游 header 能力
+
+**Tag**: Feature / Gap
+
+**变更前**: 配置只有一套 `provider/api_base/api_key/model`；`/model` 只能换同一 endpoint 的模型名，换供应商要手工改 JSON 并重启。OpenCode Zen 的 OpenAI 兼容端点可直接用，但 OpenCode Go 网关（`https://opencode.ai/inference/go/v1`）对每个请求都要求 `x-opencode-session` 头，否则返回 `400 MissingSessionID`（2026-12-13 实测，listing 与 chat 均如此）；PAR 的 `Openai_provider`/`Anthropic_provider` 只发送固定的 auth/Content-Type 头，`Types.Custom {headers;…}` 只有声明、没有实现。
+
+**变更后**: `~/.par/config.json` 新增 `providers` 档案数组（name/api/api_base/api_key/models/model），顶层字段继续同步，旧配置读取时合成单档案；宿主实现路由 `llm_service`，按 `model_config.provider = Custom <profile>` 把每次请求分发给对应 provider 客户端。新增 15+ 内置预设（openai/anthropic/ollama/opencode/opencode-anthropic/opencode-go/opencode-go-anthropic/openrouter/deepseek/moonshot/zai/bigmodel/groq/mistral/xai/minimax/gemini/custom），`/model` 显示 `profile/model` 并原地切换，`/provider` 切档案，`par config set provider|models` 与向导可增删档案。OpenCode Go 预设保留并标注依赖上游 header 能力；按项目边界向 `jcz2020/par` 报 issue #48，par-code 侧不写代理/自建 provider 绕行。
+
+**原因**: PAR 的 `llm_service` 每次请求都携带完整 `model_config`，宿主路由不需要重建 Runtime，也不改变 PAR 的 provider wire 行为；多档案是“多供应商 + 会话内切换”的最小完整模型。OpenCode Go 的阻塞点是上游缺少自定义请求头能力，属于 PAR 能力缺口而不是 par-code 的配置问题，按 ANTI-PATTERNS #1 只能报上游并等待发版。
+
+**影响范围**: 新增 `lib/par_code_providers.ml|.mli`；改 `par_code_config`/`par_code_setup`/`par_code_repl`/`par_code_config_wizard`/`par_code_ui`、`docs/v0.20.0-multi-provider.md`、`test/`；`~/.par/config.json` 增加 `providers`（对旧版是忽略字段）；无 DB schema 变更；无 PAR 代码改动。
+
+**回退方式**: 清空 `providers` 即回到顶层单 provider 行为（`profiles` 会合成一个档案）；代码级回退本批提交并删除新模块即可，config 顶层字段始终与当前档案同步，旧版 par 可直接读取。
+
+## [2026-12-13] v0.20.0 review 修复：档案权威方向、会话内新建档案、跨档案隔离、ollama key
+
+**Tag**: Fix
+
+**变更前**: review 发现四类可复现缺陷：(1) `sync_active` 同时承担“档案→顶层”和“顶层→档案”，加载时用顶层旧值覆盖手改的 `providers[]`；(2) `/provider <未配置预设>` 把 `预设/模型` 当模型名写到旧档案，`set_model` 与路由器都只认启动快照；(3) 切到无模型预设时 model/models 继承上一档案，`/model` 出现错前缀；(4) ollama 预设空 key 使 embedding/provider 创建在启动时报 `api_key must not be empty`。向导/决策还声称能删档案但未实现。
+
+**变更后**: 拆成两个方向——`sync_active` 只做档案→顶层（load/save 用），`mirror_to_active`/`set_active_model` 只在显式 CLI 编辑后把顶层改动写回当前档案；路由器的 profiles 改为可变引用，`set_model` 从磁盘读取当前配置后再切换，`/provider` 先保存新档案再重新注册；跨档案不再继承 model/models；无模型预设启动时报 `Provider 'x' has no model`；`effective_api_key` 对 Ollama 给占位 key；向导支持删除档案、自定义端点选协议，`par config set api` 可改协议。
+
+**原因**: 档案是唯一真源，顶层字段只能是镜像；否则手改 JSON 与“providers 权威”的文档承诺互相矛盾。会话内新建档案必须让路由器看到同一份配置，否则状态栏/请求落点会与实际档案不一致。ollama 本地服务不校验鉴权，PAR 的 OpenAI 客户端却拒绝空 key，占位值是宿主侧最小且不改变 wire 行为的修法。
+
+**影响范围**: `lib/par_code_config.ml`、`lib/par_code_providers.ml|.mli`、`lib/par_code_setup.ml`、`lib/par_code_repl.ml`、`lib/par_code_config_wizard.ml`、`test/test_par_code_config.ml`、`test/test_par_code_providers.ml`、README/CHANGES/计划文档；无 PAR 代码改动，OpenCode Go 仍等上游 #48。
+
+**回退方式**: 回退本批提交回到 review 前的 v0.20.0 工作区；`providers` 字段与顶层镜像格式未变，配置无需迁移。
+
+## [2026-12-13] PAR v0.20.0-beta.20261213：Custom provider 头 + opencode-go 打通
+
+**Tag**: Dependency / Feature
+
+**变更前**: PAR pin `v0.18.2-beta.20261212`；`Custom` provider 只有类型声明没有实现，provider 请求不能带自定义 header。OpenCode Go 网关要求每个请求带 `x-opencode-session`，par-code 侧只能把 Go 预设标成不可用并等上游。
+
+**变更后**: pin 升到 `v0.20.0-beta.20261213`（dune-project:34、ci.yml:45、release.yml 两处、docker/linux-bundle.Dockerfile:100；install.sh/build-macos.sh 仍从 dune-project 解析）。profiles 新增 `headers` 与 `session_header`；路由对带 header/session 的档案用 `Types.Custom`（openai/anthropic 两种 request_format），auth 以静态头注入（`Authorization`/`x-api-key`，用户头优先）；`session_header` 由 `Par.Http_headers.with_headers` 绑定（每个 runtime 一个 id，随请求发送、不落盘）。`opencode-go`/`opencode-go-anthropic` 预设直接可用。宿主补上 PAR 0.20 的 `load_tool_result_fn` 与 `runtime_config.tool_result_preview_chars`。
+
+**原因**: #48 已在 PAR v0.20.0 发布，按项目边界通过升级 pin 跟进，不在 par-code 侧写代理或自建 provider。per-invoke session header 是上游提供的能力，固定静态 header 只是其中一档。
+
+**影响范围**: `dune-project`、CI/release pin、Dockerfile、`lib/par_code_providers.ml|.mli`、`lib/par_code_config.ml`、`lib/par_code_config_wizard.ml`、`lib/par_code_setup.ml`、测试与文档；无 DB schema 变更，无 PAR 代码改动。
+
+**回退方式**: 把 pin 与 `Custom` 分发回退到 0.18.2 前，并移除 profile 的 headers/session_header 字段；Go 预设会重新变为不可用，其他预设不受影响。
+
+
+## [2026-12-13] 流式推理摘要只保留一条：忽略空 reasoning/空 content 交错
+
+**Tag**: Fix
+
+**变更前**: `render_llm_chunk` 对每个 `Text_delta` 都关闭 thinking 窗口，对每个 `Reasoning_delta`（包括空串）都开新窗口。DeepSeek 风格网关会在 content delta 上附带 `reasoning_content: ""`（实测：`R:"" + C:"…"` 交错），于是每次内容分片都重新开窗、关闭时各打一行，最终出现多条 `✻ 用户说…`/`✻ thinking · 0s` 碎片。
+
+**变更后**: `backend` 增加 `answer_started`：空 reasoning delta 不渲染也不开窗；答案文本开始后到达的推理碎片不再开新窗口；空标题不打印；`Tool_call_start` 与 `flush_markdown` 重置标记，使同一回合的多次 LLM 调用仍各有一条摘要。单测用 `R:""`+content 交替与迟到的非空推理断言只出现一条 ✻。
+
+**原因**: 摘要是给用户看“模型想了什么方向”，每个流分片刷一行既不是信息也不可读；空 delta 是网关心跳，不是模型思考内容。
+
+**影响范围**: `lib/par_code_ui.ml`、`test/test_par_code_ui.ml`；只影响 TUI 渲染，不改会话内容、协议或数据库。
+
+**回退方式**: 回退本提交即可恢复逐 delta 的旧行为（碎片行会回归）。

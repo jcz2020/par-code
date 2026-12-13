@@ -17,6 +17,10 @@ type config = {
   (* v0.15.1: fallback list for the /model picker. The provider's own list is
      preferred when the SDK can fetch it (par#42: OpenAI cannot yet). *)
   models : string list;
+  (* v0.20.0: named provider profiles. The active one is [provider]; its fields
+     are mirrored in [api_base] / [api_key] / [models] so older builds and the
+     rest of this module keep working. *)
+  providers : Par_code_providers.profile list;
   persistence : string;
   db_uri : string option;
   temperature : float;
@@ -145,6 +149,7 @@ let default = {
   api_base = None;
   model = "gpt-4o";
   models = [];
+  providers = [];
   persistence = "sqlite";
   db_uri = None;
   temperature = 0.7;
@@ -211,6 +216,7 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("api_base", opt_str cfg.api_base);
     ("model", `String cfg.model);
     ("models", `List (List.map (fun m -> `String m) cfg.models));
+    ("providers", `List (List.map Par_code_providers.to_yojson cfg.providers));
     ("persistence", `String cfg.persistence);
     ("db_uri", opt_str cfg.db_uri);
     ("temperature", `Float cfg.temperature);
@@ -289,6 +295,10 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
         (match json |> member "models" with
          | `List items -> List.filter_map Yojson.Safe.Util.to_string_option items
          | _ -> []);
+      providers =
+        (match json |> member "providers" with
+         | `Null | `Bool _ | `Int _ | `Float _ | `String _ -> []
+         | j -> Par_code_providers.profiles_of_yojson j);
       persistence = get_s "persistence";
       db_uri = get_os "db_uri";
       temperature = get_f "temperature" default.temperature;
@@ -378,6 +388,70 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
     }
   with exn -> Error (Printexc.to_string exn)
 
+(* v0.20.0: profiles are authoritative once present; a config without them
+   (every pre-v0.20.0 file) is treated as one profile built from the legacy
+   top-level fields.
+   [sync_active] is the ONE direction used by load/save: the active profile wins
+   and the legacy top-level fields mirror it, so a hand-edited profile is never
+   overwritten by a stale top level. [mirror_to_active] is the opposite
+   direction and is only used after an explicit top-level edit (merge /
+   update_field) to write that field into the active profile. *)
+let legacy_profile_of (cfg : config) : Par_code_providers.profile =
+  Par_code_providers.legacy_profile ~provider:cfg.provider
+    ~api_key:cfg.api_key ~api_base:cfg.api_base ~model:cfg.model
+    ~models:cfg.models
+
+let profiles (cfg : config) : Par_code_providers.profile list =
+  if cfg.providers <> [] then cfg.providers else [ legacy_profile_of cfg ]
+
+(* Profiles that are really stored, plus a legacy profile only when it carries
+   user data. A brand-new config must not grow a phantom "openai" profile the
+   moment the user picks opencode. *)
+let stored_profiles (cfg : config) : Par_code_providers.profile list =
+  if cfg.providers <> [] then cfg.providers
+  else
+    let p = legacy_profile_of cfg in
+    if cfg.api_key <> "" || cfg.api_base <> None || cfg.model <> default.model
+       || cfg.models <> []
+    then [ p ]
+    else []
+
+let active_profile (cfg : config) : Par_code_providers.profile =
+  let ps = profiles cfg in
+  match Par_code_providers.find_profile ps cfg.provider with
+  | Some p -> p
+  | None -> List.hd ps
+
+let replace_profile (ps : Par_code_providers.profile list)
+    (p : Par_code_providers.profile) : Par_code_providers.profile list =
+  if Option.is_some (Par_code_providers.find_profile ps p.name) then
+    List.map
+      (fun (q : Par_code_providers.profile) ->
+         if String.lowercase_ascii q.name = String.lowercase_ascii p.name then p
+         else q)
+      ps
+  else ps @ [ p ]
+
+(* Profile -> legacy top-level fields. The active profile is the single source
+   of truth: model/api_base/api_key/models always mirror it. *)
+let sync_active (cfg : config) : config =
+  let ps = profiles cfg in
+  let active = active_profile cfg in
+  { cfg with providers = ps; provider = active.name;
+             api_base = active.api_base; api_key = active.api_key;
+             model = active.model; models = active.models }
+
+(* Top-level -> active profile. Only call this after deliberately editing a
+   top-level field (CLI merge / config set); otherwise the profile would be
+   clobbered by stale values. *)
+let mirror_to_active (cfg : config) : config =
+  let active = active_profile cfg in
+  let p =
+    { active with api_base = cfg.api_base; api_key = cfg.api_key;
+                  model = cfg.model; models = cfg.models }
+  in
+  { cfg with providers = replace_profile (profiles cfg) p; provider = p.name }
+
 let last_load_error : string option ref = ref None
 let last_error () = !last_load_error
 
@@ -398,7 +472,7 @@ let load () : config option =
       | Ok cfg ->
         last_load_error := None;
         (try Unix.chmod path 0o600 with Unix.Unix_error _ -> ());
-        Some cfg
+        Some (sync_active cfg)
       | Error e ->
         last_load_error := Some (Printf.sprintf "%s: %s" path e);
         None
@@ -414,7 +488,7 @@ let save (cfg : config) : unit =
   let tmp = path ^ ".tmp" in
   let oc = open_out tmp in
   (try Unix.chmod tmp 0o600 with Unix.Unix_error _ -> ());
-  output_string oc (Yojson.Safe.pretty_to_string ~std:true (to_json cfg));
+  output_string oc (Yojson.Safe.pretty_to_string ~std:true (to_json (sync_active cfg)));
   output_char oc '\n';
   close_out oc;
   Sys.rename tmp path;
@@ -422,27 +496,143 @@ let save (cfg : config) : unit =
 
 type provider_tag = [ `Openai | `Anthropic | `Ollama | `Custom of string ]
 
+(* Select an existing profile, seed one from a built-in preset, or register an
+   ad-hoc name. The top-level fields follow the chosen profile. *)
+let ps_with (cfg : config) (p : Par_code_providers.profile) :
+    Par_code_providers.profile list =
+  let ps = stored_profiles cfg in
+  if Option.is_some (Par_code_providers.find_profile ps p.name) then
+    List.map
+      (fun (q : Par_code_providers.profile) ->
+         if String.lowercase_ascii q.name = String.lowercase_ascii p.name then p else q)
+      ps
+  else ps @ [ p ]
+
+(* v0.20.0: only the active profile carries a model; [/model] writes here
+   before saving so [sync_active] cannot drop the new value. *)
+let set_active_model (cfg : config) (model : string) : config =
+  let active = active_profile cfg in
+  { cfg with providers = replace_profile (profiles cfg) { active with model };
+             model }
+
+let select_provider (cfg : config) (name : string) : config =
+  let name = String.trim name in
+  if name = "" then cfg
+  else
+    let adopt (p : Par_code_providers.profile) =
+      let model =
+        if p.model <> "" then p.model
+        else match p.models with m :: _ -> m | [] -> ""
+      in
+      { cfg with providers = ps_with cfg { p with model }; provider = p.name;
+                 api_key = p.api_key; api_base = p.api_base;
+                 model; models = p.models }
+    in
+    match Par_code_providers.find_profile (profiles cfg) name with
+    | Some p -> adopt p
+    | None ->
+      (match Par_code_providers.find_preset name with
+       | Some preset ->
+         (* Keys are provider-specific: never seed the new profile with the
+            previous profile's credential. A blank key reads the preset's env
+            variable at request time. *)
+         adopt (Par_code_providers.profile_of_preset preset)
+       | None ->
+         adopt
+           { (Par_code_providers.legacy_profile ~provider:name
+                ~api_key:"" ~api_base:None ~model:"" ~models:[])
+             with name = name })
+
+(* Create or update a named profile. Explicit arguments win; otherwise values
+   come from the existing profile, then the built-in preset. *)
+let with_profile (cfg : config) ~(name : string) ?api_base ?api_key ?model
+    ?models () : config =
+  let name = String.trim name in
+  let preset = Par_code_providers.find_preset name in
+  let canonical = match preset with Some p -> p.id | None -> name in
+  let existing = Par_code_providers.find_profile (stored_profiles cfg) canonical in
+  let base =
+    match api_base with
+    | Some b -> Some b
+    | None ->
+      (match existing with
+       | Some p -> p.api_base
+       | None ->
+         (match preset with
+          | Some p when p.api_base <> "" -> Some p.api_base
+          | _ -> None))
+  in
+  let key =
+    match api_key with
+    | Some k -> k
+    | None -> (match existing with Some p -> p.api_key | None -> "")
+  in
+  let models =
+    match models with
+    | Some m -> m
+    | None ->
+      (match existing with
+       | Some p -> p.models
+       | None -> (match preset with Some p -> p.models | None -> []))
+  in
+  let model =
+    match model with
+    | Some m when String.trim m <> "" -> m
+    | _ ->
+      (match existing with
+       | Some p when p.model <> "" -> p.model
+       | _ -> (match models with m :: _ -> m | [] -> ""))
+  in
+  let api =
+    match preset with
+    | Some p -> p.api
+    | None ->
+      (match existing with
+       | Some p -> p.api
+       | None -> Par_code_providers.api_of_string canonical)
+  in
+  let headers =
+    match existing with Some p -> p.headers | None -> []
+  in
+  let session_header =
+    match existing with
+    | Some p -> p.session_header
+    | None ->
+      (match preset with
+       | Some p when p.Par_code_providers.id = "opencode-go"
+                   || p.Par_code_providers.id = "opencode-go-anthropic" ->
+         Some "x-opencode-session"
+       | _ -> None)
+  in
+  let p : Par_code_providers.profile =
+    { name = canonical; api; api_base = base; api_key = key; models; model;
+      headers; session_header }
+  in
+  { cfg with providers = ps_with cfg p; provider = canonical;
+             api_base = base; api_key = key; models;
+             model }
+
+let model_config_for (cfg : config) ?provider (model : string) :
+    Types.model_config =
+  let base =
+    match provider with
+    | Some name ->
+      (match Par_code_providers.find_profile (profiles cfg) name with
+       | Some p -> p | None -> active_profile cfg)
+    | None -> active_profile cfg
+  in
+  let model = if String.trim model = "" then base.model else model in
+  Par_code_providers.model_config ~temperature:cfg.temperature
+    ~max_tokens:cfg.max_tokens ~top_p:cfg.top_p base model
+
 let to_provider_tag (cfg : config) : provider_tag =
-  match String.lowercase_ascii cfg.provider with
-  | "anthropic" -> `Anthropic
-  | "ollama" -> `Ollama
-  | s when String.length s > 0 && s.[0] = '+' -> `Custom (String.sub s 1 (String.length s - 1))
-  | _ -> `Openai
+  match (active_profile cfg).Par_code_providers.api with
+  | Par_code_providers.Openai -> `Openai
+  | Par_code_providers.Anthropic -> `Anthropic
+  | Par_code_providers.Ollama -> `Ollama
 
 let to_model_config (cfg : config) : Types.model_config =
-  { Types.
-    provider = (match to_provider_tag cfg with
-      | `Openai -> `Openai | `Anthropic -> `Anthropic
-      | `Ollama -> `Ollama | `Custom s -> `Custom s);
-    model_name = cfg.model;
-    api_base = cfg.api_base;
-    temperature = cfg.temperature;
-    max_tokens = cfg.max_tokens;
-    top_p = cfg.top_p;
-    stop_sequences = None;
-    thinking_budget_tokens = None;
-    context_window = None;
-  }
+  model_config_for cfg cfg.model
 
 let to_persistence_config (cfg : config) : [ `Sqlite of string ] =
   `Sqlite (match cfg.db_uri with Some uri -> uri | None -> db_path ())
@@ -462,12 +652,14 @@ let merge
     ?(context_window_tokens = None)
     ?(default_mode = None) ?(bash_approval = None)
     ?(tool_output_chars = None) ?(tool_output_retention_days = None) () =
-  {
+  let merged =
+    {
     provider = Option.value provider ~default:cfg.provider;
     api_key = Option.value api_key ~default:cfg.api_key;
     api_base = (match api_base with Some b -> Some b | None -> cfg.api_base);
     model = Option.value model ~default:cfg.model;
     models = cfg.models;
+    providers = cfg.providers;
     persistence = Option.value persistence ~default:cfg.persistence;
     db_uri = (match db_uri with Some u -> Some u | None -> cfg.db_uri);
     temperature = Option.value temperature ~default:cfg.temperature;
@@ -513,7 +705,14 @@ let merge
     snapshot_enabled = cfg.snapshot_enabled;
     verbosity = cfg.verbosity;
     mouse_drag = cfg.mouse_drag;
-  }
+    } in
+  let merged =
+    match provider with
+    | Some name when String.trim name <> "" ->
+      with_profile merged ~name ?api_base ?api_key ?model ()
+    | _ -> mirror_to_active merged
+  in
+  sync_active merged
 
 let require_config () =
   match load () with
@@ -571,8 +770,22 @@ let update_field ~field ~value =
   in
   let is_clear v = let v = String.trim v in v = "" || String.lowercase_ascii v = "none" in
   let updated = match String.lowercase_ascii field with
+    (* ── Provider profile selection (v0.20.0) ── *)
+    | "provider" -> select_provider cfg (String.trim value)
+    | "api" ->
+      let p = active_profile cfg in
+      { cfg with providers = replace_profile (profiles cfg)
+                    { p with Par_code_providers.api =
+                               Par_code_providers.api_of_string value } }
+    | "models" ->
+      let items =
+        String.split_on_char ',' value
+        |> List.concat_map (fun s -> String.split_on_char ' ' s)
+        |> List.map String.trim
+        |> List.filter (fun s -> s <> "")
+      in
+      { cfg with models = items }
     (* ── Plain string ── *)
-    | "provider" -> { cfg with provider = String.trim value }
     | "api_key" -> { cfg with api_key = String.trim value }
     | "model" -> { cfg with model = String.trim value }
     | "persistence" -> { cfg with persistence = String.trim value }
@@ -824,6 +1037,7 @@ let update_field ~field ~value =
       Printf.eprintf "Supported fields:\n";
       List.iter (fun f -> Printf.eprintf "  %s\n" f)
         [ "api_base"; "api_key"; "auto_extract";
+          "api";
           "bash_approval";
           "edit_approval";
           "tool_output_chars"; "tool_output_retention_days";
@@ -835,14 +1049,16 @@ let update_field ~field ~value =
           "goal_auto_chain"; "goal_max_steps"; "goal_verify_command";
           "judge_api_base"; "judge_api_key";
           "judge_enabled"; "judge_model"; "judge_provider";
-          "max_iterations"; "max_tokens"; "model";
+          "max_iterations"; "max_tokens"; "model"; "models";
           "parallel_tool_execution"; "persistence"; "planner_max_iterations";
           "provider"; "snapshot_enabled"; "verbosity"; "mouse_drag";
           "system_prompt"; "temperature"; "top_p" ];
       exit 1
   in
-  save updated;
-  updated
+  let updated = mirror_to_active updated in
+  let synced = sync_active updated in
+  save synced;
+  synced
 
 let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
   let open Par_code_ui in
@@ -854,6 +1070,33 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "api_base:" (match cfg.api_base with Some s -> mask_url s | None -> "<default>");
     line "model:" cfg.model;
     line "models:" (String.concat ", " cfg.models);
+    line "providers:" (Printf.sprintf "%d configured" (List.length (profiles cfg)));
+    (match cfg.providers with
+     | [] -> empty
+     | ps ->
+       vcat (List.map (fun (p : Par_code_providers.profile) ->
+           let active =
+             String.lowercase_ascii p.name
+             = String.lowercase_ascii (active_profile cfg).name in
+           let base =
+             match p.api_base with Some s -> mask_url s | None -> "<default>" in
+           let extra =
+             (match p.session_header with
+              | Some h -> "  session=" ^ h
+              | None -> "")
+             ^ (if p.headers = [] then ""
+                else
+                  "  headers="
+                  ^ String.concat ","
+                      (List.map (fun (k, _) -> k) p.headers))
+           in
+           textf "  %s%-18s %-9s %s  key=%s  models=%s%s"
+             (if active then "* " else "  ") p.name
+             (Par_code_providers.string_of_api p.api) base
+             (if p.api_key = "" then "<env>" else mask_api_key p.api_key)
+             (if p.models = [] then "<listed>" else String.concat "," p.models)
+             extra)
+           ps));
     line "persistence:" cfg.persistence;
     line "db_uri:" (match cfg.db_uri with Some s -> mask_url s | None -> "<default>");
     line "temperature:" (Printf.sprintf "%.2f" cfg.temperature);

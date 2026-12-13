@@ -239,8 +239,8 @@ one. Typical fields:
 
 | Field | Meaning |
 |---|---|
-| `provider` | Chat-completions-compatible endpoint (or messages-style) |
-| `api_base`, `api_key`, `model` | Endpoint, credential, default model |
+| `provider` | Active provider profile (see “Multiple providers” below) |
+| `api_base`, `api_key`, `model` | Endpoint, credential, default model of the active profile |
 | `max_tokens`, `top_p`, `temperature` | Generation limits |
 | `context_window_tokens` | Model context window (default 128000) |
 | `context_budget_tokens` | When older turns collapse into a checkpoint |
@@ -256,6 +256,49 @@ one. Typical fields:
 Project state lives next to the code: `.par/` holds permissions, snapshots,
 flows, and project skills. Global state lives in `~/.par/`.
 
+### Multiple providers
+
+One config can hold several named provider profiles; `provider` picks the
+active one. Each profile has its own wire protocol (`openai`, `anthropic`, or
+`ollama`), endpoint, API key, and model list:
+
+```json
+{
+  "provider": "opencode",
+  "model": "deepseek-v4.1-flash",
+  "providers": [
+    { "name": "opencode", "api": "openai",
+      "api_base": "https://opencode.ai/zen/v1", "api_key": "…",
+      "models": ["deepseek-v4.1-flash", "glm-5.4"],
+      "model": "deepseek-v4.1-flash" },
+    { "name": "anthropic", "api": "anthropic",
+      "api_base": "https://api.anthropic.com", "api_key": "…",
+      "models": ["claude-sonnet-5-5"], "model": "claude-sonnet-5-5" }
+  ]
+}
+```
+
+- `par config` adds profiles from presets (openai, anthropic, ollama, opencode,
+  opencode-go, openrouter, deepseek, moonshot, zai, bigmodel, groq, mistral,
+  xai, minimax, gemini, custom) and can add more than one per run; it can also
+  remove a profile. A custom endpoint can pick its wire protocol.
+- `par config set provider <name>` switches the active profile (a preset name
+  creates it on first use); `par config set models a,b,c` sets its model list;
+  `par config set api anthropic` changes a custom profile's protocol.
+  Switching to a preset with no built-in model leaves the model empty and the
+  next start tells you to run `par config set model <name>`.
+- In the session, `/model` lists every profile as `profile/model` and switches
+  provider and model in place; `/provider` switches only the profile. Both are
+  saved to `config.json` and need no restart.
+- A profile whose key is blank reads the preset's environment variable (for
+  example `OPENROUTER_API_KEY`).
+- **OpenCode**: `opencode` targets OpenCode Zen (`https://opencode.ai/zen/v1`),
+  which speaks OpenAI-compatible chat; for Anthropic-message models use the
+  `opencode-anthropic` preset (base `https://opencode.ai/zen`). The **Go**
+  gateway (`opencode-go` / `opencode-go-anthropic`) sends the required
+  `x-opencode-session` header through PAR's `Custom` provider (PAR >= 0.20.0);
+  the session id is generated once per runtime and never persisted.
+
 ## Command reference
 
 Inside the interface:
@@ -263,7 +306,8 @@ Inside the interface:
 | Command | What it does |
 |---|---|
 | `/help` | Command list and key bindings |
-| `/model` | Switch model for the session (saved to config) |
+| `/model` | Switch model for the session; `profile/model` also switches provider (saved to config) |
+| `/provider` | Switch the active provider profile |
 | `/sessions`, `/session` | Pick a saved session · show current session info |
 | `/plan`, `/build` | Read-only planning mode · full tool access |
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |

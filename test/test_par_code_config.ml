@@ -708,6 +708,154 @@ let test_load_error_reported () =
       Alcotest.(check bool) "error is reported" true
         (match last_error () with Some _ -> true | None -> false))
 
+(* ── provider profiles (v0.20.0) ───────────────────────────────────── *)
+
+let test_providers_roundtrip () =
+  let p : Par_code_providers.profile =
+    { name = "opencode"; api = Par_code_providers.Openai;
+      api_base = Some "https://opencode.ai/zen/v1"; api_key = "k";
+      models = [ "deepseek-v4.1-flash" ]; model = "deepseek-v4.1-flash";
+      headers = []; session_header = None }
+  in
+  let cfg =
+    { default with providers = [ p ]; provider = "opencode";
+                   api_key = "k"; api_base = p.api_base;
+                   model = "deepseek-v4.1-flash";
+                   models = [ "deepseek-v4.1-flash" ] }
+  in
+  match of_json (to_json cfg) with
+  | Error e -> Alcotest.fail e
+  | Ok loaded ->
+    let ps = profiles loaded in
+    Alcotest.(check int) "one profile" 1 (List.length ps);
+    Alcotest.(check string) "active name" "opencode" (active_profile loaded).name;
+    Alcotest.(check (option string)) "base"
+      (Some "https://opencode.ai/zen/v1") (active_profile loaded).api_base;
+    Alcotest.(check string) "model config tags the profile"
+      "opencode"
+      (match (to_model_config loaded).Par.Types.provider with
+       | `Custom s -> s | _ -> "<not-custom>")
+
+let test_providers_migration () =
+  (* A pre-v0.20.0 config has no [providers]; reading it must keep the same
+     provider/model and expose one synthesized profile. *)
+  let cfg =
+    { default with provider = "anthropic"; api_key = "k";
+                   api_base = Some "https://api.anthropic.com";
+                   model = "claude-sonnet-5-5" }
+  in
+  let ps = profiles cfg in
+  Alcotest.(check int) "one synthesized profile" 1 (List.length ps);
+  Alcotest.(check string) "profile name" "anthropic" (List.hd ps).name;
+  Alcotest.(check bool) "api is messages" true
+    ((List.hd ps).api = Par_code_providers.Anthropic);
+  Alcotest.(check string) "active profile" "anthropic" (active_profile cfg).name
+
+let test_select_provider_preset () =
+  let cfg = select_provider default "opencode" in
+  Alcotest.(check string) "active provider" "opencode" cfg.provider;
+  Alcotest.(check (option string)) "preset base"
+    (Some "https://opencode.ai/zen/v1") cfg.api_base;
+  Alcotest.(check int) "profile added" 1 (List.length cfg.providers);
+  Alcotest.(check bool) "default model chosen" true (cfg.model <> "")
+
+let test_select_provider_custom () =
+  let cfg = select_provider default "my-gateway" in
+  Alcotest.(check string) "active provider" "my-gateway" cfg.provider;
+  Alcotest.(check (option string)) "custom has no base yet" None cfg.api_base;
+  Alcotest.(check int) "profile added" 1 (List.length cfg.providers)
+
+let test_sync_active_roundtrip () =
+  with_temp_home (fun () ->
+      let cfg = select_provider default "deepseek" in
+      let cfg = set_active_model cfg "deepseek-reasoner" in
+      save cfg;
+      match load () with
+      | None -> Alcotest.fail "saved config must load back"
+      | Some loaded ->
+        Alcotest.(check int) "save writes providers" 1 (List.length loaded.providers);
+        Alcotest.(check string) "active name persisted" "deepseek" loaded.provider;
+        Alcotest.(check string) "model persisted" "deepseek-reasoner" loaded.model;
+        Alcotest.(check string) "profile mirrors active model"
+          "deepseek-reasoner" (active_profile loaded).model)
+
+let test_profile_edit_survives_load () =
+  (* profiles 是权威：顶层旧值不能覆盖手改的档案字段（v0.20.0 review P1）。 *)
+  with_temp_home (fun () ->
+      let json =
+        Yojson.Safe.from_string
+          {|{"provider":"edited","api_key":"stale-key","api_base":"http://stale/v1","model":"stale-model","providers":[{"name":"edited","api":"openai","api_base":"http://profile/v1","api_key":"profile-key","models":["m"],"model":"m"}],"temperature":0.2,"persistence":"sqlite","system_prompt":"x","max_iterations":5,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":false,"embedding_dimension":1536,"checkpoint_enabled":false,"checkpoint_interval":10,"context_budget_tokens":100000}|}
+      in
+      match of_json json with
+      | Error e -> Alcotest.fail e
+      | Ok cfg ->
+        let loaded = sync_active cfg in
+        let p = active_profile loaded in
+        Alcotest.(check (option string)) "profile base wins"
+          (Some "http://profile/v1") p.api_base;
+        Alcotest.(check string) "profile key wins" "profile-key" p.api_key;
+        Alcotest.(check string) "profile model wins" "m" p.model;
+        Alcotest.(check string) "top-level mirrors profile"
+          "http://profile/v1"
+          (match loaded.api_base with Some b -> b | None -> "<none>"))
+
+let test_select_provider_does_not_inherit () =
+  let alpha : Par_code_providers.profile =
+    { name = "alpha"; api = Par_code_providers.Openai;
+      api_base = Some "http://alpha/v1"; api_key = "k";
+      models = [ "a1"; "a2" ]; model = "a1"; headers = []; session_header = None }
+  in
+  let cfg =
+    { default with providers = [ alpha ]; provider = "alpha";
+                   api_key = "k"; api_base = alpha.api_base;
+                   model = "a1"; models = [ "a1"; "a2" ] }
+  in
+  let switched = select_provider cfg "groq" in
+  Alcotest.(check string) "active provider" "groq" switched.provider;
+  Alcotest.(check string) "no inherited model list" ""
+    (String.concat "," switched.models);
+  Alcotest.(check string) "no inherited model" "" switched.model;
+  Alcotest.(check string) "groq keeps its own models" ""
+    (String.concat "," (active_profile switched).models)
+
+let test_update_api_field () =
+  with_temp_home (fun () ->
+      let cfg = update_field ~field:"provider" ~value:"anthropic" in
+      Alcotest.(check bool) "starts as anthropic" true
+        ((active_profile cfg).api = Par_code_providers.Anthropic);
+      let cfg = update_field ~field:"api" ~value:"openai" in
+      Alcotest.(check bool) "api switched to openai" true
+        ((active_profile cfg).api = Par_code_providers.Openai);
+      Alcotest.(check bool) "persisted as openai" true
+        ((active_profile (Option.get (load ()))).api
+         = Par_code_providers.Openai))
+
+let test_merge_provider_uses_preset () =
+  let cfg = merge default ~provider:(Some "opencode") () in
+  Alcotest.(check string) "active" "opencode" cfg.provider;
+  Alcotest.(check (option string)) "preset base"
+    (Some "https://opencode.ai/zen/v1") cfg.api_base;
+  Alcotest.(check bool) "has a preset model" true (cfg.model <> "")
+
+let test_update_provider_field () =
+  with_temp_home (fun () ->
+      let cfg = update_field ~field:"provider" ~value:"groq" in
+      Alcotest.(check string) "provider switched" "groq" cfg.provider;
+      Alcotest.(check (option string)) "preset base"
+        (Some "https://api.groq.com/openai/v1") cfg.api_base;
+      let cfg = update_field ~field:"models" ~value:"m1, m2" in
+      Alcotest.(check (list string)) "models split" [ "m1"; "m2" ] cfg.models;
+      let cfg = update_field ~field:"model" ~value:"m2" in
+      Alcotest.(check string) "active model" "m2" (active_profile cfg).model)
+
+let test_model_config_for_profile () =
+  let cfg = select_provider default "minimax" in
+  let mc = model_config_for cfg ~provider:"minimax" "MiniMax-M3.1-flash" in
+  Alcotest.(check bool) "tag" true
+    (mc.Par.Types.provider = `Custom "minimax");
+  Alcotest.(check (option string)) "base"
+    (Some "https://api.minimaxi.com/v1") mc.Par.Types.api_base
+
 let () =
   Alcotest.run "par_code_config"
     [ "mask_api_key", [
@@ -804,5 +952,18 @@ let () =
         Alcotest.test_case "update_candidates"          `Quick test_update_max_candidates;
         Alcotest.test_case "candidates_out_of_range"    `Quick test_update_max_candidates_out_of_range;
         Alcotest.test_case "show_output"                `Quick test_show_max_mode;
+      ];
+      "providers", [
+        Alcotest.test_case "roundtrip"                `Quick test_providers_roundtrip;
+        Alcotest.test_case "migration"                `Quick test_providers_migration;
+        Alcotest.test_case "select_preset"            `Quick test_select_provider_preset;
+        Alcotest.test_case "select_custom"            `Quick test_select_provider_custom;
+        Alcotest.test_case "sync_roundtrip"           `Quick test_sync_active_roundtrip;
+        Alcotest.test_case "profile_edit_wins"        `Quick test_profile_edit_survives_load;
+        Alcotest.test_case "select_no_inherit"        `Quick test_select_provider_does_not_inherit;
+        Alcotest.test_case "update_provider"          `Quick test_update_provider_field;
+        Alcotest.test_case "update_api"               `Quick test_update_api_field;
+        Alcotest.test_case "merge_provider"           `Quick test_merge_provider_uses_preset;
+        Alcotest.test_case "model_config_for"         `Quick test_model_config_for_profile;
       ];
     ]

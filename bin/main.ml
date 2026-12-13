@@ -159,10 +159,10 @@ let cmd_config_set field_opt value_opt =
 let term_config_set =
   let open Term in
   const cmd_config_set
-    $ Arg.(value & pos 0 (some string) None & info [] ~docv:"FIELD" ~doc:"Config field name")
+    $ Arg.(value & pos 0 (some string) None & info [] ~docv:"FIELD" ~doc:"Config field name (provider selects/creates a profile; models sets its list)")
     $ Arg.(value & pos 1 (some string) None & info [] ~docv:"VALUE" ~doc:"Value to set")
 
-let info_config_set = Cmd.info "set" ~doc:"Set a config field or run configuration wizard"
+let info_config_set = Cmd.info "set" ~doc:"Set a config field (provider profiles included) or run the wizard"
 
 let cmd_config_group =
   Cmd.group ~default:term_config_set

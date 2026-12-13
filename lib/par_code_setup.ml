@@ -144,6 +144,8 @@ let make_persistence_service (cfg : Par_code_config.config) =
         Sqlite_persistence.search_conversation_history ?scope ?session_id ?limit t query);
       reindex_conversation_search_fn = (fun ?scope () ->
         Sqlite_persistence.reindex_conversation_search ?scope t);
+      load_tool_result_fn = (fun session_id tool_call_id ->
+        Sqlite_persistence.load_tool_result t session_id tool_call_id);
        load_most_recent_conversation_fn = (fun ?scope () -> Sqlite_persistence.load_most_recent_conversation ?scope t);
       save_pending_approval_fn = (fun ~run_id ~agent_id ~payload ~expires_at ->
         Sqlite_persistence.save_pending_approval t ~run_id ~agent_id ~payload ~expires_at);
@@ -207,7 +209,7 @@ let make_llm_service (tag : Par_code_config.provider_tag) api_key api_base
        Anthropic_provider.to_llm_service t)
 
 let make_embedding_service (tag : Par_code_config.provider_tag) api_key api_base
-    ?embedding_base_url ?embedding_model
+    ?embedding_base_url ?embedding_model ?session_header
     (net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t) =
   let open Types in
   let net_gen = (net :> [ `Generic ] Eio.Net.ty Eio.Net.t) in
@@ -232,7 +234,16 @@ let make_embedding_service (tag : Par_code_config.provider_tag) api_key api_base
        exit 1
      | Ok t ->
        Openai_provider.set_network t net_gen;
-       { embed_fn = (fun msgs -> Openai_provider.embed t msgs);
+       let session_id =
+         Printf.sprintf "par-embed-%d-%d" (Unix.getpid ())
+           (int_of_float (Unix.gettimeofday () *. 1000.))
+       in
+       let call f =
+         match session_header with
+         | Some name -> Par.Http_headers.with_headers [ (name, session_id) ] f
+         | None -> f ()
+       in
+       { embed_fn = (fun msgs -> call (fun () -> Openai_provider.embed t msgs));
          close_fn = (fun () -> Openai_provider.close t) })
 
 let make_runtime_config (cfg : Par_code_config.config) =
@@ -254,6 +265,7 @@ let make_runtime_config (cfg : Par_code_config.config) =
        which covers bash's rebuilt handler and MCP. Our host wrapper still
        spills the full text for builtins/MCP; bash is capped here only. *)
     max_tool_result_chars = cfg.Par_code_config.tool_output_chars;
+    tool_result_preview_chars = 500;
     mcp_sampling = Types.Disabled;
   }
 
@@ -270,13 +282,15 @@ let planner_tool_names =
 let agent_id = "par"
 
 (* v0.15.1: the model picker re-registers the main agent with a new model.
-   [Runtime.register_agent] overwrites by id, so the same tools, middleware and
-   prompt stay in place and only the model changes. *)
-let model_switcher : (string -> (unit, string) result) option ref = ref None
+   v0.20.0: switching may also change the provider profile; every agent is
+   re-registered with the new [model_config] while its tools, prompt,
+   middleware and iteration budget stay in place. *)
+let model_switcher :
+  ( ?provider:string -> string -> (unit, string) result) option ref = ref None
 
-let set_model (model : string) : (unit, string) result =
+let set_model ?provider (model : string) : (unit, string) result =
   match !model_switcher with
-  | Some f -> f model
+  | Some f -> f ?provider model
   | None -> Error "runtime not ready"
 
 (* v0.15.7: every host-registered tool gets the same output budget. A grep
@@ -359,10 +373,25 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   clock_ref := Some (Eio.Stdenv.clock env);
   env_ref := Some env;
   let net = Eio.Stdenv.net env in
-  let llm = make_llm_service provider_tag cfg.Par_code_config.api_key cfg.Par_code_config.api_base net in
-  let embeddings = make_embedding_service provider_tag cfg.Par_code_config.api_key cfg.Par_code_config.api_base
+  let profiles = ref (Par_code_config.profiles cfg) in
+  let active_profile = Par_code_config.active_profile cfg in
+  if String.trim active_profile.model = "" then begin
+    ui_render_error
+      (Printf.sprintf
+         "Provider '%s' has no model. Run `par config set model <name>`."
+         active_profile.name);
+    exit 1
+  end;
+  let active_ref = ref active_profile.name in
+  let llm =
+    Par_code_providers.make_llm_service ~active:active_ref ~profiles net in
+  let embeddings =
+    make_embedding_service provider_tag
+      (Par_code_providers.effective_api_key active_profile)
+      active_profile.api_base
       ?embedding_base_url:cfg.Par_code_config.embedding_base_url
       ?embedding_model:cfg.Par_code_config.embedding_model
+      ?session_header:active_profile.session_header
       net in
   (* v0.11.0: the MCP HTTP transport borrows Http_timeout's module-level clock,
      which the SDK only sets while building a provider HTTP client. Set it here
@@ -562,34 +591,23 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
        middleware and iteration budget stay exactly as configured. *)
     model_switcher :=
       Some
-        (fun (model : string) ->
-           let switched =
-             { (Par_code_config.to_model_config cfg) with Types.model_name = model }
+        (fun ?provider (model : string) ->
+           (* v0.20.0: read the config from disk so a profile created earlier
+              in this session is visible to the switch, and refresh the
+              router's profile snapshot for the same reason. *)
+           let now = match Par_code_config.load () with Some c -> c | None -> cfg in
+           profiles := Par_code_config.profiles now;
+           let switched = Par_code_config.model_config_for now ?provider model in
+           (match provider with Some p -> active_ref := p | None -> ());
+           let agents = Runtime.list_agents rt in
+           let rec register_all = function
+             | [] -> Ok ()
+             | (a : Types.agent_config) :: rest ->
+               (match Runtime.register_agent rt { a with model = switched } with
+                | Ok () -> register_all rest
+                | Error e -> Error (error_to_string e))
            in
-           match
-             Runtime.make_agent
-               ~id:agent_id
-               ~context_window_override:context_window
-               ~context_strategy:None
-               ~system_prompt:(Types.stable_prompt base_prompt)
-               ~model:switched
-               ~tools:
-                 (let base = !descriptors in
-                  let names = List.map (fun (td : Types.tool_descriptor) -> td.Types.name) base in
-                  List.filter
-                    (fun (td : Types.tool_descriptor) ->
-                      not (List.mem td.Types.name names))
-                    (Runtime.mcp_tool_descriptors rt)
-                  @ base)
-               ~middleware:[ think_tag_strip_middleware ]
-               ~max_iterations:cfg.Par_code_config.max_iterations
-               ()
-           with
-           | Error e -> Error (error_to_string e)
-           | Ok agent ->
-             (match Runtime.register_agent rt agent with
-              | Ok () -> Ok ()
-              | Error e -> Error (error_to_string e)));
+           register_all agents);
     (* Register the memory-extractor agent (v0.3.1). Tools=[] — pure generation. *)
     (match Runtime.make_agent
        ~id:Par_code_extractor.extractor_agent_id

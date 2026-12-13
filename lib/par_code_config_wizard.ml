@@ -1,7 +1,11 @@
 (* par_code_config_wizard.ml — Interactive configuration wizard.
  *
  * Extracted from par_code_config.ml to respect the 800-line static-language
- * file limit. Contains prompt_line and run_wizard only. *)
+ * file limit. Contains prompt_line and run_wizard only.
+ *
+ * v0.20.0: the wizard manages named provider profiles. Adding a second
+ * profile is a loop, so one run can set up opencode + anthropic + a local
+ * ollama endpoint without hand-editing config.json. *)
 
 let prompt_line ui label default =
   let prompt_str = match default with
@@ -13,156 +17,279 @@ let prompt_line ui label default =
   | Some _ -> Option.value default ~default:""
   | None -> Option.value default ~default:""
 
+let ask_yes ui label ~default =
+  let suffix = if default then " [Y/n]: " else " [y/N]: " in
+  match Par_code_ui.read_line ui ~prompt:(Par_code_ui.text (label ^ suffix)) with
+  | Some line ->
+    (match String.lowercase_ascii (String.trim line) with
+     | "y" | "yes" -> true
+     | "n" | "no" -> false
+     | _ -> default)
+  | None -> default
+
+let show_profiles ui (cfg : Par_code_config.config) =
+  let profiles = Par_code_config.profiles cfg in
+  let active = (Par_code_config.active_profile cfg).name in
+  Par_code_ui.render_line ui (Par_code_ui.textf "Provider profiles (%d):" (List.length profiles));
+  List.iter
+    (fun (p : Par_code_providers.profile) ->
+       let mark = if String.lowercase_ascii p.name = String.lowercase_ascii active
+         then "*" else " " in
+       Par_code_ui.render_line ui
+         (Par_code_ui.textf "  %s %-18s %-9s base=%s models=%s"
+            mark p.name (Par_code_providers.string_of_api p.api)
+            (match p.api_base with Some b -> Par_code_config.mask_url b | None -> "<default>")
+            (if p.models = [] then "<listed>" else String.concat "," p.models)))
+    profiles
+
+(* Ask for one profile and return it together with the name to activate. *)
+let edit_profile ui (cfg : Par_code_config.config) (profiles : Par_code_providers.profile list) =
+  let active = Par_code_config.active_profile cfg in
+  let name =
+    prompt_line ui
+      "Provider (openai/anthropic/ollama/opencode/opencode-anthropic/openrouter/deepseek/moonshot/zai/bigmodel/groq/mistral/xai/minimax/gemini/custom, or a new name)"
+      (Some active.name)
+  in
+  let preset = Par_code_providers.find_preset name in
+  let existing = Par_code_providers.find_profile profiles name in
+  let canonical =
+    match preset with Some p -> p.id | None -> String.trim name in
+  let default_base =
+    match existing with
+    | Some p -> p.api_base
+    | None -> (match preset with Some p when p.api_base <> "" -> Some p.api_base | _ -> None)
+  in
+  let key_default =
+    if existing <> None then "<keep>" else ""
+  in
+  let key_prompt =
+    if existing <> None then
+      Printf.sprintf "API Key (blank = keep current%s)"
+        (match preset with
+         | Some p ->
+           (match p.key_env with
+            | Some env -> Printf.sprintf "; env %s is read when the key is empty" env
+            | None -> "")
+         | None -> "")
+    else
+      "API Key (blank = read the provider's environment variable, if any)"
+  in
+  let api_key =
+    match existing with
+    | Some p when key_default = "<keep>" ->
+      let entered = prompt_line ui key_prompt None in
+      if entered = "" then p.api_key else entered
+    | _ -> prompt_line ui key_prompt None
+  in
+  let api_base =
+    let prev = match default_base with Some b -> b | None -> "" in
+    let entered = prompt_line ui "API Base URL (blank = keep default)" (Some prev) in
+    if entered = "" then default_base else Some entered
+  in
+  let model_default =
+    match existing with
+    | Some p when p.model <> "" -> p.model
+    | _ -> (match preset with
+        | Some p -> (match p.models with m :: _ -> m | [] -> "")
+        | None -> "")
+  in
+  let model = prompt_line ui "Model name" (Some model_default) in
+  let models_default =
+    match existing with
+    | Some p when p.models <> [] -> String.concat "," p.models
+    | _ -> (match preset with
+        | Some p -> String.concat "," p.models
+        | None -> "")
+  in
+  let models_str =
+    prompt_line ui "Model list for /model (comma-separated, blank = list from endpoint)"
+      (Some models_default)
+  in
+  let models =
+    String.split_on_char ',' models_str
+    |> List.map String.trim
+    |> List.filter (fun s -> s <> "")
+  in
+  let api =
+    match preset with
+    | Some p -> p.api
+    | None ->
+      let current =
+        match existing with Some p -> p.api | None -> Par_code_providers.Openai
+      in
+      let s =
+        prompt_line ui
+          "Wire protocol for this custom endpoint (openai/anthropic/ollama)"
+          (Some (Par_code_providers.string_of_api current))
+      in
+      Par_code_providers.api_of_string s
+  in
+  let headers = match existing with Some p -> p.headers | None -> [] in
+  let session_header =
+    match existing with
+    | Some p -> p.session_header
+    | None ->
+      (match preset with
+       | Some p when p.Par_code_providers.id = "opencode-go"
+                   || p.Par_code_providers.id = "opencode-go-anthropic" ->
+         Some "x-opencode-session"
+       | _ -> None)
+  in
+  let profile : Par_code_providers.profile =
+    { name = canonical; api; api_base; api_key; models; model;
+      headers; session_header }
+  in
+  (match preset with
+   | Some p ->
+     (match p.Par_code_providers.note with
+      | Some note -> Par_code_ui.render_warning ui ("  note: " ^ note)
+      | None -> ())
+   | None -> ());
+  let profiles =
+    if Option.is_some (Par_code_providers.find_profile profiles canonical) then
+      List.map
+        (fun (p : Par_code_providers.profile) ->
+           if String.lowercase_ascii p.name = String.lowercase_ascii canonical then profile else p)
+        profiles
+    else profiles @ [ profile ]
+  in
+  (profiles, canonical)
+
 let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
   let open Par_code_ui in
   let existing = Par_code_config.load () in
+  let base = match existing with Some c -> c | None -> Par_code_config.default in
   (match existing with
    | Some cfg ->
      render_line ui (textf "Current config (%s):" (Par_code_config.config_path ()));
-     render_line ui (textf "  Provider:    %s" cfg.provider);
-     render_line ui (textf "  Model:       %s" cfg.model);
-     render_line ui (textf "  API Base:    %s" (match cfg.api_base with Some u -> Par_code_config.mask_url u | None -> "(default)"));
-     render_line ui (textf "  Temperature: %.1f" cfg.temperature);
-     render_line ui (textf "  Max iter:    %d" cfg.max_iterations);
-     render_line ui (text "\nEnter new values or press Enter to keep current.");
-     render_line ui empty
+     show_profiles ui cfg;
+     render_line ui (text "\nEnter new values or press Enter to keep current.")
    | None ->
      render_line ui (text "Welcome to par! First-time setup.");
-     render_line ui empty);
+     render_line ui (text "Pick a provider by name; presets fill endpoint and models."));
+  render_line ui empty;
 
-  let prov_default = match existing with Some c -> Some c.provider | None -> Some Par_code_config.default.provider in
-  let provider = prompt_line ui "Provider (openai/anthropic/ollama/+custom-name)" prov_default in
-
-  let api_key =
-    let keep_hint =
-      match existing with
-      | Some c when c.api_key <> "" -> " (leave blank to keep current)"
-      | _ -> ""
-    in
-    let entered = prompt_line ui ("API Key" ^ keep_hint) None in
-    if entered = "" then
-      (match existing with Some c -> c.api_key | None -> "")
-    else entered
+  let profiles = ref (Par_code_config.profiles base) in
+  let active = ref (Par_code_config.active_profile base).name in
+  let rec edit_loop () =
+    let ps, name = edit_profile ui base !profiles in
+    profiles := ps;
+    active := name;
+    show_profiles ui { base with Par_code_config.providers = !profiles;
+                                provider = !active };
+    if ask_yes ui "Add another provider profile?" ~default:false then edit_loop ()
   in
+  edit_loop ();
 
-  let api_base =
-    let hint = match String.lowercase_ascii provider with
-      | "anthropic" -> "https://api.anthropic.com"
-      | "ollama" -> "http://localhost:11434/v1"
-      | _ -> "https://api.openai.com/v1"
-    in
-    let prev = match existing with Some c -> c.api_base | None -> None in
-    let prompt_str = Printf.sprintf "API Base URL (default: %s)%s: " hint
-      (match prev with Some b -> Printf.sprintf " [%s]" b | None -> "")
-    in
-    match read_line ui ~prompt:(text prompt_str) with
-    | Some line when String.trim line <> "" -> Some (String.trim line)
-    | Some _ -> prev
-    | None -> prev
+  (* v0.20.0: profiles can be removed; active falls back to the first one and
+     at least one profile is always kept. *)
+  let rec remove_loop () =
+    if ask_yes ui "Remove a provider profile?" ~default:false then begin
+      let name = prompt_line ui "Profile name to remove" None in
+      match Par_code_providers.find_profile !profiles name with
+      | None ->
+        render_warning ui (Printf.sprintf "  unknown profile: %s" name);
+        remove_loop ()
+      | Some _ when List.length !profiles <= 1 ->
+        render_warning ui "  keeping the only provider profile";
+        remove_loop ()
+      | Some p ->
+        if ask_yes ui (Printf.sprintf "Remove profile %s?" p.name) ~default:false
+        then begin
+          profiles :=
+            List.filter
+              (fun (q : Par_code_providers.profile) ->
+                 String.lowercase_ascii q.name
+                 <> String.lowercase_ascii p.name)
+              !profiles;
+          if String.lowercase_ascii !active = String.lowercase_ascii p.name then
+            active := (List.hd !profiles).name;
+          show_profiles ui { base with Par_code_config.providers = !profiles;
+                                      provider = !active }
+        end;
+        remove_loop ()
+    end
   in
+  remove_loop ();
 
-  let model_default = match existing with Some c -> Some c.model | None -> Some Par_code_config.default.model in
-  let model = prompt_line ui "Model name" model_default in
-
+  let active_profile =
+    match Par_code_providers.find_profile !profiles !active with
+    | Some p -> p
+    | None -> (match !profiles with p :: _ -> p | [] -> Par_code_config.active_profile base)
+  in
   let temp_default =
-    match existing with Some c -> Printf.sprintf "%.1f" c.temperature | None -> Printf.sprintf "%.1f" Par_code_config.default.temperature
+    Printf.sprintf "%.1f" base.temperature
   in
   let temp_str = prompt_line ui "Temperature" (Some temp_default) in
-  let temperature = match float_of_string_opt temp_str with Some f -> f | None -> Par_code_config.default.temperature in
+  let temperature = match float_of_string_opt temp_str with Some f -> f | None -> base.temperature in
 
-  let max_iter_default =
-    match existing with Some c -> Some (string_of_int c.max_iterations) | None -> Some "50"
+  let max_iter_str =
+    prompt_line ui "Max ReAct iterations" (Some (string_of_int base.max_iterations))
   in
-  let max_iter_str = prompt_line ui "Max ReAct iterations" max_iter_default in
-  let max_iterations = match int_of_string_opt max_iter_str with Some n when n > 0 -> n | _ -> 50 in
+  let max_iterations = match int_of_string_opt max_iter_str with Some n when n > 0 -> n | _ -> base.max_iterations in
 
-  let planner_max_iter_default =
-    match existing with Some c -> Some (string_of_int c.planner_max_iterations) | None -> Some "15"
+  let planner_max_iter_str =
+    prompt_line ui "Planner max iterations" (Some (string_of_int base.planner_max_iterations))
   in
-  let planner_max_iter_str = prompt_line ui "Planner max iterations" planner_max_iter_default in
-  let planner_max_iterations = match int_of_string_opt planner_max_iter_str with Some n when n > 0 -> n | _ -> 15 in
+  let planner_max_iterations =
+    match int_of_string_opt planner_max_iter_str with Some n when n > 0 -> n | _ -> base.planner_max_iterations
+  in
 
   render_line ui (text "\n--- Advanced options ---");
 
   let max_tokens =
-    let s = prompt_line ui "max_tokens (blank = unlimited)" None in
+    let s = prompt_line ui "max_tokens (blank = keep)" None in
     match s with
-    | "" -> None
+    | "" -> base.max_tokens
     | s -> (try Some (int_of_string s) with _ ->
-        render_warning ui "Invalid int, using unlimited"; None)
+        render_warning ui "Invalid int, keeping current"; base.max_tokens)
   in
 
   let top_p =
-    let s = prompt_line ui "top_p (blank = provider default)" None in
+    let s = prompt_line ui "top_p (blank = keep)" None in
     match s with
-    | "" -> None
+    | "" -> base.top_p
     | s -> (try Some (float_of_string s) with _ ->
-        render_warning ui "Invalid float, using default"; None)
+        render_warning ui "Invalid float, keeping current"; base.top_p)
   in
 
-  let auto_extract =
-    match read_line ui ~prompt:(text "Enable periodic memory extraction at checkpoints? [Y/n]: ") with
-    | Some line when String.lowercase_ascii (String.trim line) = "n" -> false
-    | Some _ -> true
-    | None -> true
-  in
-
-  let checkpoint_enabled =
-    match read_line ui ~prompt:(text "Enable session checkpointing? [Y/n]: ") with
-    | Some line when String.lowercase_ascii (String.trim line) = "n" -> false
-    | Some _ -> true
-    | None -> true
-  in
-
-  let goal_auto_chain =
-    match read_line ui ~prompt:(text "Enable autonomous goal chaining? [Y/n]: ") with
-    | Some line when String.lowercase_ascii (String.trim line) = "n" -> false
-    | Some _ -> true
-    | None -> true
-  in
+  let auto_extract = ask_yes ui "Enable periodic memory extraction at checkpoints?" ~default:base.auto_extract in
+  let checkpoint_enabled = ask_yes ui "Enable session checkpointing?" ~default:base.checkpoint_enabled in
+  let goal_auto_chain = ask_yes ui "Enable autonomous goal chaining?" ~default:base.goal_auto_chain in
 
   let checkpoint_interval =
-    let s = prompt_line ui "checkpoint_interval (turns, default 10)" (Some "10") in
-    (try max 1 (int_of_string s) with _ -> 10)
+    let s = prompt_line ui "checkpoint_interval (turns)" (Some (string_of_int base.checkpoint_interval)) in
+    (try max 1 (int_of_string s) with _ -> base.checkpoint_interval)
   in
 
   let context_budget_tokens =
-    let s = prompt_line ui "context_budget_tokens (default 100000)" (Some "100000") in
-    (try max 1000 (int_of_string s) with _ -> 100000)
+    let s = prompt_line ui "context_budget_tokens" (Some (string_of_int base.context_budget_tokens)) in
+    (try max 1000 (int_of_string s) with _ -> base.context_budget_tokens)
   in
 
   let default_mode =
-    let dm_default = match existing with
-      | Some c -> Some (Par_code_mode.label c.default_mode)
-      | None -> Some (Par_code_mode.label Par_code_config.default.default_mode)
-    in
+    let dm_default = Some (Par_code_mode.label base.default_mode) in
     let s = prompt_line ui "Default REPL mode on startup (build/plan)" dm_default in
     match String.lowercase_ascii (String.trim s) with
     | "plan" -> Par_code_mode.Plan
-    | _ -> Par_code_mode.Build
+    | "build" -> Par_code_mode.Build
+    | _ -> base.default_mode
   in
 
   let bash_approval =
-    let ba_default = match existing with
-      | Some c -> Some c.bash_approval
-      | None -> Some Par_code_config.default.bash_approval
-    in
-    let s = prompt_line ui "Bash approval (ask/auto_project/always)" ba_default in
+    let s = prompt_line ui "Bash approval (ask/auto_project/always)" (Some base.bash_approval) in
     let v = String.lowercase_ascii (String.trim s) in
-    let v = (match v with "ask" | "auto_project" | "always" -> v | _ -> "ask") in
+    let v = (match v with "ask" | "auto_project" | "always" -> v | _ -> base.bash_approval) in
     if v = "always" then
       render_line ui (text "  \xe2\x9a\xa0 always: ALL bash commands run without confirmation");
     v
   in
 
   render_line ui (text "\nEmbedding API (for semantic memory search).");
-  render_line ui (text "  Uses your chat provider by default. Configure separately if your");
-  render_line ui (text "  provider doesn't support /embeddings or uses a different dimension.");
+  render_line ui (text "  Uses the active chat profile by default. Configure separately if it");
+  render_line ui (text "  does not support /embeddings or uses a different dimension.");
   let sep_embed =
-    match read_line ui ~prompt:(text "Configure separate embedding API? [y/N]: ") with
-    | Some line when String.lowercase_ascii (String.trim line) = "y" -> true
-    | Some _ -> false
-    | None -> false
+    ask_yes ui "Configure a separate embedding API?" ~default:(base.embedding_base_url <> None)
   in
   let embedding_base_url, embedding_model, embedding_dimension =
     if sep_embed then begin
@@ -172,66 +299,40 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
         match read_line ui ~prompt:(text prompt_str) with
         | Some line when String.trim line <> "" -> Some (String.trim line)
         | Some _ -> Some hint
-        | None -> Some hint
+        | None -> base.embedding_base_url
       in
       let emb_model =
-        match read_line ui ~prompt:(text "Embedding model name (default: text-embedding-3-small): ") with
-        | Some line when String.trim line <> "" -> Some (String.trim line)
-        | Some _ -> None
-        | None -> None
+        let s = prompt_line ui "Embedding model name" (Some "text-embedding-3-small") in
+        if s = "" then base.embedding_model else Some s
       in
       let emb_dim =
         match read_line ui ~prompt:(text "Embedding dimension [1536]: ") with
         | Some line when String.trim line <> "" ->
           (match int_of_string_opt (String.trim line) with
-           Some n -> n | None -> 1536)
+           | Some n -> n | None -> 1536)
         | Some _ -> 1536
-        | None -> 1536
+        | None -> base.embedding_dimension
       in
       (emb_base, emb_model, emb_dim)
     end else
-      (None, None, Par_code_config.default.embedding_dimension)
+      (base.embedding_base_url, base.embedding_model, base.embedding_dimension)
   in
 
-  let cfg = {
-    Par_code_config.
-    provider; api_key; api_base; model;
-    models = [];
-    persistence = "sqlite"; db_uri = None;
-    temperature; system_prompt = Par_code_config.default_system_prompt; max_iterations;
-    planner_max_iterations;
-    max_tokens; top_p;
-    parallel_tool_execution = true;
-    event_retention_days = 7.0;
-    auto_extract;
-    embedding_base_url; embedding_model; embedding_dimension;
-    checkpoint_enabled; checkpoint_interval; context_budget_tokens;
-    context_window_tokens = Par_code_config.default.context_window_tokens;
-    default_mode;
-    judge_enabled = Par_code_config.default.judge_enabled;
-    judge_model = Par_code_config.default.judge_model;
-    judge_provider = Par_code_config.default.judge_provider;
-    judge_api_key = Par_code_config.default.judge_api_key;
-    judge_api_base = Par_code_config.default.judge_api_base;
-    goal_verify_command = Par_code_config.default.goal_verify_command;
-    goal_max_steps = Par_code_config.default.goal_max_steps;
-    doom_loop_threshold = Par_code_config.default.doom_loop_threshold;
-    doom_bash_retries = Par_code_config.default.doom_bash_retries;
-    doom_edit_matches = Par_code_config.default.doom_edit_matches;
-    doom_action_streak = Par_code_config.default.doom_action_streak;
-    bash_approval;
-    goal_auto_chain;
-    max_mode = Par_code_config.default.max_mode;
-    max_candidates = Par_code_config.default.max_candidates;
-    mcp_servers = Par_code_config.default.mcp_servers;
-    edit_approval = Par_code_config.default.edit_approval;
-    tool_output_chars = Par_code_config.default.tool_output_chars;
-    tool_output_retention_days =
-      Par_code_config.default.tool_output_retention_days;
-    skill_sources = Par_code_config.default.skill_sources;
-    snapshot_enabled = Par_code_config.default.snapshot_enabled;
-    verbosity = Par_code_config.default.verbosity;
-    mouse_drag = Par_code_config.default.mouse_drag;
-  } in
+  let cfg =
+    { base with
+      Par_code_config.providers = !profiles;
+      provider = active_profile.name;
+      api_key = active_profile.api_key;
+      api_base = active_profile.api_base;
+      model = (if active_profile.model <> "" then active_profile.model else base.model);
+      models = active_profile.models;
+      temperature; max_iterations; planner_max_iterations;
+      max_tokens; top_p;
+      auto_extract; checkpoint_enabled; checkpoint_interval;
+      context_budget_tokens; goal_auto_chain;
+      embedding_base_url; embedding_model; embedding_dimension;
+      default_mode; bash_approval;
+    }
+  in
   Par_code_config.save cfg;
   render_notice ui (Printf.sprintf "\nSaved config to %s" (Par_code_config.config_path ()))

@@ -48,11 +48,31 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       String.trim line
     with _ -> ""
   in
+  let startup_cfg = Par_code_config.load () in
   let model_name =
     ref
-      (match Par_code_config.load () with
+      (match startup_cfg with
        | Some c -> c.Par_code_config.model
        | None -> "")
+  in
+  (* v0.20.0: with several provider profiles the status bar and turn footer
+     say which one the model belongs to. *)
+  let profile_name =
+    ref
+      (match startup_cfg with
+       | Some c -> (Par_code_config.active_profile c).name
+       | None -> "")
+  in
+  let multi_profile =
+    ref
+      (match startup_cfg with
+       | Some c -> List.length (Par_code_config.profiles c) > 1
+       | None -> false)
+  in
+  let model_label () =
+    if !multi_profile && !profile_name <> "" && !model_name <> "" then
+      !profile_name ^ ":" ^ !model_name
+    else !model_name
   in
   (* v0.18.12: models listed once are reusable, so /model can open its picker
      during a turn without waiting on the provider's listing route. *)
@@ -100,7 +120,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     Par_code_screen.set_composer_label s mode;
     Par_code_screen.set_status s
       (Par_code_screen.status_bar_text ~width:(Par_code_screen.width s)
-         ~model:!model_name ~mode ~extras)
+         ~model:(model_label ()) ~mode ~extras)
   in
   let screen =
     let s = Par_code_screen.create () in
@@ -381,17 +401,95 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      | None -> Par_code_config.default.mouse_drag);
   (* v0.18.12: setting commands apply during a turn, the way Claude Code runs
      /model and /effort immediately. Interactive pickers keep working because
-     the turn's ticker yields while the picker owns the frame. *)
-  let apply_model_now (m : string) : unit =
-    match Par_code_setup.set_model m with
-    | Error e -> Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
+     the turn's ticker yields while the picker owns the frame.
+     v0.20.0: a selection may name a provider profile as [profile/model]. *)
+  let current_config () =
+    match Par_code_config.load () with
+    | Some c -> c
+    | None -> Par_code_config.default
+  in
+  let model_choices (listed : string list) : string list =
+    let cfg = current_config () in
+    let profiles = Par_code_config.profiles cfg in
+    let configured =
+      List.concat_map
+        (fun (p : Par_code_providers.profile) ->
+           List.map (fun m -> Par_code_providers.label ~profiles p m) p.models)
+        profiles
+    in
+    let rec dedupe seen = function
+      | [] -> List.rev seen
+      | x :: rest ->
+        if List.mem x seen then dedupe seen rest else dedupe (x :: seen) rest
+    in
+    dedupe [] (configured @ listed)
+  in
+  let current_model_choice () =
+    let cfg = current_config () in
+    Par_code_providers.label ~profiles:(Par_code_config.profiles cfg)
+      (Par_code_config.active_profile cfg) !model_name
+  in
+  let apply_model_now ?provider (m : string) : unit =
+    let old = current_config () in
+    let cfg = old in
+    let profiles = Par_code_config.profiles cfg in
+    let provider, model =
+      match provider with
+      | Some p -> (Some p, m)
+      | None -> Par_code_providers.parse_model_ref ~profiles m
+    in
+    let cfg =
+      match provider with
+      | Some p -> Par_code_config.select_provider cfg p
+      | None -> cfg
+    in
+    let cfg = Par_code_config.set_active_model cfg model in
+    (* Persist first: [Par_code_setup.set_model] reads the config from disk so
+       a profile created by this very command is visible to the switch. *)
+    Par_code_config.save cfg;
+    match Par_code_setup.set_model ?provider model with
+    | Error e ->
+      (* The runtime did not move; put the old config back. *)
+      Par_code_config.save old;
+      Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
     | Ok () ->
-      (match Par_code_config.load () with
-       | Some c -> Par_code_config.save { c with Par_code_config.model = m }
-       | None -> ());
-      model_name := m;
+      model_name := model;
+      profile_name := cfg.provider;
+      multi_profile := List.length (Par_code_config.profiles cfg) > 1;
+      models_cache := [];
       refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
-      Par_code_ui.render_success ui (Printf.sprintf "model \xe2\x86\x92 %s" m)
+      let shown =
+        match provider with
+        | Some p -> Printf.sprintf "%s/%s" p model
+        | None -> model
+      in
+      Par_code_ui.render_success ui (Printf.sprintf "model \xe2\x86\x92 %s" shown)
+  in
+  let apply_provider_now (name : string) : unit =
+    let cfg = current_config () in
+    let profiles = Par_code_config.profiles cfg in
+    let target =
+      match Par_code_providers.find_profile profiles name with
+      | Some p -> Some p
+      | None ->
+        Option.map Par_code_providers.profile_of_preset
+          (Par_code_providers.find_preset name)
+    in
+    match target with
+    | None ->
+      Par_code_ui.render_error ui
+        (Printf.sprintf
+           "[provider] unknown provider '%s'; try /provider to list" name)
+    | Some p ->
+      let model =
+        if p.model <> "" then p.model
+        else match p.models with m :: _ -> m | [] -> ""
+      in
+      if model = "" then
+        Par_code_ui.render_error ui
+          (Printf.sprintf
+             "[provider] %s has no model yet; use /model %s/<model>" p.name p.name)
+      else apply_model_now ~provider:p.name model
   in
   let verbosity_label = function
     | `Minimal -> "minimal"
@@ -416,14 +514,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       let arg = String.trim (String.concat " " rest) in
       if arg <> "" then (apply_model_now arg; true)
       else begin
-        let models =
-          let cached =
-            if !models_cache <> [] then !models_cache
-            else
-              match loaded_cfg with
-              | Some c -> c.Par_code_config.models
-              | None -> []
-          in
+        let listed =
+          let cached = if !models_cache <> [] then !models_cache else [] in
           if cached <> [] then cached
           else
             match Par_code_setup.clock () with
@@ -441,21 +533,64 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                | Ok (_ :: _ as l) -> l
                | _ -> [])
         in
+        let models = model_choices listed in
         if models <> [] then models_cache := models;
+        let current = current_model_choice () in
         let models =
-          if !model_name = "" || List.mem !model_name models then models
-          else !model_name :: models
+          if current = "" || List.mem current models then models
+          else current :: models
         in
-        (if models = [] || models = [ !model_name ] then
+        (if models = [] || models = [ current ] then
            Par_code_ui.render_notice ui
              "[model] provider list unavailable; type a model name and press Enter");
         (match
            Par_code_screen.pick screen ~title:"Model" ~items:models
-             ~initial:0 ~allow_custom:true ()
+             ~initial:(Option.value (List.find_index (( = ) current) models) ~default:0)
+             ~allow_custom:true ()
          with
          | Some m -> apply_model_now m
          | None -> ());
         true
+      end
+    | "/provider" :: rest ->
+      let arg = String.trim (String.concat " " rest) in
+      if arg <> "" then (apply_provider_now arg; true)
+      else begin
+        let cfg = current_config () in
+        let profiles = Par_code_config.profiles cfg in
+        let active = (Par_code_config.active_profile cfg).name in
+        let items =
+          List.map
+            (fun (p : Par_code_providers.profile) ->
+               Printf.sprintf "%s%s%s"
+                 (if String.lowercase_ascii p.name
+                     = String.lowercase_ascii active then "* " else "  ")
+                 p.name
+                 (if p.model = "" then "" else "  (" ^ p.model ^ ")"))
+            profiles
+        in
+        match
+          Par_code_screen.pick screen ~title:"Provider" ~items
+            ~initial:(Option.value
+                        (List.find_index
+                           (fun (p : Par_code_providers.profile) ->
+                              String.lowercase_ascii p.name
+                              = String.lowercase_ascii active)
+                           profiles)
+                        ~default:0)
+            ~allow_custom:true ()
+        with
+        | Some item ->
+          let name =
+            item |> String.trim
+            |> fun s -> if String.length s >= 2 && String.sub s 0 2 = "* "
+              then String.sub s 2 (String.length s - 2) else s
+          in
+          let name = match String.index_opt name ' ' with
+            | Some i -> String.sub name 0 i
+            | None -> name in
+          (apply_provider_now name; true)
+        | None -> true
       end
     | "/verbosity" :: rest ->
       let arg =
@@ -1212,7 +1347,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   else `Ok
                 in
                 Par_code_repl_io.render_turn_footer ui
-                  ~model:!model_name
+                  ~model:(model_label ())
                   ~elapsed:(Unix.gettimeofday () -. !invoke_start_time)
                   ~tokens:(!cost.total_tokens - cost_before_turn)
                   ~outcome:footer_outcome;
@@ -1381,52 +1516,110 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         (match cmd with
          | "/help" -> print_help ui ()
          | "/model" ->
+           let arg =
+             if String.length trimmed > 6 then
+               String.trim (String.sub trimmed 6 (String.length trimmed - 6))
+             else ""
+           in
+           if arg <> "" then (apply_model_now arg; loop ())
+           else begin
            (* v0.15.3: the SDK lists models itself now (par#42 fixed in PAR
               0.17.3), so the config list is only a fallback for endpoints that
-              do not implement the listing route. *)
+              do not implement the listing route. v0.20.0: the picker merges
+              every configured profile and labels them [profile/model]. *)
            let listed =
              with_progress ~handle_keys:false (fun () ->
-                 match Par_code_setup.clock () with
-                 | Some clock ->
-                   (try
-                      Some
-                        (Eio.Time.with_timeout_exn clock 1.5 (fun () ->
-                             Runtime.list_models rt ()))
-                    with _ -> None)
-                 | None -> Some (Runtime.list_models rt ()))
+                 let attempt seconds =
+                   match Par_code_setup.clock () with
+                   | Some clock ->
+                     (try
+                        Some
+                          (Eio.Time.with_timeout_exn clock seconds (fun () ->
+                               Runtime.list_models rt ()))
+                      with _ -> None)
+                   | None -> Some (Runtime.list_models rt ())
+                 in
+                 (* v0.20.0: a cold TLS handshake to a remote profile can miss
+                    the interactive budget. One explicit /model gets a second,
+                    longer attempt before falling back to the cached list. *)
+                 match attempt 1.5 with
+                 | Some (Ok (_ :: _)) as ok -> ok
+                 | _ -> attempt 3.0)
            in
            let models =
-             match listed with
-             | Some (Ok (_ :: _ as l)) -> l
-             | _ ->
-               (match loaded_cfg with
-                | Some c -> c.Par_code_config.models
-                | None -> [])
+             model_choices
+               (match listed with Some (Ok (_ :: _ as l)) -> l | _ -> [])
            in
-           (match models with
-            | models ->
-              (if models <> [] then models_cache := models);
-              let why =
-                match listed with
-                | Some (Error e) -> Types.string_of_error_category e
-                | Some (Ok _) -> "the endpoint returned no models"
-                | None -> "the listing timed out"
-              in
-              let models =
-                if !model_name = "" || List.mem !model_name models then models
-                else !model_name :: models
-              in
-              (if models = [] || models = [ !model_name ] then
-                 Par_code_ui.render_notice ui
-                   (Printf.sprintf
-                      "[model] no list from provider (%s); type a model name" why));
-              (match
-                 Par_code_screen.pick screen ~title:"Model" ~items:models
-                   ~initial:0 ~allow_custom:true ()
-               with
-               | None -> Par_code_ui.render_notice ui "[model] unchanged"
-               | Some m -> apply_model_now m));
+           (if models <> [] then models_cache := models);
+           let current = current_model_choice () in
+           let why =
+             match listed with
+             | Some (Error e) -> Types.string_of_error_category e
+             | Some (Ok _) -> "the endpoint returned no models"
+             | None -> "the listing timed out"
+           in
+           let models =
+             if current = "" || List.mem current models then models
+             else current :: models
+           in
+           (if models = [] || models = [ current ] then
+              Par_code_ui.render_notice ui
+                (Printf.sprintf
+                   "[model] no list from provider (%s); type a model name" why));
+           (match
+              Par_code_screen.pick screen ~title:"Model" ~items:models
+                ~initial:(Option.value (List.find_index (( = ) current) models) ~default:0)
+                ~allow_custom:true ()
+            with
+            | None -> Par_code_ui.render_notice ui "[model] unchanged"
+            | Some m -> apply_model_now m);
            loop ()
+           end
+         | "/provider" ->
+           let arg =
+             if String.length trimmed > 9 then
+               String.trim (String.sub trimmed 9 (String.length trimmed - 9))
+             else ""
+           in
+           if arg <> "" then (apply_provider_now arg; loop ())
+           else begin
+           let cfg = current_config () in
+           let profiles = Par_code_config.profiles cfg in
+           let active = (Par_code_config.active_profile cfg).name in
+           let items =
+             List.map
+               (fun (p : Par_code_providers.profile) ->
+                  Printf.sprintf "%s%s%s"
+                    (if String.lowercase_ascii p.name
+                        = String.lowercase_ascii active then "* " else "  ")
+                    p.name
+                    (if p.model = "" then "" else "  (" ^ p.model ^ ")"))
+               profiles
+           in
+           (match
+              Par_code_screen.pick screen ~title:"Provider" ~items
+                ~initial:(Option.value
+                            (List.find_index
+                               (fun (p : Par_code_providers.profile) ->
+                                  String.lowercase_ascii p.name
+                                  = String.lowercase_ascii active)
+                               profiles)
+                            ~default:0)
+                ~allow_custom:true ()
+            with
+            | None -> Par_code_ui.render_notice ui "[provider] unchanged"
+            | Some item ->
+              let name = String.trim item in
+              let name =
+                if String.length name >= 2 && String.sub name 0 2 = "* "
+                then String.sub name 2 (String.length name - 2) else name
+              in
+              let name = match String.index_opt name ' ' with
+                | Some i -> String.sub name 0 i
+                | None -> name in
+              apply_provider_now name);
+           loop ()
+           end
          | line
            when String.length line >= 9
                 && String.sub line 0 9 = "/sessions"

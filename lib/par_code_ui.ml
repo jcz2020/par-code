@@ -25,6 +25,10 @@ type backend = {
   mutable markdown_state : Par_code_ui_markdown.state;
   think_buf : Buffer.t;
   mutable thinking_start : float option;
+  (* v0.20.1: some gateways interleave `reasoning_content: ""` with content
+     deltas. Once answer text starts, later reasoning deltas must not open a
+     second "thinking" window (each one used to print another ✻ line). *)
+  mutable answer_started : bool;
   (* v0.18: the reasoning stream, kept only to build the one-line title the
      transcript shows. Bounded; it never reaches the conversation. *)
   think_text : Buffer.t;
@@ -273,6 +277,7 @@ let create_backend_out oc =
     markdown_state = Par_code_ui_markdown.initial;
     think_buf = Buffer.create 256;
     thinking_start = None;
+    answer_started = false;
     think_text = Buffer.create 256;
     sink = None;
     partial = None }
@@ -284,6 +289,7 @@ let create_screen_backend ~sink =
     markdown_state = Par_code_ui_markdown.initial;
     think_buf = Buffer.create 256;
     thinking_start = None;
+    answer_started = false;
     think_text = Buffer.create 256;
     sink = Some sink;
     partial = None }
@@ -748,12 +754,11 @@ let close_thinking_window backend =
     backend.thinking_start <- None;
     let title = thinking_title (Buffer.contents backend.think_text) in
     Buffer.clear backend.think_text;
-    let line =
-      if title = "" then textf "✻ thinking · %ds" elapsed ~style:(style ~dim:true ())
-      else textf "✻ %s · %ds" title elapsed ~style:(style ~dim:true ())
-    in
-    render backend line;
-    render backend (text "\n");
+    if title <> "" then begin
+      let line = textf "✻ %s · %ds" title elapsed ~style:(style ~dim:true ()) in
+      render backend line;
+      render backend (text "\n")
+    end;
     (match !thinking_hook with Some f -> (try f "" with _ -> ()) | None -> ())
 
 let emit_markdown backend s =
@@ -797,6 +802,9 @@ let flush_markdown backend =
   let final = Par_code_ui_markdown.flush backend.markdown_state in
   emit_markdown backend final;
   backend.markdown_state <- Par_code_ui_markdown.initial;
+  (* A new response segment may reason again; its first answer text will close
+     the next thinking window. *)
+  backend.answer_started <- false;
   (* v0.15.1: [flush] renders the leftover line without clearing it, so the
      frame would keep showing it under the committed copy. *)
   (match backend.partial with Some f -> f "" | None -> ())
@@ -839,21 +847,31 @@ let render_llm_chunk backend (chunk : Par.Types.llm_response_chunk) =
   let close_thinking_window () = close_thinking_window backend in
   match chunk with
   | Reasoning_delta { text } ->
-    if backend.thinking_start = None then begin
-      backend.thinking_start <- Some (Unix.gettimeofday ());
-      Buffer.clear backend.think_text
-    end;
-    (* Only the head is needed for the title; bound it so a long reasoning
-       stream cannot grow memory. *)
-    if Buffer.length backend.think_text < 4096 then
-      Buffer.add_string backend.think_text text;
-    report_thinking backend
+    (* Empty reasoning deltas are no-op frames from gateways such as
+       DeepSeek-style proxies; they must not open a thinking window. Once the
+       answer text has started, later reasoning fragments are not rendered.
+       (v0.20.1: interleaved `reasoning_content: ""` used to print one extra
+       "✻ thinking · 0s" line per content delta.) *)
+    if String.trim text <> "" && not backend.answer_started then begin
+      if backend.thinking_start = None then begin
+        backend.thinking_start <- Some (Unix.gettimeofday ());
+        Buffer.clear backend.think_text
+      end;
+      (* Only the head is needed for the title; bound it so a long reasoning
+         stream cannot grow memory. *)
+      if Buffer.length backend.think_text < 4096 then
+        Buffer.add_string backend.think_text text;
+      report_thinking backend
+    end
   | Reasoning_signature _ ->
     (* Anthropic sends the thinking signature as its own delta; nothing to
        render, and the caller's conversation keeps it verbatim. *)
     ()
   | Text_delta { text } ->
-    close_thinking_window ();
+    if String.trim text <> "" then begin
+      backend.answer_started <- true;
+      close_thinking_window ()
+    end;
     let safe_text = strip_think_streaming backend.think_buf text in
     if safe_text <> "" then begin
       let new_state, output =
@@ -864,6 +882,8 @@ let render_llm_chunk backend (chunk : Par.Types.llm_response_chunk) =
     end
   | Tool_call_start { tool_call_id = _; name = _ } ->
     close_thinking_window ();
+    (* The next LLM response may reason again; allow a new summary line. *)
+    backend.answer_started <- false;
     (* v0.15.4: [Tool_invoked] draws the one start line, now that the tool-call
        hook hands it the arguments. Drawing a second, argless "→ name" line
        here made every call show two rows, because the result replaces only
@@ -1115,7 +1135,8 @@ let commands : (string * string) list =
     ("/session", "Show session info");
     ("/health", "Show runtime health");
     ("/verbosity", "Transcript density: minimal|normal|high (no arg cycles)");
-    ("/model", "Switch the model for this session");
+    ("/model", "Switch the model for this session (profile/model picks a provider)");
+    ("/provider", "Switch the active provider profile (opencode, anthropic, …)");
     ("/sessions", "Pick a saved session to continue (N = list limit, default 20)");
     ("/cost", "Show session token usage");
     ("/plan", "Switch to plan mode (read-only; produces a plan file)");
@@ -1140,7 +1161,7 @@ let command_description cmd =
 (* v0.18.1: /help reads as sections instead of one flat 20-line list. Every
    command belongs to exactly one group (a unit test checks coverage). *)
 let command_groups : (string * string list) list =
-  [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/sessions";
+  [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/provider"; "/sessions";
                    "/cost"; "/reset" ]);
     ("Work", [ "/plan"; "/build"; "/goal"; "/max" ]);
     ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume" ]);

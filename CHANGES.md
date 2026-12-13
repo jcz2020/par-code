@@ -1,5 +1,53 @@
 # CHANGES
 
+## Unreleased — Multi-provider profiles
+
+- **One config, several providers**: `~/.par/config.json` now keeps a
+  `providers` list of named profiles (wire protocol, endpoint, key, models,
+  default model). `provider` selects the active one; the legacy top-level
+  `api_base` / `api_key` / `models` stay in sync so older builds still read the
+  file. Pre-v0.20.0 configs load unchanged and gain a synthesized profile.
+- **Provider presets**: the wizard and `par config set provider` know openai,
+  anthropic, ollama, opencode (Zen), opencode-go, openrouter, deepseek,
+  moonshot, zai, bigmodel, groq, mistral, xai, minimax, gemini and custom.
+  A blank key falls back to the preset's environment variable.
+- **Switch inside the session**: a host-side routing LLM service dispatches
+  each request to the client of the profile named in its `model_config`, so
+  `/model` can move between providers (listed as `profile/model`) and
+  `/provider` can change just the profile — no restart, no lost conversation.
+  All registered agents are re-registered with the new model, and the status
+  bar/turn footer show `provider:model` when more than one profile exists.
+- **OpenCode Go works (PAR 0.20.0)**: the PAR pin moves to
+  `v0.20.0-beta.20261213`, whose `Custom` provider accepts static headers and
+  `Http_headers.with_headers` binds per-invoke headers. Profiles now carry
+  `headers` and `session_header`; `opencode-go` sends a generated
+  `x-opencode-session` on every request. Verified against the live gateway on
+  both the OpenAI-compatible and Anthropic-messages routes.
+- **Reasoning summaries no longer multiply**: gateways that interleave
+  `reasoning_content: ""` (or empty content deltas) with answer text used to
+  open a new thinking window per delta, printing fragments like
+  `✻ 用户说…` and `✻ thinking · 0s` repeatedly. Empty deltas are ignored, late
+  reasoning after answer text is not rendered, and one response now yields one
+  `✻ <first line> · Ns` summary.
+- **Provider profiles are authoritative**: `load`/`save` only mirror the
+  active profile into the legacy top-level fields; only an explicit
+  `par config set`/CLI merge writes a top-level edit back into a profile. A
+  hand-edited `providers[]` entry is no longer overwritten by stale top-level
+  values.
+- **Switching to an unconfigured preset works**: `/provider opencode` creates
+  and activates the profile instead of writing `opencode/<model>` as a model
+  name onto the previous profile. The router and `set_model` now read the
+  current config and can see profiles added mid-session; `/provider` refuses a
+  preset with no model and tells you to use `/model <profile>/<model>`.
+- **No cross-profile inheritance**: a profile keeps its own model and model
+  list; switching to a preset without a built-in model leaves both empty and
+  the next start says `Provider 'x' has no model. Run par config set model`.
+- **Ollama works without an API key**: empty Ollama profiles use a placeholder
+  credential instead of failing provider/embedding creation at startup.
+- **Wizard and CLI manage the full profile set**: the wizard can remove
+  profiles and choose openai/anthropic/ollama for a custom endpoint;
+  `par config set api anthropic` does the same from the shell.
+
 ## v0.19.1 — IME placeholder and verified source installs (released 2026-12-12)
 
 - **Empty composer hint moves into the border**: the `Ask anything · /help for

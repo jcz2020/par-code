@@ -113,6 +113,42 @@ let reasoning_renders_one_title_line () =
   Alcotest.(check bool) "only the first line" false (contains flat "and then");
   Alcotest.(check bool) "bare thinking label gone" false (contains flat "✻ thinking")
 
+(* v0.20.1: DeepSeek-style gateways interleave `reasoning_content: ""` with
+   content deltas (and may send late reasoning fragments). One answer must
+   still produce exactly one ✻ summary line. *)
+let interleaved_empty_reasoning_keeps_one_line () =
+  let got = ref [] in
+  let b = create_screen_backend ~sink:(fun img -> got := !got @ [ img ]) in
+  render_llm_chunk b (Par.Types.Reasoning_delta { text = "用户说了你好，应简短回应" });
+  render_llm_chunk b (Par.Types.Text_delta { text = "你好" });
+  for _ = 1 to 5 do
+    render_llm_chunk b (Par.Types.Reasoning_delta { text = "" });
+    render_llm_chunk b (Par.Types.Text_delta { text = "！" })
+  done;
+  render_llm_chunk b (Par.Types.Reasoning_delta { text = "late thought" });
+  flush_markdown b;
+  let flat =
+    !got
+    |> List.concat_map (fun img ->
+        lines img |> List.map (fun l -> l |> List.map fst |> String.concat ""))
+    |> String.concat ""
+  in
+  let count needle =
+    let n = String.length needle in
+    let rec go i acc =
+      if i + n > String.length flat then acc
+      else if String.sub flat i n = needle then go (i + n) (acc + 1)
+      else go (i + 1) acc
+    in
+    go 0 0
+  in
+  Alcotest.(check int) "one thinking summary" 1 (count "✻");
+  Alcotest.(check bool) "title is the reasoning head" true
+    (contains flat "✻ 用户说了你好");
+  Alcotest.(check bool) "no empty thinking line" false (contains flat "✻ thinking");
+  Alcotest.(check bool) "late reasoning not rendered" false
+    (contains flat "late thought")
+
 
 (* ── Composition laws ──────────────────────────────────────────────── *)
 
@@ -502,12 +538,12 @@ let tool_call_draws_one_row () =
     (* Two parallel calls: each result must name its own call, not "the last
        row on screen". *)
     render_tool_event b
-      (Par.Types.Tool_invoked { task_id = id1; tool_name = "web_search" });
+      (Par.Types.Tool_invoked { task_id = id1; tool_name = "web_search"; tool_call_id = None });
     render_tool_event b
-      (Par.Types.Tool_invoked { task_id = id2; tool_name = "web_search" });
+      (Par.Types.Tool_invoked { task_id = id2; tool_name = "web_search"; tool_call_id = None });
     render_tool_event b
       (Par.Types.Tool_completed
-         { task_id = id1; tool_name = "web_search";
+         { task_id = id1; tool_name = "web_search"; tool_call_id = None;
            duration_ms = 12.0; result_preview = Some "ok" });
     (* Leave no hooks behind: the suite runs in one process. *)
     set_tool_hooks ~line:(fun _ _ _ -> ()) ~replace:(fun _ _ _ -> ())
@@ -624,6 +660,8 @@ let () =
           thinking_title_takes_the_first_meaningful_line;
         Alcotest.test_case "reasoning_renders_one_line" `Quick
           reasoning_renders_one_title_line;
+        Alcotest.test_case "interleaved_empty_reasoning" `Quick
+          interleaved_empty_reasoning_keeps_one_line;
         Alcotest.test_case "updates_busy_activity" `Quick
           thinking_updates_busy_activity;
       ];
