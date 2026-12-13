@@ -1,5 +1,17 @@
 # CHANGES
 
+## v0.20.1 — Resilient upgrade downloads (released 2026-12-13)
+
+- **`par upgrade` survives flaky links**: when the built-in download fails
+  (HTTP/2 RST, TLS syscall, DNS hiccup), it retries with the system `curl`
+  over HTTP/1.1 in 1 MB byte ranges, resuming at chunk granularity, and does
+  the same for the `.sha256` fetch. One dropped connection no longer aborts
+  the whole upgrade. `PAR_UPGRADE_FORCE_CURL=1` exercises the fallback on a
+  healthy network.
+- Verified on the same mobile link that aborted the 0.18.12 -> 0.20.0
+  download: the ranged curl path fetched and checksum-verified the release
+  asset and installed the expected version.
+
 ## v0.20.0 — Multi-provider profiles, OpenCode Go, PAR 0.20 (released 2026-12-13)
 
 - **One config, several providers**: `~/.par/config.json` now keeps a

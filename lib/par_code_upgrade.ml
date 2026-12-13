@@ -654,6 +654,72 @@ let read_file path =
   Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
     really_input_string ic (in_channel_length ic))
 
+(* v0.20.1: mobile links reset long single-stream downloads (HTTP/2 RST, TLS
+   syscall) even when the asset is fine. The built-in cohttp path stays first;
+   when it fails, ask the system curl for the same bytes over HTTP/1.1 in
+   1 MB ranges with resume-at-chunk granularity. Each range is retried, so one
+   dropped connection no longer aborts the whole upgrade. *)
+let have_command name =
+  Sys.command (Printf.sprintf "command -v %s >/dev/null 2>&1" name) = 0
+
+let curl_segmented_download ~proc_mgr ~url ~what =
+  if not (have_command "curl") then Error "curl is not installed"
+  else begin
+    let chunk_bytes = 1_000_000 in
+    let buf = Buffer.create (4 * 1024 * 1024) in
+    let tmp_dir =
+      Filename.concat (Filename.get_temp_dir_name ())
+        (Printf.sprintf "par-dl-%d" (Unix.getpid ()))
+    in
+    (try Unix.mkdir tmp_dir 0o700 with Unix.Unix_error _ -> ());
+    let chunk_path = Filename.concat tmp_dir "chunk" in
+    let cleanup () = (try rm_rf tmp_dir with _ -> ()) in
+    Fun.protect ~finally:cleanup (fun () ->
+      let rec loop offset =
+        if Buffer.length buf > max_body_bytes then Error "response larger than limit"
+        else begin
+          let last = offset + chunk_bytes - 1 in
+          let range = Printf.sprintf "%d-%d" offset last in
+          let rec attempt n =
+            if n <= 0 then Error (Printf.sprintf "curl failed at byte %d" offset)
+            else begin
+              let ok =
+                try
+                  Eio.Switch.run (fun sw ->
+                    let p =
+                      Eio.Process.spawn ~sw proc_mgr
+                        [ "curl"; "-fsSL"; "--http1.1";
+                          "--connect-timeout"; "20"; "--max-time"; "150";
+                          "-r"; range; "-o"; chunk_path; url ]
+                    in
+                    match Eio.Process.await p with
+                    | `Exited 0 -> true | _ -> false)
+                with _ -> false
+              in
+              if not ok then attempt (n - 1)
+              else begin
+                let size =
+                  try (Unix.stat chunk_path).Unix.st_size with _ -> 0 in
+                if size <= 0 then attempt (n - 1)
+                else begin
+                  Buffer.add_string buf (read_file chunk_path);
+                  (try Sys.remove chunk_path with _ -> ());
+                  info "  curl: %d KB (offset %d)" (size / 1024) offset;
+                  (* A server that ignores Range sends the whole body at once. *)
+                  if size <> chunk_bytes then Ok ()
+                  else loop (offset + size)
+                end
+              end
+            end
+          in
+          attempt 5
+        end
+      in
+      match loop 0 with
+      | Ok () -> Ok (Buffer.contents buf)
+      | Error e -> Error (Printf.sprintf "%s (%s)" e what))
+  end
+
 let par_host () =
   Option.value ~default:(download_host ()) (Sys.getenv_opt "PAR_PAR_MIRROR")
 
@@ -857,33 +923,64 @@ let perform_upgrade_core ~env ~sw ?target () =
             | Some n -> info "  %.1f / %.1f MB" (mb total) (mb n)
             | None -> info "  %.1f MB" (mb total)
           end in
+        let force_curl = env_flag "PAR_UPGRADE_FORCE_CURL" in
+        let internal_download () =
+          if force_curl then
+            Error (`Download_failed "built-in download skipped (PAR_UPGRADE_FORCE_CURL=1)")
+          else
+            try
+              let (s, _, _, body) =
+                http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
+              if s = 200 then Ok body
+              else Error (`Download_failed (Printf.sprintf "%s: HTTP %d" asset s))
+            with exn ->
+              Error (`Download_failed
+                (Printf.sprintf
+                   "network error while downloading %s (%s) - nothing was changed, run it again"
+                   asset (Printexc.to_string exn)))
+        in
         let* archive =
           download_with_retries ~clock ~attempts:3 ~what:asset (fun () ->
-              try
-                let (s, _, _, body) =
-                  http_get ~clock ~on_start ~on_chunk ~net ~sw ~headers:hdr url in
-                if s = 200 then Ok body
-                else Error (`Download_failed (Printf.sprintf "%s: HTTP %d" asset s))
-              with exn ->
-                Error (`Download_failed
-                  (Printf.sprintf
-                     "network error while downloading %s (%s) - nothing was changed, run it again"
-                     asset (Printexc.to_string exn))))
+              match internal_download () with
+              | Ok body -> Ok body
+              | Error (`Download_failed msg) ->
+                info "built-in download failed; retrying with system curl (HTTP/1.1, 1 MB ranges)...";
+                (match curl_segmented_download ~proc_mgr ~url ~what:asset with
+                 | Ok body -> Ok body
+                 | Error e ->
+                   Error (`Download_failed
+                     (Printf.sprintf "%s; curl fallback: %s" msg e))))
         in
         info "downloaded %.1f MB" (mb (String.length archive));
         info "verifying checksum...";
         let* () =
-          try
-            let (s, _, _, hash) = http_get ~clock ~net ~sw ~headers:hdr (url ^ ".sha256") in
-            if s = 200 then
-              if verify_sha256 ~expected:hash archive then Ok ()
-              else Error `Checksum_mismatch
-            else Error (`Download_failed (Printf.sprintf "checksum HTTP %d" s))
-          with exn ->
-            Error (`Download_failed
-              (Printf.sprintf
-                 "network error while fetching the checksum (%s) - nothing was changed, run it again"
-                 (Printexc.to_string exn)))
+          let fetch_checksum () =
+            try
+              let (s, _, _, hash) = http_get ~clock ~net ~sw ~headers:hdr (url ^ ".sha256") in
+              if s = 200 then Ok hash
+              else Error (Printf.sprintf "checksum HTTP %d" s)
+            with exn ->
+              Error
+                (Printf.sprintf "network error while fetching the checksum (%s)"
+                   (Printexc.to_string exn))
+          in
+          match fetch_checksum () with
+          | Ok hash ->
+            if verify_sha256 ~expected:hash archive then Ok ()
+            else Error `Checksum_mismatch
+          | Error msg ->
+            info "checksum fetch failed; retrying with system curl...";
+            (match curl_segmented_download ~proc_mgr ~url:(url ^ ".sha256")
+                     ~what:"checksum"
+             with
+             | Ok hash ->
+               if verify_sha256 ~expected:hash archive then Ok ()
+               else Error `Checksum_mismatch
+             | Error e ->
+               Error (`Download_failed
+                 (Printf.sprintf
+                    "%s; curl fallback: %s - nothing was changed, run it again"
+                    msg e)))
         in
         info "extracting archive...";
         let* () =

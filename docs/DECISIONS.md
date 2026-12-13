@@ -4162,3 +4162,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_ui.ml`、`test/test_par_code_ui.ml`；只影响 TUI 渲染，不改会话内容、协议或数据库。
 
 **回退方式**: 回退本提交即可恢复逐 delta 的旧行为（碎片行会回归）。
+
+## [2026-12-13] v0.20.1 升级下载加固：内置失败后 curl HTTP/1.1 分段续传
+
+**Tag**: Fix / Delivery
+
+**变更前**: `par upgrade` 预编译包只走内置 cohttp 下载，失败重试 3 次；移动网络下 release CDN 会反复 RST/截断（0.18.12 → 0.20.0 实测：6 MB 后 connection abort、DNS 失败、connection closed by peer），单流长连接每次从头重来，最终升级失败。安装器自己的 curl 也同样在 HTTP/2 长流上被重置。
+
+**变更后**: 内置下载失败（或 `PAR_UPGRADE_FORCE_CURL=1`）时，回退到系统 `curl`：HTTP/1.1、1 MB Range 分片、每片最多 5 次重试、逐片打印进度，最后校验发布 SHA-256；`.sha256` 获取也有同样回退。任一方式成功都继续原有原子替换与精确版本冒烟。
+
+**原因**: 官方资产与 checksum 本身没问题（分段拉取后 SHA 与 checksums.txt 一致），失败点在长连接的传输层；把“可恢复的单位”从整包缩小到 1 MB，是这份网络环境下唯一稳定通过的路径，同时保留内置下载作为首选。
+
+**影响范围**: `lib/par_code_upgrade.ml`（新增 `curl_segmented_download` 与两处回退）、`CHANGES.md`、版本 0.20.1；无协议/schema/配置格式变更，无外部依赖新增（curl 可选，缺失则保留原错误）。
+
+**回退方式**: 回退本提交即恢复纯内置下载；`PAR_UPGRADE_FORCE_CURL` 不再生效。
