@@ -1,8 +1,8 @@
 # test/ — Alcotest unit suite
 
-**Score 12** — 39 files (37 `test_*.ml` + `dune` + this file), ~8.9k LOC OCaml, 727 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
+**Score 12** — 39 files (37 `test_*.ml` + `dune` + this file), ~8.9k LOC OCaml, 730 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
 
-One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 727 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
+One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 730 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
 
 ## WHERE TO LOOK
 
@@ -12,7 +12,7 @@ One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_cod
 | v0.8.2 P2 regressions | `test_par_code_doom_loop.ml` (action-streak exemptions), `test_par_code_ui.ml` (table/tool-boundary), `test_par_code_repl.ml` (metric helpers), `test_par_code_session.ml` (migration stderr) |
 | Skill discovery (v0.9.0 W0/W1) | `test_par_code_skills.ml` — temp dirs, frontmatter parse, project-over-user precedence, body read |
 | Skill distillation (v0.9.0 W2) | `test_par_code_distill.ml` — proposal parse, id/size validation, atomic write + force backup |
-| Largest suites | `test_par_code_config.ml` (1068 LOC, 95 cases), `test_par_code_plan_tools.ml` (580, 40), `test_par_code_ui.ml` (537, 54) |
+| Largest suites | `test_par_code_config.ml` (1119 LOC, 98 cases), `test_par_code_plan_tools.ml` (580, 40), `test_par_code_ui.ml` (537, 54) |
 | Slowest (real SQLite + FTS5/vec0 in temp dirs) | `test_par_code_memory.ml` (500), `test_par_code_checkpoint.ml` (455) |
 | Mock runtime (no LLM) | `test_par_code_setup.ml` — `Eio_mock.Backend.run`, `:memory:` persistence, consumes the production `Par_code_setup.planner_tool_names` |
 | TUI / input regressions | `test_par_code_screen.ml` (CJK wrap, scroll, split mouse tail never becomes typed text), `_selection.ml` (span algebra), `_ui_prompt.ml` |

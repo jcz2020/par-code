@@ -1,12 +1,12 @@
 # CHANGES
 
-## Unreleased — v0.20.2 configuration UX
+## v0.20.2 — Configuration UX and model catalogs (released 2026-12-14)
 
 - **`par connect` is the default setup path**: a numbered picker over the
   provider presets, a secret key prompt that does not echo or enter history,
-  and Enter defaults for endpoint and model. It writes and activates the
-  profile in one pass; `list`, `use <name>` and `remove <name>` manage saved
-  profiles. A hand-entered OpenCode Go endpoint now infers
+  endpoint defaults, and a model picker fed by the provider's `/models` route.
+  It writes and activates the profile in one pass; `list`, `use <name>` and
+  `remove <name>` manage saved profiles. A hand-entered OpenCode Go endpoint now infers
   `x-opencode-session` just like the preset does.
 - **`/connect` inside the TUI**: the same picker and masked composer, reusing
   the full-screen frame. Saving applies the provider/model in place, so the
@@ -21,8 +21,28 @@
   scripts. No-config guidance now names `par connect`.
 - `par config set` with no field now prints usage instead of silently starting
   the old 40-question wizard; use `par config advanced` for that wizard.
+- **Model catalogs come from the provider**: after the key and endpoint,
+  `par connect` asks the provider's `/models` route and presents the returned
+  list (numbered in CLI, picker in the TUI); the selected model becomes the
+  profile's `model`, while `models` is refreshed from the API instead of being
+  hand-filled. If listing fails, the flow says so and permits a manual
+  fallback rather than saving an empty model. The list is cached in
+  `~/.par/models-cache.json` (0600).
+- **Startup refresh does not block the UI**: an interactive start launches a
+  detached child that refreshes every configured provider's catalog; `/model`
+  merges the cache with the in-process listing. `PAR_NO_MODEL_REFRESH=1`
+  disables the background calls for tests/CI.
+- **Profile validation is shared by CLI and TUI**: a model is required (a
+  default model must be selected), while a `custom`/unknown endpoint must
+  provide an explicit API base; a blank base can no longer silently fall back
+  to OpenAI.
+- **Advanced prompts preserve current values**: Enter no longer rounds a custom
+  temperature or replaces a custom embedding endpoint/model/dimension with
+  hardcoded OpenAI defaults. TUI `/connect` accepts Esc/Ctrl-C as a real
+  cancel.
 - Unit coverage for profile upsert/use/remove, Go session inference, short
-  summaries and picker parsing; real pty QA for both CLI and TUI connect.
+  summaries, validation, model-cache merging and picker parsing; real pty QA
+  for both CLI and TUI connect.
 
 ## v0.20.1 — Resilient upgrade downloads (released 2026-12-13)
 

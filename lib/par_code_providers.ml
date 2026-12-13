@@ -456,3 +456,26 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
     supports_native_tools_fn = None;
     context_window_fn = None;
     cache_control_fn = None }
+
+(* A one-profile service for catalog discovery. Keeping the profile list at
+   one entry makes [list_models] return bare model ids instead of
+   [profile/model] labels. *)
+let list_models_for_profile ~(net : [< `Generic | `Unix > `Generic ]
+                                       Eio.Net.ty Eio.Resource.t)
+    (p : profile) : (string list, string) result =
+  let active = ref p.name in
+  let profiles = ref [ p ] in
+  let svc = make_llm_service ~active ~profiles net in
+  Fun.protect
+    ~finally:(fun () -> svc.Types.close_fn ())
+    (fun () ->
+       match svc.Types.list_models_fn with
+       | None -> Error "provider does not support model listing"
+       | Some f ->
+         (match f () with
+          | Ok models ->
+            (* A provider client may fall back to its static list on a
+               network error; that is still useful, but an empty result is
+               not a success signal for the catalog. *)
+            Ok (List.filter (fun m -> String.trim m <> "") models)
+          | Error e -> Error (Types.string_of_error_category e)))

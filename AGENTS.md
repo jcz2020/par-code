@@ -6,7 +6,7 @@
 
 ## OVERVIEW
 
-par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，agent 能读写编辑代码、跑 bash、跨会话记忆项目知识；同时是 PAR SDK 的验证项目——每个功能反哺 PAR 的能力缺口。栈：OCaml 5.4 + dune + Cmdliner + Eio + PAR SDK（Runtime.invoke → ReAct）+ SQLite（WAL，FTS5 + vec0）。当前 `dune-project` 版本 0.20.1；发布史以 `CHANGES.md` 为权威。
+par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，agent 能读写编辑代码、跑 bash、跨会话记忆项目知识；同时是 PAR SDK 的验证项目——每个功能反哺 PAR 的能力缺口。栈：OCaml 5.4 + dune + Cmdliner + Eio + PAR SDK（Runtime.invoke → ReAct）+ SQLite（WAL，FTS5 + vec0）。当前 `dune-project` 版本 0.20.2；发布史以 `CHANGES.md` 为权威。
 
 ## STRUCTURE
 
@@ -14,7 +14,7 @@ par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，ag
 par-code/
 ├── bin/              # Cmdliner CLI：main.ml 739 行，36 flag → bin/AGENTS.md
 ├── lib/              # 43 .ml + 27 .mli，~17k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
-├── test/             # Alcotest 37 exe / 727 用例 → test/AGENTS.md
+├── test/             # Alcotest 37 exe / 730 用例 → test/AGENTS.md
 │   └── integration/  # 20 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
@@ -67,7 +67,7 @@ par-code/
 - v0.8.2 交互约定：工具/状态行前先 flush pending markdown；`/cost` 只展示真实计数器；手动 `/checkpoint` 不触发提取；doom-loop action-streak 排除 bash/编辑（细节在 `lib/AGENTS.md`）
 - v0.9.0 W0/W1/W2（进行中）：用户 skill 放在 `./.par/skills/<id>/skill.md` 或 `~/.par/skills/`；只有 Manual trigger 会被注册为 `/<id>`；SDK 不读 `body_path`，par-code 自己读正文；`/distill` 生成提案、确认后原子写盘，`--force` 先备份（细节在 `lib/AGENTS.md`）
 - bash approval 三类：`ask` / `auto_project` / `always`；`ask` 下只有 inspection 命令且路径全部在项目内才自动放行，项目外/敏感/未解析、`find -exec/-delete`、`env`、shell `-c` 必问；`a` 只保存完整命令，历史通配 pattern 忽略；goal 活跃时 `ask` 自动升级 `auto_project`；持久化在 `.par/approvals.json`
-- v0.20.2 配置入口分层：默认只用 `par connect` / TUI `/connect`（预设列表、密钥不回显且不入历史、端点/模型回车默认、保存即激活）；`par config` 是短摘要+菜单，tuning 字段只在 `par config advanced`，`par config show --all` 才输出全量；`par config set` 保持脚本可用。旧配置无需迁移，`providers` 仍是权威。
+- v0.20.2 配置入口分层：默认只用 `par connect` / TUI `/connect`（预设列表、密钥不回显且不入历史、提供商 `/models` 列表选择默认模型、保存即激活）；`par config` 是短摘要+菜单，tuning 字段只在 `par config advanced`，`par config show --all` 才输出全量；`par config set` 保持脚本可用。旧配置无需迁移，`providers` 仍是权威。模型目录缓存在 `~/.par/models-cache.json`，交互启动由 detached child 后台刷新（`PAR_NO_MODEL_REFRESH=1` 关闭）。
 - 会话检索归 PAR SDK：`Runtime.search_conversation_history` + `Runtime.reindex_conversation_search`（消息按 `conversation_messages` 行存储，索引在保存事务里维护）；宿主侧不要再建 `conversations` 上的 FTS 或自己注册 `search_history` 工具
 - PAR SDK 依赖 `0.20.0-beta.20261213`；tag 固定 6 处（4 处硬编码 + 2 个读取方）：`dune-project:34` 地板 + `ci.yml:45` + `release.yml` 两处（Linux/macOS pin）+ `docker/linux-bundle.Dockerfile:100` + `install.sh:409` / `build-macos.sh:134` 从 dune-project 解析；linenoise ≥ 1.3 为 bundled-C 依赖（UTF-8 REPL 输入）
 - 缩进：OCaml 2 空格、dune 1 空格（`.editorconfig`）
@@ -96,7 +96,7 @@ par-code/
 ```sh
 make dev-deps     # 安装 opam 依赖（par --deps-only --with-test；pin 用 #5 的 tag，不钉 tip）
 dune build        # = make build；重新生成 par_code.opam + lib/par_code_version.ml
-dune runtest      # = make test；35 个 Alcotest exe / 595 用例
+dune runtest      # = make test；37 个 Alcotest exe / 730 用例
 bash test/integration/run.sh    # e2e；tmux 可选（缺失 = SKIP = pass）；仅 Linux
 dune exec -- par --version; dune exec -- par; dune exec -- par ask "…"
 scripts/build-macos.sh [ver]    # dylib bundle + install_name/RPATH 重写（有意不签名）

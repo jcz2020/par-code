@@ -257,7 +257,65 @@ test_summary_default_hides_advanced() {
   fi
 }
 
+test_advanced_preserves_values() {
+  setup_home; trap teardown_home EXIT
+  par_cli config set temperature 0.42 >/dev/null 2>&1
+  par_cli config set embedding_base_url https://custom.example/v1 >/dev/null 2>&1
+  par_cli config set embedding_model custom-embed >/dev/null 2>&1
+  par_cli config set embedding_dimension 1024 >/dev/null 2>&1
+  # Every prompt blank means "keep" (the embedding separator defaults to yes
+  # because a custom embedding endpoint is configured).
+  printf '%s\n' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' \
+    | par_cli config advanced >/dev/null 2>&1 || fail "config advanced failed"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert abs(c["temperature"] - 0.42) < 1e-9, c["temperature"]
+assert c["embedding_base_url"] == "https://custom.example/v1", c["embedding_base_url"]
+assert c["embedding_model"] == "custom-embed", c["embedding_model"]
+assert c["embedding_dimension"] == 1024, c["embedding_dimension"]
+PY
+}
+
+test_connect_rejects_blank_model() {
+  setup_home; trap teardown_home EXIT
+  local output rc=0
+  output=$(printf '18\nhttp://127.0.0.1:9/v1\nopenai\nsk-fake\n\n' | par_cli connect 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "connect with a blank model should fail"
+  echo "$output" | assert_contains 'needs a model'
+}
+
+test_connect_custom_requires_base() {
+  setup_home; trap teardown_home EXIT
+  local output rc=0
+  output=$(printf '18\n\nopenai\nsk-fake\nm\n' | par_cli connect 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || fail "custom connect with a blank base should fail"
+  echo "$output" | assert_contains 'needs an API base'
+}
+
+test_connect_custom_preset_asks_protocol() {
+  setup_home; trap teardown_home EXIT
+  printf '18\nhttp://127.0.0.1:9/v1\nanthropic\nsk-fake\nm\n' \
+    | par_cli connect >/dev/null 2>&1 || fail "custom connect failed"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+p = c["providers"][-1]
+assert p["name"] == "custom"
+assert p["api"] == "anthropic"
+assert p["api_base"] == "http://127.0.0.1:9/v1"
+PY
+}
+
 test_case "summary hides advanced"              test_summary_default_hides_advanced
+
+test_case "connect rejects blank model"         test_connect_rejects_blank_model
+
+test_case "connect custom needs base"          test_connect_custom_requires_base
+
+test_case "connect custom preset protocol"     test_connect_custom_preset_asks_protocol
+
+test_case "advanced keeps values"               test_advanced_preserves_values
 
 test_case "all 24 fields set+show round-trip"  test_all_24_fields_set_and_show
 

@@ -19,7 +19,7 @@
 ## CONVENTIONS
 
 - Every `*_test.sh`: `#!/usr/bin/env bash` + `set -euo pipefail` + source `../lib/config.sh` then `../lib/harness.sh`. The two sourced libs DELIBERATELY omit `set -euo pipefail` (they are sourced, not executed).
-- Every test function's first line: `setup_home; trap teardown_home EXIT`. `setup_home` makes a fresh `mktemp -d` HOME, exports `PAR_NO_UPDATE_CHECK=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1`, writes a dummy `~/.par/config.json` (key literally `test-key-fake-not-real`).
+- Every test function's first line: `setup_home; trap teardown_home EXIT`. `setup_home` makes a fresh `mktemp -d` HOME, exports `PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1`, writes a dummy `~/.par/config.json` (key literally `test-key-fake-not-real`).
 - REPL tests need a real tty: `tmux new-session -d -x 200 -y 50`, `TERM=screen-256color`. Missing tmux → print `SKIP:` and exit 0 (skip = pass).
 - `assert_contains` reads stdin into a TEMP FILE instead of `echo | grep -q` — nested pipes intermittently truncated child output (the old config_set flake).
 - `test_case "<name>" <func>` appends to parallel name/func arrays; `run_tests "$@"` runs only names matching argv[1] as an ERE (`bash cli/memory_test.sh prune`). Each case runs in a subshell with explicit `set -e`; the runner judges BOTH the exit status and any `^FAIL:` line in the output, so `return 1` can never be a PASS.
@@ -36,4 +36,4 @@
 - NEVER point a test at a live provider — dead endpoint, dummy config, or the loopback fault-injection server only.
 - NEVER run a REPL test without `setup_home` + trap (leaks a temp HOME and a tmux session).
 - plan/session tests `cd` into a temp project (with `git init`) — never the repo's real `.par/`.
-- `setup_home` exports `PAR_NO_UPDATE_CHECK=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1`; a test that skips `setup_home` will hit the real `~/.par`.
+- `setup_home` exports `PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1`; a test that skips `setup_home` will hit the real `~/.par`.

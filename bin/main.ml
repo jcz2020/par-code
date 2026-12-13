@@ -23,6 +23,20 @@ let startup_update_notice () =
     Par_code_upgrade.cached_update_notice
       ~current:(Par_code_upgrade.current_version ())
 
+let startup_model_refresh () =
+  match Sys.getenv_opt "PAR_NO_MODEL_REFRESH" with
+  | Some "1" | Some "true" -> ()
+  | _ when not (try Unix.isatty Unix.stdout with Unix.Unix_error _ -> false) -> ()
+  | _ ->
+    (match Par_code_config.load () with
+     | None -> ()
+     | Some _ ->
+       (match (try `Ok (Unix.fork ()) with _ -> `Failed) with
+        | `Ok 0 ->
+          (try Par_code_connect.refresh_all () with _ -> ());
+          exit 0
+        | `Ok _ | `Failed -> ()))
+
 let cmd_chat
     provider_opt api_key_opt api_base_opt model_opt
     persistence_opt db_uri_opt temp_opt prompt_opt max_iter_opt
@@ -49,6 +63,7 @@ let cmd_chat
       ~continue:continue_opt
   in
   let update_notice = startup_update_notice () in
+  startup_model_refresh ();
   Par_code_setup.setup_runtime cfg ~f:(fun rt mem_db ->
     (* No terminal to paint a frame on: treat stdin as the question and answer in
        plain text (same path as `par ask`), so `echo "…" | par` still works. *)

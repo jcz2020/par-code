@@ -273,6 +273,11 @@ type t = {
   (* v0.20.2: API keys typed into the composer are rendered as bullets and
      never enter the prompt history. *)
   mutable secret_input : bool;
+  (* v0.20.2: a secret prompt can cancel with Esc/Ctrl-C instead of silently
+     clearing the line and continuing. [line_cancelled] is consumed by
+     [read_line], which returns [None]. *)
+  mutable cancel_on_escape : bool;
+  mutable line_cancelled : bool;
   mutable last_ctrl_c : float option;
   (* Width-dependent chrome is rebuilt after SIGWINCH. *)
   mutable on_resize : (unit -> unit) option;
@@ -411,6 +416,8 @@ let create_with_term (term : Notty_unix.Term.t) : t =
     submitted = None;
     editing = false;
     secret_input = false;
+    cancel_on_escape = false;
+    line_cancelled = false;
     last_ctrl_c = None;
     on_resize = None;
     on_command = None;
@@ -3183,6 +3190,11 @@ let frame (t : t) : Notty.image =
     an empty line a second press within two seconds exits. Ctrl-D exits from an
     empty line, Esc clears the line. *)
 let ctrl_c (t : t) =
+  if t.cancel_on_escape then begin
+    t.input <- "";
+    t.cursor <- 0;
+    t.line_cancelled <- true
+  end else
   let now = Unix.gettimeofday () in
   if t.input <> "" then begin
     t.input <- "";
@@ -3404,6 +3416,10 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
       t.select_mode <- false;
       t.sel <- None;
       t.selecting <- false
+    | `Escape when t.cancel_on_escape ->
+      t.input <- "";
+      t.cursor <- 0;
+      t.line_cancelled <- true
     | `Escape ->
       (* Hold the decision until the next key: a lone ESC is a key press, but
          the same byte starts every CSI sequence, and a terminal may write the
@@ -4119,9 +4135,12 @@ let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int)
     loop ()
   end
 
-let read_line ?(secret = false) (t : t) ~(prompt : string) : string option =
+let read_line ?(secret = false) ?(cancel_on_escape = false) (t : t)
+    ~(prompt : string) : string option =
   set_prompt t prompt;
   t.secret_input <- secret;
+  t.cancel_on_escape <- cancel_on_escape;
+  t.line_cancelled <- false;
   t.input <- "";
   t.cursor <- 0;
   t.pastes <- [];
@@ -4137,7 +4156,8 @@ let read_line ?(secret = false) (t : t) ~(prompt : string) : string option =
   t.scroll <- 0;
   t.editing <- true;
   let rec loop () =
-    if not t.running then None
+    if t.line_cancelled then None
+    else if not t.running then None
     else
       match t.pending_lines with
       | line :: rest ->
@@ -4174,7 +4194,10 @@ let read_line ?(secret = false) (t : t) ~(prompt : string) : string option =
         end;
         loop ()
   in
-  Fun.protect ~finally:(fun () -> t.secret_input <- false) loop
+  Fun.protect ~finally:(fun () ->
+      t.secret_input <- false;
+      t.cancel_on_escape <- false;
+      t.line_cancelled <- false) loop
 
 let stop (t : t) = t.running <- false
 

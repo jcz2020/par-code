@@ -935,6 +935,54 @@ let test_go_session_from_existing_base () =
   Alcotest.(check (option string)) "existing profile gains header"
     (Some "x-opencode-session") (active_profile cfg).session_header
 
+let test_validate_connect_profile () =
+  let base_profile =
+    { Par_code_providers.name = "custom";
+      api = Par_code_providers.Openai;
+      api_base = None;
+      api_key = "k";
+      models = [ "m" ];
+      model = "m";
+      headers = [];
+      session_header = None }
+  in
+  Alcotest.(check bool) "custom needs base" true
+    (match Par_code_connect.validate_profile base_profile with
+     | Error _ -> true | Ok () -> false);
+  Alcotest.(check bool) "custom with base is valid" true
+    (match Par_code_connect.validate_profile
+             { base_profile with api_base = Some "https://example.test/v1" } with
+     | Ok () -> true | Error _ -> false);
+  Alcotest.(check bool) "openai may use its default base" true
+    (match Par_code_connect.validate_profile
+             { base_profile with name = "openai" } with
+     | Ok () -> true | Error _ -> false);
+  Alcotest.(check bool) "empty model rejected" true
+    (match Par_code_connect.validate_profile
+             { base_profile with model = ""; api_base = Some "https://example.test/v1" } with
+     | Error _ -> true | Ok () -> false)
+
+let test_model_cache_roundtrip () =
+  with_temp_home (fun () ->
+      Par_code_model_cache.update ~name:"alpha"
+        ~base:(Some "http://alpha/v1") [ "a1"; "a2" ];
+      let entries = Par_code_model_cache.load () in
+      Alcotest.(check (list string)) "cached models" [ "a1"; "a2" ]
+        (Par_code_model_cache.models_for entries ~name:"alpha"
+           ~base:(Some "http://alpha/v1"));
+      Par_code_model_cache.update ~name:"alpha"
+        ~base:(Some "http://alpha/v1") [];
+      Alcotest.(check (list string)) "empty update keeps cache" [ "a1"; "a2" ]
+        (Par_code_model_cache.models_for (Par_code_model_cache.load ())
+           ~name:"alpha" ~base:(Some "http://alpha/v1")))
+
+let test_model_choices_merge () =
+  Alcotest.(check (list string)) "current first + dedupe"
+    [ "beta-style"; "alpha"; "fallback" ]
+    (Par_code_connect.merge_model_choices
+       ~fetched:[ "alpha"; "beta-style"; "alpha" ]
+       ~fallback:[ "fallback" ] ~current:"beta-style")
+
 let test_connect_choices () =
   let choices = Par_code_connect.provider_choices () in
   Alcotest.(check bool) "presets listed" true (List.length choices > 0);
@@ -1063,6 +1111,9 @@ let () =
         Alcotest.test_case "summary_hides_advanced"    `Quick test_summary_hides_advanced;
         Alcotest.test_case "go_session_from_base"      `Quick test_go_session_from_base;
         Alcotest.test_case "go_session_existing"       `Quick test_go_session_from_existing_base;
+        Alcotest.test_case "validate_profile"          `Quick test_validate_connect_profile;
+        Alcotest.test_case "model_cache"               `Quick test_model_cache_roundtrip;
+        Alcotest.test_case "model_choices_merge"       `Quick test_model_choices_merge;
         Alcotest.test_case "choices"                   `Quick test_connect_choices;
       ];
     ]

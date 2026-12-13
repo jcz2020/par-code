@@ -4190,3 +4190,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: 新增 `lib/par_code_connect.ml|.mli`；修改 `lib/par_code_config.ml`（profile helpers/summary）、`lib/par_code_config_wizard.ml`（advanced-only）、`lib/par_code_screen.ml`（`read_line ~secret`，掩码且跳过历史/回显）、`lib/par_code_ui.ml`（commands/read_secret）、`lib/par_code_repl.ml`（`/connect`）、`bin/main.ml`（connect 组、config 菜单/advanced/show --all）；更新 README/CHANGES/AGENTS/计划文档。配置 JSON 格式不变，无 DB/schema 变更。
 
 **回退方式**: 回退本批提交；配置格式未变，旧 `providers` 文件仍可直接加载。若仅需恢复旧向导入口，可把 `par config` 默认 term 指回 `run_wizard ()`，`par connect` 与 `/connect` 不依赖该入口。
+
+## [2026-12-14] v0.20.2 模型目录：API 获取、默认模型选择、启动异步刷新
+
+**Tag**: Product / Data
+
+**变更前**: `par connect` 让用户手输 `Model`，`models` 也是可手填的列表；空模型没有校验，预设无内置模型时会保存一个无法使用的默认模型。`/model` 只依赖当前会话的 listing，启动后切换 provider 看不到其他 provider 的最新模型。
+
+**变更后**: 连接时按 profile 的 endpoint/key 调 `list_models_for_profile`，CLI 用编号列表、TUI 用 picker 选择默认模型；`models` 保存 API 返回的目录（失败时才保留 seed），`model` 必须非空；`custom` 的 base 必须显式提供。目录缓存在 `~/.par/models-cache.json`（0600），交互启动由 detached child 在后台刷新所有已配置 provider；`/model` 合并缓存。`PAR_NO_MODEL_REFRESH=1` 可关闭后台请求。
+
+**原因**: 模型名迭代快，手填既容易错也很快过期；用 provider 的 `/models` 作为目录来源、把默认模型的选择交给用户，才是可维护的默认流程。启动刷新使用独立进程，避免 TUI 主 fiber 在 `Unix.select` 时空转等网络，也避免后台写 `config.json` 覆盖用户选择。
+
+**影响范围**: 新增 `lib/par_code_model_cache.ml|.mli`；`lib/par_code_providers.ml|.mli` 增加单 profile listing；`lib/par_code_connect.ml|.mli`、`lib/par_code_repl.ml`、`bin/main.ml` 接入；集成 harness 默认 `PAR_NO_MODEL_REFRESH=1`。不改变 `config.json` schema，缓存不含密钥；无 DB/schema 变更。
+
+**回退方式**: 回退本批提交即可恢复手输模型；`models-cache.json` 可删除，配置仍能加载。若只想关闭后台请求，设 `PAR_NO_MODEL_REFRESH=1`，不改缓存/配置格式。

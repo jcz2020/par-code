@@ -234,11 +234,20 @@ dune exec -- par
 ## Configuration
 
 `par connect` writes `~/.par/config.json`: it lists the built-in providers,
-asks for an API key **without echoing it**, and accepts the preset endpoint and
-model with Enter. A first run therefore needs one choice, one key, and two
-Enters — the way opencode's `/connect` and `auth login` work. `par connect
-list`, `par connect use <name>` and `par connect remove <name>` manage the
-saved profiles.
+asks for an API key **without echoing it**, accepts the preset endpoint with
+Enter, then asks the provider's `/models` endpoint for the available models and
+shows a numbered picker for the default model. A first run is therefore one
+choice, one key, and a model pick — the way opencode's `/connect` and `auth
+login` work. `par connect list`, `par connect use <name>` and `par connect
+remove <name>` manage the saved profiles. If the model endpoint is unavailable,
+the flow says so and lets you enter a model as a fallback; it never silently
+saves an empty or guessed model.
+
+Model catalogs are cached in `~/.par/models-cache.json`. On every interactive
+start par-code launches a detached background refresh for the configured
+providers (this keeps the first frame fast and never rewrites `config.json`);
+`/model` and the next `/connect` read that cache. Set
+`PAR_NO_MODEL_REFRESH=1` in scripts/CI to skip the startup network calls.
 
 The same flow is available inside the interface as `/connect`. Picking an
 existing provider updates its key/endpoint/model; picking a new one adds a
@@ -296,15 +305,18 @@ active one. Each profile has its own wire protocol (`openai`, `anthropic`, or
 
 - `par connect` adds profiles from presets (openai, anthropic, ollama, opencode,
   opencode-go, openrouter, deepseek, moonshot, zai, bigmodel, groq, mistral,
-  xai, minimax, gemini, custom) with masked key input and Enter defaults; the
-  menu also switches and removes profiles, and a custom endpoint can pick its
-  wire protocol.
-- `par config advanced` edits tuning fields only. `par config set provider
-  <name>` still switches the active profile (a preset name creates it on first
-  use); `par config set models a,b,c` sets its model list; `par config set api
-  anthropic` changes a custom profile's protocol. Switching to a preset with
-  no built-in model leaves the model empty and the next start tells you to run
-  `par config set model <name>`.
+  xai, minimax, gemini, custom) with masked key input, Enter defaults, and a
+  model list fetched from the provider; the menu also switches and removes
+  profiles, and a custom endpoint can pick its wire protocol. The `custom`
+  preset itself goes through the custom form instead of silently using an
+  OpenAI endpoint.
+- `par config advanced` edits tuning fields only and keeps existing values when
+  a prompt is accepted with Enter. `par config set provider <name>` still
+  switches the active profile (a preset name creates it on first use);
+  `par config set models a,b,c` sets a manual fallback list; `par config set
+  api anthropic` changes a custom profile's protocol. Switching to a preset
+  with no built-in model fetches the provider list and asks you to choose one;
+  if the endpoint cannot list models, it says so and asks for a model instead.
 - In the session, `/connect` adds or updates a provider with the same masked
   flow. `/model` lists every profile as `profile/model` and switches provider
   and model in place; `/provider` switches only the profile. Both are saved to

@@ -223,7 +223,8 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
     | None -> (match !profiles with p :: _ -> p | [] -> Par_code_config.active_profile base)
   in
   let temp_default =
-    Printf.sprintf "%.1f" base.temperature
+    (* Keep the stored precision: %.1f turned 0.42 into 0.4 on Enter. *)
+    Printf.sprintf "%.15g" base.temperature
   in
   let temp_str = prompt_line ui "Temperature" (Some temp_default) in
   let temperature = match float_of_string_opt temp_str with Some f -> f | None -> base.temperature in
@@ -299,24 +300,42 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
   let embedding_base_url, embedding_model, embedding_dimension =
     if sep_embed then begin
       let emb_base =
-        let hint = "https://api.openai.com/v1" in
-        let prompt_str = Printf.sprintf "Embedding API Base URL (default: %s): " hint in
+        let current = base.embedding_base_url in
+        let hint =
+          match current with
+          | Some b -> b
+          | None -> "https://api.openai.com/v1"
+        in
+        let prompt_str =
+          Printf.sprintf "Embedding API Base URL [%s]: " hint
+        in
         match read_line ui ~prompt:(text prompt_str) with
         | Some line when String.trim line <> "" -> Some (String.trim line)
-        | Some _ -> Some hint
-        | None -> base.embedding_base_url
+        | Some _ -> current
+        | None -> current
       in
       let emb_model =
-        let s = prompt_line ui "Embedding model name" (Some "text-embedding-3-small") in
-        if s = "" then base.embedding_model else Some s
+        let current = base.embedding_model in
+        let hint =
+          match current with
+          | Some m -> m
+          | None -> "text-embedding-3-small"
+        in
+        match read_line ui
+                ~prompt:(text (Printf.sprintf "Embedding model name [%s]: " hint)) with
+        | Some line when String.trim line <> "" -> Some (String.trim line)
+        | Some _ -> current
+        | None -> current
       in
       let emb_dim =
-        match read_line ui ~prompt:(text "Embedding dimension [1536]: ") with
+        let current = base.embedding_dimension in
+        match read_line ui
+                ~prompt:(text (Printf.sprintf "Embedding dimension [%d]: " current)) with
         | Some line when String.trim line <> "" ->
           (match int_of_string_opt (String.trim line) with
-           | Some n -> n | None -> 1536)
-        | Some _ -> 1536
-        | None -> base.embedding_dimension
+           | Some n -> n | None -> current)
+        | Some _ -> current
+        | None -> current
       in
       (emb_base, emb_model, emb_dim)
     end else

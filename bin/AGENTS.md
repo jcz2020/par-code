@@ -21,6 +21,7 @@ Subcommand tree: `par` (REPL, default; piped stdin = one-shot), `ask`, `connect 
 - `main.ml` consumes 11 `Par_code_*` modules — the widest coupling surface in the repo; `Par_code_ui` alone is 87 of those refs.
 - Chat-mode flags (`--provider`, `--model`, `-c/--continue`, `-r/--resume`, `--goal`, `--max`, …) merge over `~/.par/config.json` via `Par_code_config.merge` before `Par_code_setup.setup_runtime`.
 - `par` with no subcommand → `Par_code_repl.run`; `par ask "…"` → `run_single_shot`.
+- Interactive `cmd_chat` forks a detached `Par_code_connect.refresh_all` child before `setup_runtime` so model catalogs refresh without blocking the TUI; `PAR_NO_MODEL_REFRESH=1` disables it (integration harness sets it).
 - Version string comes from `Par_code_version.version_info` (dune-generated; see lib/AGENTS.md).
 - `-v` is an accepted alias for `--version`: `main.ml` intercepts a lone `-v` in `let ()` BEFORE `Cmd.eval` (Cmdliner only wires `--version`), so it works without a config file and skips the startup update check. Keep that intercept ahead of the group parse; do not turn it into a term flag, since the default term calls `Par_code_config.require_config` first.
 

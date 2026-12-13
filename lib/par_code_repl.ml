@@ -411,10 +411,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   let model_choices (listed : string list) : string list =
     let cfg = current_config () in
     let profiles = Par_code_config.profiles cfg in
+    let cache = Par_code_model_cache.load () in
     let configured =
       List.concat_map
         (fun (p : Par_code_providers.profile) ->
-           List.map (fun m -> Par_code_providers.label ~profiles p m) p.models)
+           let models =
+             match
+               Par_code_model_cache.models_for cache ~name:p.name
+                 ~base:p.api_base
+             with
+             | [] -> p.models
+             | models -> models
+           in
+           List.map (fun m -> Par_code_providers.label ~profiles p m) models)
         profiles
     in
     let rec dedupe seen = function
@@ -498,38 +507,80 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     let items =
       List.map
         (fun (n, (p : Par_code_providers.preset)) ->
-           Printf.sprintf "%2d) %-26s %s" n p.label p.id)
+           let note =
+             match p.note with
+             | Some note -> "  (" ^ note ^ ")"
+             | None -> ""
+           in
+           Printf.sprintf "%2d) %-26s %s%s" n p.label p.id note)
         choices
       @ [ custom_item ]
     in
+    let exception Cancel_connect in
     let read_prompt ?(secret = false) prompt =
-      match Par_code_screen.read_line screen ~secret ~prompt with
+      match Par_code_screen.read_line screen ~secret ~cancel_on_escape:true ~prompt with
       | Some s -> String.trim s
-      | None -> ""
+      | None -> raise Cancel_connect
+    in
+    let fetch_models (p : Par_code_providers.profile) =
+      match Par_code_connect.validate_base p with
+      | Error _ -> []
+      | Ok () ->
+      match Par_code_setup.env (), Par_code_setup.clock () with
+      | Some env, Some clock ->
+        (try
+           match
+             Eio.Time.with_timeout_exn clock 4.0 (fun () ->
+                 Par_code_providers.list_models_for_profile
+                   ~net:(Eio.Stdenv.net env) p)
+           with
+           | Ok models -> models
+           | Error _ -> []
+         with _ -> [])
+      | _ -> []
+    in
+    let choose_model ~default models =
+      let default =
+        let d = String.trim default in
+        if d <> "" then d else match models with m :: _ -> m | [] -> ""
+      in
+      if models = [] then
+        read_prompt "Model (API list unavailable; enter a model): "
+      else
+        match
+          Par_code_screen.pick screen ~title:"Model" ~items:models
+            ~initial:(Option.value (List.find_index (( = ) default) models) ~default:0)
+            ~allow_custom:true ()
+        with
+        | Some m -> m
+        | None -> raise Cancel_connect
     in
     let existing_for name =
       Par_code_providers.find_profile (Par_code_config.profiles cfg) name
     in
     let finish (p : Par_code_providers.profile) model =
-      if model = "" then
-        Par_code_ui.render_error ui
-          (Printf.sprintf
-             "[connect] %s needs a model; use /model %s/<model>" p.name p.name)
-      else begin
+      let p = { p with model } in
+      match Par_code_connect.validate_profile p with
+      | Error e -> Par_code_ui.render_error ui ("[connect] " ^ e)
+      | Ok () ->
         let cfg = Par_code_config.upsert_profile cfg p in
         Par_code_config.save cfg;
         Par_code_ui.render_success ui
           (Printf.sprintf "[connect] saved %s" p.name);
         apply_model_now ~provider:p.name model
-      end
     in
+    (try
     match Par_code_screen.pick screen ~title:"Connect a provider" ~items ~initial:0 () with
     | None -> Par_code_ui.render_notice ui "[connect] cancelled"
     | Some chosen ->
       let idx =
         Option.value (List.find_index (( = ) chosen) items) ~default:0
       in
-      if idx < List.length choices then begin
+      let custom_preset =
+        idx < List.length choices
+        && (snd (List.nth choices idx)).Par_code_providers.id = "custom"
+      in
+      if idx < List.length choices && not custom_preset then begin
         let _, (preset : Par_code_providers.preset) = List.nth choices idx in
         let existing = existing_for preset.id in
         let key_note =
@@ -558,20 +609,34 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         in
         let base = if typed_base = "" then base_default else typed_base in
         let base_opt = if base = "" then None else Some base in
-        let models =
+        let seed_models =
           match existing with
           | Some p when p.models <> [] -> p.models
           | _ -> preset.models
         in
-        let model_default =
+        let headers = match existing with Some p -> p.headers | None -> [] in
+        let probe : Par_code_providers.profile =
+          { name = preset.id;
+            api = preset.api;
+            api_base = base_opt;
+            api_key = key;
+            models = seed_models;
+            model = "";
+            headers;
+            session_header =
+              Par_code_providers.infer_session_header ~id:preset.id base_opt }
+        in
+        let fetched = fetch_models probe in
+        let default_model =
           match existing with
           | Some p when p.model <> "" -> p.model
-          | _ -> (match models with m :: _ -> m | [] -> "")
+          | _ -> (match seed_models with m :: _ -> m | [] -> "")
         in
-        let typed_model =
-          read_prompt (Printf.sprintf "Model [%s]: " model_default)
+        let models =
+          Par_code_connect.merge_model_choices ~fetched
+            ~fallback:seed_models ~current:default_model
         in
-        let model = if typed_model = "" then model_default else typed_model in
+        let model = choose_model ~default:default_model models in
         let repo : Par_code_providers.profile =
           { name = preset.id;
             api = preset.api;
@@ -579,14 +644,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             api_key = key;
             models;
             model;
-            headers = (match existing with Some p -> p.headers | None -> []);
+            headers;
             session_header =
               Par_code_providers.infer_session_header ~id:preset.id base_opt }
         in
+        if fetched <> [] then
+          Par_code_model_cache.update ~name:repo.name ~base:repo.api_base fetched;
         finish repo model
       end
       else begin
-        let name = read_prompt "Provider id (e.g. my-gateway): " in
+        let name =
+          if custom_preset then "custom"
+          else read_prompt "Provider id (e.g. my-gateway): "
+        in
         if name = "" then Par_code_ui.render_notice ui "[connect] cancelled"
         else begin
           let existing = existing_for name in
@@ -616,26 +686,35 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             if typed_key <> "" then typed_key
             else match existing with Some p -> p.api_key | None -> ""
           in
-          let model =
-            read_prompt
-              (Printf.sprintf "Model [%s]: "
-                 (match existing with Some p -> p.model | None -> ""))
+          let api = Par_code_providers.api_of_string protocol in
+          let seed_models =
+            match existing with Some p -> p.models | None -> []
           in
-          let models_str =
-            read_prompt
-              (Printf.sprintf "Models, comma-separated [%s]: "
-                 (match existing with
-                  | Some p -> String.concat "," p.models
-                  | None -> ""))
+          let probe : Par_code_providers.profile =
+            { name;
+              api;
+              api_base = base_opt;
+              api_key = key;
+              models = seed_models;
+              model = "";
+              headers = (match existing with Some p -> p.headers | None -> []);
+              session_header =
+                Par_code_providers.infer_session_header ~id:name base_opt }
+          in
+          let fetched = fetch_models probe in
+          let default_model =
+            match existing with
+            | Some p when p.model <> "" -> p.model
+            | _ -> (match seed_models with m :: _ -> m | [] -> "")
           in
           let models =
-            String.split_on_char ',' models_str
-            |> List.map String.trim
-            |> List.filter (fun s -> s <> "")
+            Par_code_connect.merge_model_choices ~fetched
+              ~fallback:seed_models ~current:default_model
           in
+          let model = choose_model ~default:default_model models in
           let repo : Par_code_providers.profile =
             { name;
-              api = Par_code_providers.api_of_string protocol;
+              api;
               api_base = base_opt;
               api_key = key;
               models;
@@ -644,9 +723,13 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               session_header =
                 Par_code_providers.infer_session_header ~id:name base_opt }
           in
+          if fetched <> [] then
+            Par_code_model_cache.update ~name:repo.name ~base:repo.api_base fetched;
           finish repo model
         end
       end
+     with Cancel_connect ->
+       Par_code_ui.render_notice ui "[connect] cancelled")
   in
   let verbosity_label = function
     | `Minimal -> "minimal"

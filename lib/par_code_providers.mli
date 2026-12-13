@@ -62,3 +62,9 @@ val make_llm_service :
 (** Routes each request to the client of the profile named by
     [model_config.provider] ([`Custom name]); falls back to the first profile
     when the tag does not name one. *)
+
+val list_models_for_profile :
+  net:[< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t ->
+  profile -> (string list, string) result
+(** Ask one profile's provider for its model catalog. The profile is isolated
+    from the active runtime; names are returned without a [profile/] prefix. *)
