@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased — Multi-provider profiles
+## v0.20.0 — Multi-provider profiles, OpenCode Go, PAR 0.20 (released 2026-12-13)
 
 - **One config, several providers**: `~/.par/config.json` now keeps a
   `providers` list of named profiles (wire protocol, endpoint, key, models,
