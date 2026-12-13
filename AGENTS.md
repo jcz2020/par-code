@@ -67,6 +67,7 @@ par-code/
 - v0.8.2 交互约定：工具/状态行前先 flush pending markdown；`/cost` 只展示真实计数器；手动 `/checkpoint` 不触发提取；doom-loop action-streak 排除 bash/编辑（细节在 `lib/AGENTS.md`）
 - v0.9.0 W0/W1/W2（进行中）：用户 skill 放在 `./.par/skills/<id>/skill.md` 或 `~/.par/skills/`；只有 Manual trigger 会被注册为 `/<id>`；SDK 不读 `body_path`，par-code 自己读正文；`/distill` 生成提案、确认后原子写盘，`--force` 先备份（细节在 `lib/AGENTS.md`）
 - bash approval 三类：`ask` / `auto_project` / `always`；`ask` 下只有 inspection 命令且路径全部在项目内才自动放行，项目外/敏感/未解析、`find -exec/-delete`、`env`、shell `-c` 必问；`a` 只保存完整命令，历史通配 pattern 忽略；goal 活跃时 `ask` 自动升级 `auto_project`；持久化在 `.par/approvals.json`
+- v0.20.2 配置入口分层：默认只用 `par connect` / TUI `/connect`（预设列表、密钥不回显且不入历史、端点/模型回车默认、保存即激活）；`par config` 是短摘要+菜单，tuning 字段只在 `par config advanced`，`par config show --all` 才输出全量；`par config set` 保持脚本可用。旧配置无需迁移，`providers` 仍是权威。
 - 会话检索归 PAR SDK：`Runtime.search_conversation_history` + `Runtime.reindex_conversation_search`（消息按 `conversation_messages` 行存储，索引在保存事务里维护）；宿主侧不要再建 `conversations` 上的 FTS 或自己注册 `search_history` 工具
 - PAR SDK 依赖 `0.20.0-beta.20261213`；tag 固定 6 处（4 处硬编码 + 2 个读取方）：`dune-project:34` 地板 + `ci.yml:45` + `release.yml` 两处（Linux/macOS pin）+ `docker/linux-bundle.Dockerfile:100` + `install.sh:409` / `build-macos.sh:134` 从 dune-project 解析；linenoise ≥ 1.3 为 bundled-C 依赖（UTF-8 REPL 输入）
 - 缩进：OCaml 2 空格、dune 1 空格（`.editorconfig`）

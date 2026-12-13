@@ -925,6 +925,16 @@ let test_go_session_from_base () =
       ~api_base:(Some "https://api.openai.com/v1") ~model:"m" ~models:[ "m" ] in
   Alcotest.(check (option string)) "other bases do not" None plain.session_header
 
+let test_go_session_from_existing_base () =
+  (* Editing an existing opencode profile to a Go endpoint must gain the
+     header even though the profile already existed with [None]. *)
+  let cfg =
+    with_profile default ~name:"opencode"
+      ~api_base:"https://opencode.ai/inference/go/v1" ~model:"m" ()
+  in
+  Alcotest.(check (option string)) "existing profile gains header"
+    (Some "x-opencode-session") (active_profile cfg).session_header
+
 let test_connect_choices () =
   let choices = Par_code_connect.provider_choices () in
   Alcotest.(check bool) "presets listed" true (List.length choices > 0);
@@ -1052,6 +1062,7 @@ let () =
         Alcotest.test_case "remove_falls_back"         `Quick test_remove_profile_falls_back;
         Alcotest.test_case "summary_hides_advanced"    `Quick test_summary_hides_advanced;
         Alcotest.test_case "go_session_from_base"      `Quick test_go_session_from_base;
+        Alcotest.test_case "go_session_existing"       `Quick test_go_session_from_existing_base;
         Alcotest.test_case "choices"                   `Quick test_connect_choices;
       ];
     ]

@@ -127,13 +127,11 @@ let edit_profile ui (cfg : Par_code_config.config) (profiles : Par_code_provider
   let headers = match existing with Some p -> p.headers | None -> [] in
   let session_header =
     match existing with
-    | Some p -> p.session_header
-    | None ->
-      (match preset with
-       | Some p when p.Par_code_providers.id = "opencode-go"
-                   || p.Par_code_providers.id = "opencode-go-anthropic" ->
-         Some "x-opencode-session"
-       | _ -> None)
+    | Some p ->
+      (match p.session_header with
+       | Some h -> Some h
+       | None -> Par_code_providers.infer_session_header ~id:canonical api_base)
+    | None -> Par_code_providers.infer_session_header ~id:canonical api_base
   in
   let profile : Par_code_providers.profile =
     { name = canonical; api; api_base; api_key; models; model;
@@ -155,10 +153,17 @@ let edit_profile ui (cfg : Par_code_config.config) (profiles : Par_code_provider
   in
   (profiles, canonical)
 
-let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
+let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
   let open Par_code_ui in
   let existing = Par_code_config.load () in
   let base = match existing with Some c -> c | None -> Par_code_config.default in
+  if advanced_only then begin
+    render_line ui
+      (text "Advanced settings (provider connection stays unchanged; `par connect` edits it).");
+    render_line ui
+      (text "Press Enter to keep a value.")
+  end
+  else
   (match existing with
    | Some cfg ->
      render_line ui (textf "Current config (%s):" (Par_code_config.config_path ()));
@@ -179,7 +184,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
                                 provider = !active };
     if ask_yes ui "Add another provider profile?" ~default:false then edit_loop ()
   in
-  edit_loop ();
+  if not advanced_only then edit_loop ();
 
   (* v0.20.0: profiles can be removed; active falls back to the first one and
      at least one profile is always kept. *)
@@ -210,7 +215,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) () =
         remove_loop ()
     end
   in
-  remove_loop ();
+  if not advanced_only then remove_loop ();
 
   let active_profile =
     match Par_code_providers.find_profile !profiles !active with

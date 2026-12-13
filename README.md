@@ -27,8 +27,8 @@ never needs a browser, an IDE plugin, or a background daemon.
 # 1. Install (Linux x86_64/arm64, macOS arm64 — no OCaml toolchain needed)
 curl -fsSL https://github.com/jcz2020/par-code/releases/latest/download/install.sh | bash
 
-# 2. Point it at a chat-completions-compatible endpoint (interactive wizard)
-par config
+# 2. Connect a provider (picker, masked key, Enter for sensible defaults)
+par connect
 
 # 3. Start working
 cd ~/your-project && par
@@ -233,18 +233,34 @@ dune exec -- par
 
 ## Configuration
 
-The wizard (`par config`) writes `~/.par/config.json`. `par config show` prints
-every field with the API key masked, and `par config set <field> <value>` edits
-one. Typical fields:
+`par connect` writes `~/.par/config.json`: it lists the built-in providers,
+asks for an API key **without echoing it**, and accepts the preset endpoint and
+model with Enter. A first run therefore needs one choice, one key, and two
+Enters — the way opencode's `/connect` and `auth login` work. `par connect
+list`, `par connect use <name>` and `par connect remove <name>` manage the
+saved profiles.
+
+The same flow is available inside the interface as `/connect`. Picking an
+existing provider updates its key/endpoint/model; picking a new one adds a
+profile and switches to it immediately (the status bar and `/model` reflect
+the change without a restart).
+
+`par config` is now a short status + menu (connect / switch / remove /
+advanced / show / quit), not a 40-question interview. `par config show` prints
+the active provider with the key masked; `par config show --all` prints every
+advanced field. `par config set <field> <value>` stays available for scripts, and
+`par config advanced` is the only path that asks about tuning fields such as
+temperature, iterations, context budgets, approvals, embeddings and judge/max
+settings. Typical fields:
 
 | Field | Meaning |
 |---|---|
 | `provider` | Active provider profile (see “Multiple providers” below) |
 | `api_base`, `api_key`, `model` | Endpoint, credential, default model of the active profile |
-| `max_tokens`, `top_p`, `temperature` | Generation limits |
-| `context_window_tokens` | Model context window (default 128000) |
-| `context_budget_tokens` | When older turns collapse into a checkpoint |
-| `bash_approval` | `ask` / `auto_project` / `always` |
+| `max_tokens`, `top_p`, `temperature` | Generation limits (advanced) |
+| `context_window_tokens` | Model context window (default 128000; advanced) |
+| `context_budget_tokens` | When older turns collapse into a checkpoint (advanced) |
+| `bash_approval` | `ask` / `auto_project` / `always` (advanced) |
 | `tool_output_chars` | One tool result's preview cap (default 32768); the full output goes to `.par/tool-results/` |
 | `tool_output_retention_days` | How long spilled tool output is kept (default 7; `0` keeps forever) |
 | `max_candidates` | Default Best-of-N width |
@@ -278,18 +294,21 @@ active one. Each profile has its own wire protocol (`openai`, `anthropic`, or
 }
 ```
 
-- `par config` adds profiles from presets (openai, anthropic, ollama, opencode,
+- `par connect` adds profiles from presets (openai, anthropic, ollama, opencode,
   opencode-go, openrouter, deepseek, moonshot, zai, bigmodel, groq, mistral,
-  xai, minimax, gemini, custom) and can add more than one per run; it can also
-  remove a profile. A custom endpoint can pick its wire protocol.
-- `par config set provider <name>` switches the active profile (a preset name
-  creates it on first use); `par config set models a,b,c` sets its model list;
-  `par config set api anthropic` changes a custom profile's protocol.
-  Switching to a preset with no built-in model leaves the model empty and the
-  next start tells you to run `par config set model <name>`.
-- In the session, `/model` lists every profile as `profile/model` and switches
-  provider and model in place; `/provider` switches only the profile. Both are
-  saved to `config.json` and need no restart.
+  xai, minimax, gemini, custom) with masked key input and Enter defaults; the
+  menu also switches and removes profiles, and a custom endpoint can pick its
+  wire protocol.
+- `par config advanced` edits tuning fields only. `par config set provider
+  <name>` still switches the active profile (a preset name creates it on first
+  use); `par config set models a,b,c` sets its model list; `par config set api
+  anthropic` changes a custom profile's protocol. Switching to a preset with
+  no built-in model leaves the model empty and the next start tells you to run
+  `par config set model <name>`.
+- In the session, `/connect` adds or updates a provider with the same masked
+  flow. `/model` lists every profile as `profile/model` and switches provider
+  and model in place; `/provider` switches only the profile. Both are saved to
+  `config.json` and need no restart.
 - A profile whose key is blank reads the preset's environment variable (for
   example `OPENROUTER_API_KEY`).
 - **OpenCode**: `opencode` targets OpenCode Zen (`https://opencode.ai/zen/v1`),
@@ -308,6 +327,7 @@ Inside the interface:
 | `/help` | Command list and key bindings |
 | `/model` | Switch model for the session; `profile/model` also switches provider (saved to config) |
 | `/provider` | Switch the active provider profile |
+| `/connect` | Add/switch a provider (picker, masked key, Enter defaults) |
 | `/sessions`, `/session` | Pick a saved session · show current session info |
 | `/plan`, `/build` | Read-only planning mode · full tool access |
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |
@@ -321,7 +341,7 @@ Inside the interface:
 | `/verbosity` | Transcript density: `minimal` / `normal` / `high` (cycles with no argument) |
 | `/reset`, `/quit` | Reset conversation · exit |
 
-From the shell: `par`, `par ask "…"`, `par config …`, `par memory …`,
+From the shell: `par`, `par ask "…"`, `par connect`, `par config …`, `par memory …`,
 `par plan …`, `par session …`, `par upgrade …`.
 
 ## How it works
@@ -399,7 +419,7 @@ MCP 支持，整个程序是一个自包含的二进制（macOS/Linux，无需�
 
 ```sh
 curl -fsSL https://github.com/jcz2020/par-code/releases/latest/download/install.sh | bash
-par config   # 配置一个 chat-completions 兼容的模型端点
+par connect   # 选择提供商，输入密钥（不回显），回车接受默认端点与模型
 par          # 进入界面
 ```
 

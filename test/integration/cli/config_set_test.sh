@@ -38,140 +38,140 @@ test_all_24_fields_set_and_show() {
     local field value pattern
     read -r field value pattern <<< "$entry"
     par_cli config set "$field" "$value" >/dev/null 2>&1 || fail "config set $field $value exited non-zero"
-    par_cli config show 2>&1 | assert_contains "$pattern" || fail "config show missing $field=$value (pattern: $pattern)"
+    par_cli config show --all 2>&1 | assert_contains "$pattern" || fail "config show missing $field=$value (pattern: $pattern)"
   done
 }
 
 test_set_provider() {
   setup_home; trap teardown_home EXIT
   par_cli config set provider anthropic 2>&1
-  par_cli config show 2>&1 | assert_contains 'anthropic'
+  par_cli config show --all 2>&1 | assert_contains 'anthropic'
 }
 
 test_set_api_key() {
   setup_home; trap teardown_home EXIT
   par_cli config set api_key sk-test-1234 2>&1
-  par_cli config show 2>&1 | assert_contains '\*\*\*\*'
+  par_cli config show --all 2>&1 | assert_contains '\*\*\*\*'
 }
 
 test_set_api_base() {
   setup_home; trap teardown_home EXIT
   par_cli config set api_base https://api.test.com 2>&1
-  par_cli config show 2>&1 | assert_contains 'api.test.com'
+  par_cli config show --all 2>&1 | assert_contains 'api.test.com'
 }
 
 test_set_model() {
   setup_home; trap teardown_home EXIT
   par_cli config set model claude-3-haiku 2>&1
-  par_cli config show 2>&1 | assert_contains 'claude-3-haiku'
+  par_cli config show --all 2>&1 | assert_contains 'claude-3-haiku'
 }
 
 test_set_persistence() {
   setup_home; trap teardown_home EXIT
   par_cli config set persistence memory 2>&1
-  par_cli config show 2>&1 | assert_contains 'memory'
+  par_cli config show --all 2>&1 | assert_contains 'memory'
 }
 
 test_set_db_uri() {
   setup_home; trap teardown_home EXIT
   par_cli config set db_uri /tmp/test.db 2>&1
-  par_cli config show 2>&1 | assert_contains '/tmp/test.db'
+  par_cli config show --all 2>&1 | assert_contains '/tmp/test.db'
 }
 
 test_set_embedding_base_url() {
   setup_home; trap teardown_home EXIT
   par_cli config set embedding_base_url https://embed.test.com 2>&1
-  par_cli config show 2>&1 | assert_contains 'embed.test.com'
+  par_cli config show --all 2>&1 | assert_contains 'embed.test.com'
 }
 
 test_set_embedding_model() {
   setup_home; trap teardown_home EXIT
   par_cli config set embedding_model text-embed-001 2>&1
-  par_cli config show 2>&1 | assert_contains 'text-embed-001'
+  par_cli config show --all 2>&1 | assert_contains 'text-embed-001'
 }
 
 test_set_temperature() {
   setup_home; trap teardown_home EXIT
   par_cli config set temperature 0.5 2>&1
-  par_cli config show 2>&1 | assert_contains '0\.50'
+  par_cli config show --all 2>&1 | assert_contains '0\.50'
 }
 
 test_set_event_retention_days() {
   setup_home; trap teardown_home EXIT
   par_cli config set event_retention_days 60 2>&1
-  par_cli config show 2>&1 | assert_contains '60\.0'
+  par_cli config show --all 2>&1 | assert_contains '60\.0'
 }
 
 test_set_top_p() {
   setup_home; trap teardown_home EXIT
   par_cli config set top_p 0.9 2>&1
-  par_cli config show 2>&1 | assert_contains '0\.9000'
+  par_cli config show --all 2>&1 | assert_contains '0\.9000'
 }
 
 test_set_max_iterations() {
   setup_home; trap teardown_home EXIT
   par_cli config set max_iterations 25 2>&1
-  par_cli config show 2>&1 | assert_contains '25'
+  par_cli config show --all 2>&1 | assert_contains '25'
 }
 
 test_set_max_tokens() {
   setup_home; trap teardown_home EXIT
   par_cli config set max_tokens 2048 2>&1
-  par_cli config show 2>&1 | assert_contains '2048'
+  par_cli config show --all 2>&1 | assert_contains '2048'
 }
 
 test_set_embedding_dimension() {
   setup_home; trap teardown_home EXIT
   par_cli config set embedding_dimension 512 2>&1
-  par_cli config show 2>&1 | assert_contains '512'
+  par_cli config show --all 2>&1 | assert_contains '512'
 }
 
 test_set_checkpoint_interval() {
   setup_home; trap teardown_home EXIT
   par_cli config set checkpoint_interval 5 2>&1
-  par_cli config show 2>&1 | assert_contains '5'
+  par_cli config show --all 2>&1 | assert_contains '5'
 }
 
 test_set_context_budget_tokens() {
   setup_home; trap teardown_home EXIT
   par_cli config set context_budget_tokens 50000 2>&1
-  par_cli config show 2>&1 | assert_contains '50000'
+  par_cli config show --all 2>&1 | assert_contains '50000'
 }
 
 test_set_parallel_tool_execution() {
   setup_home; trap teardown_home EXIT
   par_cli config set parallel_tool_execution true 2>&1
-  par_cli config show 2>&1 | assert_contains 'true'
+  par_cli config show --all 2>&1 | assert_contains 'true'
 }
 
 test_set_auto_extract() {
   setup_home; trap teardown_home EXIT
   par_cli config set auto_extract false 2>&1
-  par_cli config show 2>&1 | assert_contains 'false'
+  par_cli config show --all 2>&1 | assert_contains 'false'
 }
 
 test_set_checkpoint_enabled() {
   setup_home; trap teardown_home EXIT
   par_cli config set checkpoint_enabled true 2>&1
-  par_cli config show 2>&1 | assert_contains 'true'
+  par_cli config show --all 2>&1 | assert_contains 'true'
 }
 
 test_set_default_mode() {
   setup_home; trap teardown_home EXIT
   par_cli config set default_mode plan 2>&1
-  par_cli config show 2>&1 | assert_contains 'plan'
+  par_cli config show --all 2>&1 | assert_contains 'plan'
 }
 
 test_set_bash_approval() {
   setup_home; trap teardown_home EXIT
   par_cli config set bash_approval auto_project 2>&1
-  par_cli config show 2>&1 | assert_contains 'auto_project'
+  par_cli config show --all 2>&1 | assert_contains 'auto_project'
 }
 
 test_set_goal_auto_chain() {
   setup_home; trap teardown_home EXIT
   par_cli config set goal_auto_chain false 2>&1
-  par_cli config show 2>&1 | assert_contains 'goal_auto_chain.*false'
+  par_cli config show --all 2>&1 | assert_contains 'goal_auto_chain.*false'
 }
 
 test_bash_approval_invalid_rejected() {
@@ -185,25 +185,25 @@ test_bash_approval_invalid_rejected() {
 test_clear_top_p_with_none() {
   setup_home; trap teardown_home EXIT
   par_cli config set top_p 0.9 2>&1
-  par_cli config show 2>&1 | assert_contains '0\.9000'
+  par_cli config show --all 2>&1 | assert_contains '0\.9000'
   par_cli config set top_p none 2>&1
-  par_cli config show 2>&1 | assert_contains '<default>'
+  par_cli config show --all 2>&1 | assert_contains '<default>'
 }
 
 test_clear_max_tokens_with_none() {
   setup_home; trap teardown_home EXIT
   par_cli config set max_tokens 2048 2>&1
-  par_cli config show 2>&1 | assert_contains '2048'
+  par_cli config show --all 2>&1 | assert_contains '2048'
   par_cli config set max_tokens none 2>&1
-  par_cli config show 2>&1 | assert_contains '<unlimited>'
+  par_cli config show --all 2>&1 | assert_contains '<unlimited>'
 }
 
 test_clear_api_base_with_none() {
   setup_home; trap teardown_home EXIT
   par_cli config set api_base https://custom.api.com 2>&1
-  par_cli config show 2>&1 | assert_contains 'custom.api.com'
+  par_cli config show --all 2>&1 | assert_contains 'custom.api.com'
   par_cli config set api_base none 2>&1
-  par_cli config show 2>&1 | assert_contains '<default>'
+  par_cli config show --all 2>&1 | assert_contains '<default>'
 }
 
 test_system_prompt_rejected() {
@@ -247,6 +247,17 @@ test_context_budget_tokens_500_rejected() {
   [ "$rc" -ne 0 ] || fail "context_budget_tokens 500 should exit non-zero"
   echo "$output" | assert_contains 'must be >= 1000'
 }
+
+test_summary_default_hides_advanced() {
+  setup_home; trap teardown_home EXIT
+  par_cli config show 2>&1 | assert_contains 'provider:'
+  par_cli config show 2>&1 | assert_contains 'model:'
+  if par_cli config show 2>&1 | grep -qi 'temperature'; then
+    fail "summary should not print heavy fields"
+  fi
+}
+
+test_case "summary hides advanced"              test_summary_default_hides_advanced
 
 test_case "all 24 fields set+show round-trip"  test_all_24_fields_set_and_show
 

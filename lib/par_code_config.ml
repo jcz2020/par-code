@@ -633,7 +633,10 @@ let with_profile (cfg : config) ~(name : string) ?api_base ?api_key ?model
   in
   let session_header =
     match existing with
-    | Some p -> p.session_header
+    | Some p ->
+      (match p.session_header with
+       | Some h -> Some h
+       | None -> Par_code_providers.infer_session_header ~id:canonical base)
     | None -> Par_code_providers.infer_session_header ~id:canonical base
   in
   let p : Par_code_providers.profile =
@@ -752,7 +755,7 @@ let require_config () =
   | None ->
     let ui = Par_code_ui.create_backend () in
     Par_code_ui.render_error ui
-      (Printf.sprintf "No config found at %s.\nRun `par config` first."
+      (Printf.sprintf "No config found at %s.\nRun `par connect` first."
          (config_path ()));
     exit 1
 
@@ -1061,7 +1064,7 @@ let update_field ~field ~value =
          exit 1)
     (* ── Excluded ── *)
     | "system_prompt" ->
-      Printf.eprintf "system_prompt is multiline; set it via 'par config' wizard instead.\n";
+      Printf.eprintf "system_prompt is multiline; edit %s directly instead.\n" (config_path ());
       exit 1
     (* ── Unknown ── *)
     | other ->

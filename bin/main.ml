@@ -119,9 +119,11 @@ let term_ask =
 
 let info_ask = Cmd.info "ask" ~doc:"Ask a single question and print the answer"
 
-let cmd_config_show () =
+let cmd_config_show all =
   match Par_code_config.load () with
-  | Some cfg -> Par_code_config.show cfg
+  | Some cfg ->
+    if all then Par_code_config.show ~ui cfg
+    else Par_code_config.show_summary ~ui cfg
   | None ->
     (match Par_code_config.last_error () with
      | Some e ->
@@ -133,9 +135,14 @@ let cmd_config_show () =
 
 let term_config_show =
   let open Term in
-  const (fun () -> cmd_config_show ()) $ const ()
+  let all =
+    Arg.(value & flag & info [ "all"; "a" ]
+           ~doc:"Print every advanced field instead of the summary")
+  in
+  const cmd_config_show $ all
 
-let info_config_show = Cmd.info "show" ~doc:"Print current configuration"
+let info_config_show =
+  Cmd.info "show" ~doc:"Print the active provider (--all for every field)"
 
 let cmd_config_set field_opt value_opt =
   match field_opt, value_opt with
@@ -148,7 +155,9 @@ let cmd_config_set field_opt value_opt =
     in
     Par_code_ui.render_notice ui (Printf.sprintf "Set %s = %s" field display)
   | None, None ->
-    Par_code_config_wizard.run_wizard ()
+    Par_code_ui.render_error ui
+      "Usage: par config set <field> <value> (use `par config advanced` for the wizard)";
+    exit 1
   | Some _, None ->
     Par_code_ui.render_error ui "Usage: par config set <field> <value>";
     exit 1
@@ -162,7 +171,92 @@ let term_config_set =
     $ Arg.(value & pos 0 (some string) None & info [] ~docv:"FIELD" ~doc:"Config field name (provider selects/creates a profile; models sets its list)")
     $ Arg.(value & pos 1 (some string) None & info [] ~docv:"VALUE" ~doc:"Value to set")
 
-let info_config_set = Cmd.info "set" ~doc:"Set a config field (provider profiles included) or run the wizard"
+let info_config_set =
+  Cmd.info "set" ~doc:"Set one config field (scripts; no prompts)"
+
+let cmd_config_advanced () =
+  match Par_code_config.load () with
+  | None ->
+    Par_code_ui.render_error ui
+      "No config yet. Run `par connect` first, then `par config advanced`."
+  | Some _ -> Par_code_config_wizard.run_wizard ~advanced_only:true ()
+
+let term_config_advanced =
+  let open Term in
+  const (fun () -> cmd_config_advanced ()) $ const ()
+
+let info_config_advanced =
+  Cmd.info "advanced"
+    ~doc:"Edit advanced settings only (temperature, iterations, context, approvals, embeddings)"
+
+let cmd_config_menu () =
+  (match Par_code_config.load () with
+   | Some c ->
+     Par_code_config.show_summary ~ui c;
+     Par_code_ui.render_line ui (Par_code_ui.text "")
+   | None ->
+     Par_code_ui.render_notice ui
+       "No provider connected yet. Choose 1 below (same flow as `par connect`).");
+  Par_code_ui.render_line ui (Par_code_ui.text "Configuration:");
+  List.iter
+    (fun line -> Par_code_ui.render_line ui (Par_code_ui.text line))
+    [ "  1) Connect a provider (picker, masked key, Enter defaults)";
+      "  2) Switch active provider";
+      "  3) Remove a provider";
+      "  4) Advanced settings";
+      "  5) Show the active provider";
+      "  6) Quit" ];
+  let rec loop () =
+    match Par_code_ui.read_line ui
+            ~prompt:(Par_code_ui.text "Choose [1-6, Enter quits]: ") with
+    | None -> ()
+    | Some answer ->
+      (match String.lowercase_ascii (String.trim answer) with
+       | "" | "6" | "q" | "quit" -> ()
+       | "1" ->
+         (match Par_code_connect.run ~ui () with
+          | Ok () -> ()
+          | Error e -> Par_code_ui.render_error ui e);
+         loop ()
+       | "2" ->
+         Par_code_connect.list ~ui ();
+         (match Par_code_ui.read_line ui
+                  ~prompt:(Par_code_ui.text "Profile to activate: ") with
+          | Some name when String.trim name <> "" ->
+            (match Par_code_connect.use ~ui (String.trim name) with
+             | Ok () -> ()
+             | Error e -> Par_code_ui.render_error ui e)
+          | _ -> Par_code_ui.render_notice ui "unchanged");
+         loop ()
+       | "3" ->
+         Par_code_connect.list ~ui ();
+         (match Par_code_ui.read_line ui
+                  ~prompt:(Par_code_ui.text "Profile to remove: ") with
+          | Some name when String.trim name <> "" ->
+            (match Par_code_connect.remove ~ui (String.trim name) with
+             | Ok () -> ()
+             | Error e -> Par_code_ui.render_error ui e)
+          | _ -> Par_code_ui.render_notice ui "unchanged");
+         loop ()
+       | "4" ->
+         (match Par_code_config.load () with
+          | Some _ -> Par_code_config_wizard.run_wizard ~advanced_only:true ()
+          | None -> Par_code_ui.render_error ui "Connect a provider first (option 1).");
+         loop ()
+       | "5" ->
+         (match Par_code_config.load () with
+          | Some c -> Par_code_config.show_summary ~ui c
+          | None -> Par_code_ui.render_notice ui "no config yet");
+         loop ()
+       | _ ->
+         Par_code_ui.render_notice ui "Choose 1-6 (Enter quits).";
+         loop ())
+  in
+  loop ()
+
+let term_config_menu =
+  let open Term in
+  const (fun () -> cmd_config_menu ()) $ const ()
 
 let cmd_connect_run () =
   match Par_code_connect.run () with
@@ -213,10 +307,11 @@ let cmd_connect_group =
       Cmd.v (Cmd.info "remove" ~doc:"Remove a provider profile") term_connect_remove; ]
 
 let cmd_config_group =
-  Cmd.group ~default:term_config_set
-    (Cmd.info "config" ~doc:"Configure provider and model settings")
+  Cmd.group ~default:term_config_menu
+    (Cmd.info "config" ~doc:"Configure par (menu; advanced settings separately)")
     [ Cmd.v info_config_show term_config_show;
-      Cmd.v info_config_set term_config_set; ]
+      Cmd.v info_config_set term_config_set;
+      Cmd.v info_config_advanced term_config_advanced; ]
 
 let cmd_upgrade check_opt to_opt uninstall_opt purge_opt =
   if purge_opt && not uninstall_opt then begin

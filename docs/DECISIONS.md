@@ -4176,3 +4176,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_upgrade.ml`（新增 `curl_segmented_download` 与两处回退）、`CHANGES.md`、版本 0.20.1；无协议/schema/配置格式变更，无外部依赖新增（curl 可选，缺失则保留原错误）。
 
 **回退方式**: 回退本提交即恢复纯内置下载；`PAR_UPGRADE_FORCE_CURL` 不再生效。
+
+## [2026-12-14] v0.20.2 配置体验：connect 默认路径，advanced 单独入口
+
+**Tag**: Product / UX
+
+**变更前**: `par config`（无参数）把提供商、密钥、端点、模型和全部高级字段塞进一次长问答；密钥在终端回显，base/model 需要手输；没有 `connect/list/use/remove`；TUI 只能切换已有档案；`par config show` 默认倾泻所有字段。opencode 的 `/connect` + `auth login/list/switch/logout`、Codex 的 onboarding 表单（secret 用圆点掩码、Bedrock/GCP 等高级 provider 单独一路）、Gemini 的“先选认证方式”都把默认连接和高级设置分层。
+
+**变更后**: `par connect` 成为默认入口：编号预设、密钥不回显、端点/模型回车默认、保存即激活，并支持 `list/use/remove`；`/connect` 在 TUI 内复用 picker 与掩码 composer；`par config` 变成短摘要+菜单，`par config advanced` 才询问高级字段，`par config show` 默认摘要、`--all` 保留全量；旧配置和 `config set` 继续可用；手填 Go 端点也会推断 `x-opencode-session`。
+
+**原因**: 默认路径应该只问“用哪家、密钥是多少”，其余都能从预设得到；把 40 个 tuning 问题放进首次配置既劝退用户，也让密钥/端点手输这类真正需要输入的内容失去焦点。按成熟工具的源码行为分层，而不是继续给旧向导打补丁。
+
+**影响范围**: 新增 `lib/par_code_connect.ml|.mli`；修改 `lib/par_code_config.ml`（profile helpers/summary）、`lib/par_code_config_wizard.ml`（advanced-only）、`lib/par_code_screen.ml`（`read_line ~secret`，掩码且跳过历史/回显）、`lib/par_code_ui.ml`（commands/read_secret）、`lib/par_code_repl.ml`（`/connect`）、`bin/main.ml`（connect 组、config 菜单/advanced/show --all）；更新 README/CHANGES/AGENTS/计划文档。配置 JSON 格式不变，无 DB/schema 变更。
+
+**回退方式**: 回退本批提交；配置格式未变，旧 `providers` 文件仍可直接加载。若仅需恢复旧向导入口，可把 `par config` 默认 term 指回 `run_wizard ()`，`par connect` 与 `/connect` 不依赖该入口。

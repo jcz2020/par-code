@@ -1,5 +1,29 @@
 # CHANGES
 
+## Unreleased — v0.20.2 configuration UX
+
+- **`par connect` is the default setup path**: a numbered picker over the
+  provider presets, a secret key prompt that does not echo or enter history,
+  and Enter defaults for endpoint and model. It writes and activates the
+  profile in one pass; `list`, `use <name>` and `remove <name>` manage saved
+  profiles. A hand-entered OpenCode Go endpoint now infers
+  `x-opencode-session` just like the preset does.
+- **`/connect` inside the TUI**: the same picker and masked composer, reusing
+  the full-screen frame. Saving applies the provider/model in place, so the
+  status bar and `/model` switch without a restart. Secrets never reach the
+  transcript or prompt history.
+- **`par config` is a menu, not an interview**: it shows the active provider
+  and offers connect / switch / remove / advanced / show / quit. Every tuning
+  field (temperature, iterations, context budgets, approvals, embeddings,
+  judge/max/doom settings) moved behind `par config advanced` (or the menu's
+  Advanced choice); `par config show` prints the short summary and `--all`
+  keeps the full dump. `par config set <field> <value>` is unchanged for
+  scripts. No-config guidance now names `par connect`.
+- `par config set` with no field now prints usage instead of silently starting
+  the old 40-question wizard; use `par config advanced` for that wizard.
+- Unit coverage for profile upsert/use/remove, Go session inference, short
+  summaries and picker parsing; real pty QA for both CLI and TUI connect.
+
 ## v0.20.1 — Resilient upgrade downloads (released 2026-12-13)
 
 - **`par upgrade` survives flaky links**: when the built-in download fails
