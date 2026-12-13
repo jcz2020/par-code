@@ -543,6 +543,43 @@ let select_provider (cfg : config) (name : string) : config =
                 ~api_key:"" ~api_base:None ~model:"" ~models:[])
              with name = name })
 
+(* v0.20.2: profile mutations shared by `par connect`, the config menu and
+   the TUI /connect flow. All of them leave [providers] authoritative and
+   mirror the active profile into the legacy top-level fields. *)
+let upsert_profile (cfg : config) (p : Par_code_providers.profile) : config =
+  (* Start from stored profiles, not the synthesized legacy view: connecting a
+     provider on a fresh setup must not keep a ghost default profile. *)
+  sync_active
+    { cfg with providers = replace_profile (stored_profiles cfg) p;
+               provider = p.name }
+
+let use_profile (cfg : config) (name : string) : (config, string) result =
+  match Par_code_providers.find_profile (profiles cfg) name with
+  | Some p -> Ok (sync_active (select_provider cfg p.name))
+  | None -> Error (Printf.sprintf "unknown provider: %s" name)
+
+let remove_profile (cfg : config) (name : string) : (config, string) result =
+  let ps = stored_profiles cfg in
+  match Par_code_providers.find_profile ps name with
+  | None -> Error (Printf.sprintf "unknown provider: %s" name)
+  | Some p ->
+    let remaining =
+      List.filter
+        (fun (q : Par_code_providers.profile) ->
+           String.lowercase_ascii q.name <> String.lowercase_ascii p.name)
+        ps
+    in
+    if remaining = [] then Error "cannot remove the only provider profile"
+    else begin
+      let active =
+        if String.lowercase_ascii cfg.provider
+           = String.lowercase_ascii p.name
+        then (List.hd remaining).name
+        else cfg.provider
+      in
+      Ok (sync_active { cfg with providers = remaining; provider = active })
+    end
+
 (* Create or update a named profile. Explicit arguments win; otherwise values
    come from the existing profile, then the built-in preset. *)
 let with_profile (cfg : config) ~(name : string) ?api_base ?api_key ?model
@@ -597,12 +634,7 @@ let with_profile (cfg : config) ~(name : string) ?api_base ?api_key ?model
   let session_header =
     match existing with
     | Some p -> p.session_header
-    | None ->
-      (match preset with
-       | Some p when p.Par_code_providers.id = "opencode-go"
-                   || p.Par_code_providers.id = "opencode-go-anthropic" ->
-         Some "x-opencode-session"
-       | _ -> None)
+    | None -> Par_code_providers.infer_session_header ~id:canonical base
   in
   let p : Par_code_providers.profile =
     { name = canonical; api; api_base = base; api_key = key; models; model;
@@ -1059,6 +1091,46 @@ let update_field ~field ~value =
   let synced = sync_active updated in
   save synced;
   synced
+
+(* v0.20.2: short status for `par config show` and `par config`'s menu. The
+   full 40-field dump stays available behind `--all`/`show`. *)
+let summary_lines (cfg : config) : string list =
+  let active = active_profile cfg in
+  let key =
+    if active.api_key = "" then "<env or unset>" else "****"
+  in
+  let base =
+    match active.api_base with
+    | Some b -> mask_url b
+    | None -> "<default>"
+  in
+  let rows =
+    List.map
+      (fun (p : Par_code_providers.profile) ->
+         let mark =
+           if String.lowercase_ascii p.name
+              = String.lowercase_ascii active.name
+           then "*" else " "
+         in
+         Printf.sprintf "  %s %-16s %-9s %s%s" mark p.name
+           (Par_code_providers.string_of_api p.api)
+           (match p.api_base with Some b -> mask_url b | None -> "<default>")
+           (match p.session_header with
+            | Some h -> "  session=" ^ h
+            | None -> ""))
+      (profiles cfg)
+  in
+  [ Printf.sprintf "provider: %s" active.name;
+    Printf.sprintf "model:    %s" cfg.model;
+    Printf.sprintf "api_base: %s" base;
+    Printf.sprintf "api_key:  %s" key;
+    Printf.sprintf "providers: %d" (List.length (profiles cfg));
+    "" ] @ rows
+
+let show_summary ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
+  List.iter
+    (fun line -> Par_code_ui.render_line ui (Par_code_ui.text line))
+    (summary_lines cfg)
 
 let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
   let open Par_code_ui in

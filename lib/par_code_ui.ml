@@ -331,6 +331,28 @@ let read_line b ~prompt =
   | End_of_file -> None
   | Sys.Break -> exit 130
 
+(* v0.20.2: secrets must not echo. On a tty turn off ECHO for one line and
+   restore it even when reading raises; on a pipe just read the line. *)
+let read_secret b ~prompt =
+  render b prompt;
+  flush stdout;
+  let read () =
+    try Some (input_line stdin) with End_of_file -> None | Sys.Break -> exit 130
+  in
+  let line =
+    match Unix.tcgetattr Unix.stdin with
+    | tio ->
+      let hidden = { tio with Unix.c_echo = false } in
+      Unix.tcsetattr Unix.stdin Unix.TCSANOW hidden;
+      Fun.protect
+        ~finally:(fun () ->
+          Unix.tcsetattr Unix.stdin Unix.TCSANOW tio;
+          print_newline ())
+        read
+    | exception _ -> read ()
+  in
+  Option.map String.trim line
+
 let get_size b = size_of b
 let supports_color b = color_of b
 let close _ = ()

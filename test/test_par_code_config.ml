@@ -856,6 +856,86 @@ let test_model_config_for_profile () =
   Alcotest.(check (option string)) "base"
     (Some "https://api.minimaxi.com/v1") mc.Par.Types.api_base
 
+(* ── connect helpers (v0.20.2) ──────────────────────────────────────── *)
+
+let test_upsert_profile_activates () =
+  let p = Par_code_providers.profile_of_preset
+      (Option.get (Par_code_providers.find_preset "opencode-go")) in
+  let cfg = upsert_profile default p in
+  let active = active_profile cfg in
+  Alcotest.(check string) "active name" "opencode-go" active.name;
+  Alcotest.(check string) "top-level mirrors" "opencode-go" cfg.provider;
+  Alcotest.(check (option string)) "session header"
+    (Some "x-opencode-session") active.session_header;
+  Alcotest.(check (option string)) "base"
+    (Some "https://opencode.ai/inference/go/v1") active.api_base
+
+let test_use_profile_switches () =
+  let alpha = Par_code_providers.profile_of_preset
+      (Option.get (Par_code_providers.find_preset "groq")) in
+  let beta = Par_code_providers.profile_of_preset
+      (Option.get (Par_code_providers.find_preset "deepseek")) in
+  let cfg = upsert_profile (upsert_profile default alpha) beta in
+  (match use_profile cfg "groq" with
+   | Error e -> Alcotest.fail e
+   | Ok switched ->
+     Alcotest.(check string) "active switched" "groq" switched.provider;
+     Alcotest.(check string) "model follows profile"
+       (active_profile switched).model switched.model);
+  (match use_profile cfg "nope" with
+   | Ok _ -> Alcotest.fail "unknown profile must fail"
+   | Error _ -> ())
+
+let test_remove_profile_falls_back () =
+  let alpha = Par_code_providers.profile_of_preset
+      (Option.get (Par_code_providers.find_preset "groq")) in
+  let beta = Par_code_providers.profile_of_preset
+      (Option.get (Par_code_providers.find_preset "deepseek")) in
+  let cfg = upsert_profile (upsert_profile default alpha) beta in
+  (match remove_profile cfg "deepseek" with
+   | Error e -> Alcotest.fail e
+   | Ok removed ->
+     Alcotest.(check int) "one left" 1 (List.length removed.providers);
+     Alcotest.(check string) "falls back to remaining" "groq" removed.provider);
+  (match remove_profile cfg "missing" with
+   | Ok _ -> Alcotest.fail "unknown profile must fail"
+   | Error _ -> ());
+  (match remove_profile (upsert_profile default alpha) "groq" with
+   | Ok _ -> Alcotest.fail "the only profile must not be removed"
+   | Error _ -> ())
+
+let test_summary_hides_advanced () =
+  let p = Par_code_providers.profile_of_preset ~api_key:"sk-secret"
+      (Option.get (Par_code_providers.find_preset "opencode-go")) in
+  let cfg = upsert_profile { default with temperature = 0.42 } p in
+  let out = String.concat "\n" (summary_lines cfg) in
+  Alcotest.(check bool) "active provider" true (string_contains out "provider: opencode-go");
+  Alcotest.(check bool) "key masked" true (string_contains out "api_key:  ****");
+  Alcotest.(check bool) "no secret leaked" false (string_contains out "sk-secret");
+  Alcotest.(check bool) "no advanced fields" false (string_contains out "temperature");
+  Alcotest.(check bool) "profile table" true (string_contains out "session=x-opencode-session")
+
+let test_go_session_from_base () =
+  let p = Par_code_providers.legacy_profile ~provider:"opencode" ~api_key:"k"
+      ~api_base:(Some "https://opencode.ai/inference/go")
+      ~model:"m" ~models:[ "m" ] in
+  Alcotest.(check (option string)) "go base infers session"
+    (Some "x-opencode-session") p.session_header;
+  let plain = Par_code_providers.legacy_profile ~provider:"openai" ~api_key:"k"
+      ~api_base:(Some "https://api.openai.com/v1") ~model:"m" ~models:[ "m" ] in
+  Alcotest.(check (option string)) "other bases do not" None plain.session_header
+
+let test_connect_choices () =
+  let choices = Par_code_connect.provider_choices () in
+  Alcotest.(check bool) "presets listed" true (List.length choices > 0);
+  let count = List.length choices in
+  Alcotest.(check bool) "number selects index" true
+    (Par_code_connect.parse_choice ~count "2" = `Index 2);
+  Alcotest.(check bool) "out of range is a name" true
+    (Par_code_connect.parse_choice ~count "999" = `Name "999");
+  Alcotest.(check bool) "name is trimmed" true
+    (Par_code_connect.parse_choice ~count " groq " = `Name "groq")
+
 let () =
   Alcotest.run "par_code_config"
     [ "mask_api_key", [
@@ -965,5 +1045,13 @@ let () =
         Alcotest.test_case "update_api"               `Quick test_update_api_field;
         Alcotest.test_case "merge_provider"           `Quick test_merge_provider_uses_preset;
         Alcotest.test_case "model_config_for"         `Quick test_model_config_for_profile;
+      ];
+      "connect", [
+        Alcotest.test_case "upsert_activates"          `Quick test_upsert_profile_activates;
+        Alcotest.test_case "use_switches"              `Quick test_use_profile_switches;
+        Alcotest.test_case "remove_falls_back"         `Quick test_remove_profile_falls_back;
+        Alcotest.test_case "summary_hides_advanced"    `Quick test_summary_hides_advanced;
+        Alcotest.test_case "go_session_from_base"      `Quick test_go_session_from_base;
+        Alcotest.test_case "choices"                   `Quick test_connect_choices;
       ];
     ]

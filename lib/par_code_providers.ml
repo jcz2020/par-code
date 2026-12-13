@@ -137,21 +137,38 @@ let effective_api_key (p : profile) : string =
   | "" when p.api = Ollama -> "ollama"
   | key -> key
 
+let contains_sub hay needle =
+  let n = String.length needle in
+  let h = String.length hay in
+  let rec go i =
+    if i + n > h then false
+    else if String.sub hay i n = needle then true
+    else go (i + 1)
+  in
+  n = 0 || go 0
+
+(* OpenCode's Go gateway routes by a per-request session id. Accept the preset
+   id as well as a hand-entered base URL, so "opencode" + Go base does not
+   silently lose the header (v0.20.2 review feedback). *)
+let infer_session_header ?(id = "") (base : string option) : string option =
+  match String.lowercase_ascii id with
+  | "opencode-go" | "opencode-go-anthropic" -> Some "x-opencode-session"
+  | _ ->
+    (match base with
+     | Some b when contains_sub (String.lowercase_ascii b) "opencode.ai/inference/go" ->
+       Some "x-opencode-session"
+     | _ -> None)
+
 let profile_of_preset ?(api_key = "") ?model (preset : preset) : profile =
   let model =
     match model with
     | Some m when String.trim m <> "" -> m
     | _ -> (match preset.models with first :: _ -> first | [] -> "")
   in
-  (* Gateways that route by a per-request session id. Kept out of the preset
-     record so every preset stays a simple seed. *)
-  let session_header =
-    match preset.id with
-    | "opencode-go" | "opencode-go-anthropic" -> Some "x-opencode-session"
-    | _ -> None
-  in
+  let base = if preset.api_base = "" then None else Some preset.api_base in
+  let session_header = infer_session_header ~id:preset.id base in
   { name = preset.id; api = preset.api;
-    api_base = (if preset.api_base = "" then None else Some preset.api_base);
+    api_base = base;
     api_key; models = preset.models; model; headers = []; session_header }
 let legacy_profile ~provider ~api_key ~api_base ~model ~models : profile =
   let api = api_of_string provider in
@@ -162,7 +179,7 @@ let legacy_profile ~provider ~api_key ~api_base ~model ~models : profile =
     | s -> s
   in
   { name; api; api_base; api_key; models; model;
-    headers = []; session_header = None }
+    headers = []; session_header = infer_session_header ~id:name api_base }
 
 let find_profile (profiles : profile list) name =
   let name = String.lowercase_ascii (String.trim name) in

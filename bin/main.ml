@@ -129,7 +129,7 @@ let cmd_config_show () =
          (Printf.sprintf "Cannot read the configuration:\n%s" e)
      | None ->
        Par_code_ui.render_notice ui
-         "No config found. Run `par config` to create one.")
+         "No config found. Run `par connect` to add a provider.")
 
 let term_config_show =
   let open Term in
@@ -163,6 +163,54 @@ let term_config_set =
     $ Arg.(value & pos 1 (some string) None & info [] ~docv:"VALUE" ~doc:"Value to set")
 
 let info_config_set = Cmd.info "set" ~doc:"Set a config field (provider profiles included) or run the wizard"
+
+let cmd_connect_run () =
+  match Par_code_connect.run () with
+  | Ok () -> ()
+  | Error e ->
+    Par_code_ui.render_error ui e;
+    exit 1
+
+let cmd_connect_list () = Par_code_connect.list ()
+
+let cmd_connect_use name =
+  match Par_code_connect.use name with
+  | Ok () -> ()
+  | Error e ->
+    Par_code_ui.render_error ui e;
+    exit 1
+
+let cmd_connect_remove name =
+  match Par_code_connect.remove name with
+  | Ok () -> ()
+  | Error e ->
+    Par_code_ui.render_error ui e;
+    exit 1
+
+let term_connect_run =
+  let open Term in
+  const (fun () -> cmd_connect_run ()) $ const ()
+
+let term_connect_list =
+  let open Term in
+  const (fun () -> cmd_connect_list ()) $ const ()
+
+let term_connect_use =
+  let open Term in
+  const cmd_connect_use
+  $ Arg.(value & pos 0 string "" & info [] ~docv:"NAME" ~doc:"Provider profile to activate")
+
+let term_connect_remove =
+  let open Term in
+  const cmd_connect_remove
+  $ Arg.(value & pos 0 string "" & info [] ~docv:"NAME" ~doc:"Provider profile to remove")
+
+let cmd_connect_group =
+  Cmd.group ~default:term_connect_run
+    (Cmd.info "connect" ~doc:"Connect a model provider (picker, masked key, defaults)")
+    [ Cmd.v (Cmd.info "list" ~doc:"List connected providers") term_connect_list;
+      Cmd.v (Cmd.info "use" ~doc:"Activate a provider profile") term_connect_use;
+      Cmd.v (Cmd.info "remove" ~doc:"Remove a provider profile") term_connect_remove; ]
 
 let cmd_config_group =
   Cmd.group ~default:term_config_set
@@ -820,8 +868,9 @@ let cmd_session =
 let cmd =
   Cmd.group ~default:term_chat
     (Cmd.info "par" ~version:Par_code_version.version_info
-       ~doc:"Interactive coding agent built on the PAR SDK — run 'par' to start the REPL, 'par config' to configure, 'par ask \"question\"' for one-shot")
-    [ cmd_config_group;
+       ~doc:"Interactive coding agent built on the PAR SDK — run 'par' to start the REPL, 'par connect' to add a provider, 'par ask \"question\"' for one-shot")
+    [ cmd_connect_group;
+      cmd_config_group;
       Cmd.v info_ask term_ask;
       Cmd.v info_upgrade term_upgrade;
       Cmd.v info_update term_upgrade;

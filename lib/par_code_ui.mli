@@ -166,6 +166,10 @@ val render_line : backend -> image -> unit
     reading stdin.  Returns [None] on EOF. *)
 val read_line : backend -> prompt:image -> string option
 
+(** Like [read_line], but disables terminal echo for the line when stdin is a
+    tty (API keys). A newline is printed after the hidden input. *)
+val read_secret : backend -> prompt:image -> string option
+
 (** Terminal size [(columns, rows)].  Falls back to [(80, 24)] if
     detection fails. *)
 val get_size : backend -> int * int

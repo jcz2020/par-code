@@ -30,6 +30,7 @@ type preset = {
 val presets : preset list
 val find_preset : string -> preset option
 val effective_api_key : profile -> string
+val infer_session_header : ?id:string -> string option -> string option
 val profile_of_preset : ?api_key:string -> ?model:string -> preset -> profile
 
 val legacy_profile :
