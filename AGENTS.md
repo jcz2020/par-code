@@ -12,9 +12,9 @@ par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，ag
 
 ```
 par-code/
-├── bin/              # Cmdliner CLI：main.ml 739 行，36 flag → bin/AGENTS.md
-├── lib/              # 43 .ml + 27 .mli，~17k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
-├── test/             # Alcotest 37 exe / 730 用例 → test/AGENTS.md
+├── bin/              # Cmdliner CLI：main.ml 1003 行，36 flag → bin/AGENTS.md
+├── lib/              # 44 .ml + 28 .mli，~18k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
+├── test/             # Alcotest 38 exe / 738 用例 → test/AGENTS.md
 │   └── integration/  # 20 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
@@ -46,17 +46,18 @@ par-code/
 |---|---|---|---|---|
 | `Par_code_ui` | module | `lib/par_code_ui.ml` | 483 | 渲染内核：抽象层 + 表格 / 成本 / 工具行 |
 | `Par_code_memory` | module | `lib/par_code_memory.ml` | 153 | 记忆层（SQLite WAL + FTS5/vec0） |
-| `Par_code_config` | module | `lib/par_code_config.ml` | 132 | 配置加载 / 合并（805 行） |
+| `Par_code_config` | module | `lib/par_code_config.ml` | 132 | 配置加载 / 合并（1216 行） |
 | `Par_code_mode` | module | `lib/par_code_mode.ml` | 124 | Plan/Build 模式状态 |
 | `Par_code_ui_markdown` | module | `lib/par_code_ui_markdown.ml` | 120 | streaming markdown→ANSI 状态机；`has_pending` 供工具行前刷半行 |
 | `Par_code_goal` | module | `lib/par_code_goal.ml` | 77 | 持久 goal 状态 |
 | `Par_code_plan_tools` | module | `lib/par_code_plan_tools.ml` | 73 | plan 工具族 |
-| `Par_code_screen` | module | `lib/par_code_screen.ml` | 63 | 全屏 TUI，2291 行，全库最大文件 |
+| `Par_code_screen` | module | `lib/par_code_screen.ml` | 63 | 全屏 TUI，4392 行，全库最大文件 |
+| `Par_code_recovery` | module | `lib/par_code_recovery.ml` | 新 | 中断恢复 banner、动作命令与 discard 结果归并 |
 | `Par_code_checkpoint` | module | `lib/par_code_checkpoint.ml` | 63 | 长会话连续性；手动 /checkpoint 不触发提取 |
 | `Par_code_setup.setup_runtime` | val | `lib/par_code_setup.ml` | 每个子命令 | Runtime 引导，全库汇聚点 |
-| `Par_code_repl.run` / `run_single_shot` | val | `lib/par_code_repl.ml` | 8（+~20 内部依赖） | REPL 循环 / `par ask`；1842 行的 hub |
+| `Par_code_repl.run` / `run_single_shot` | val | `lib/par_code_repl.ml` | 8（+~20 内部依赖） | REPL 循环 / `par ask`；2804 行的 hub |
 
-\* 外部引用为 lib/bin/test 中 `Module.` 限定引用的实测计数，签名变更按此排爆炸半径。公共面：27 个 `.mli`；其余模块未封装，bin 直接依赖其表面，改它们等于改 bin。
+\* 外部引用为 lib/bin/test 中 `Module.` 限定引用的实测计数，签名变更按此排爆炸半径。公共面：28 个 `.mli`；其余模块未封装，bin 直接依赖其表面，改它们等于改 bin。
 
 ## CONVENTIONS
 
@@ -96,7 +97,7 @@ par-code/
 ```sh
 make dev-deps     # 安装 opam 依赖（par --deps-only --with-test；pin 用 #5 的 tag，不钉 tip）
 dune build        # = make build；重新生成 par_code.opam + lib/par_code_version.ml
-dune runtest      # = make test；37 个 Alcotest exe / 730 用例
+dune runtest      # = make test；38 个 Alcotest exe / 738 用例
 bash test/integration/run.sh    # e2e；tmux 可选（缺失 = SKIP = pass）；仅 Linux
 dune exec -- par --version; dune exec -- par; dune exec -- par ask "…"
 scripts/build-macos.sh [ver]    # dylib bundle + install_name/RPATH 重写（有意不签名）
@@ -114,4 +115,4 @@ docker build --build-arg VERSION=… -f scripts/docker/linux-bundle.Dockerfile -
 - CI 失败后重发：fix → push main → 删旧 tag → 建新 tag → push tag；release.yml `cancel-in-progress: false`
 - 本机可验证：Termux 自身没有 OCaml，但 Ubuntu proot 里有 `~/.opam/5.4.0`（OCaml 5.4.0 + dune 3.24.2）和现成脚本 `~/par-code-build.sh` / `~/par-code-test.sh`；把脚本**路径**交给 `proot-distro login ubuntu -- /bin/bash <script>`（不要用 `bash -lc` 内联，`$()` 会被外层展开）。作者 Linux 主机的 switch 是 `/root/dev/PAR`（OCaml 5.4.1）
 - 子目录知识库：`lib/`、`bin/`、`test/`、`test/integration/`——细节在彼处，本文件不重复；`scripts/`、`docs/` 无子文件（分数不足），跨切面规则只在本文件
-- 超 800 行限额的文件：`screen` 2291、`repl` 1842、`ui` 1123、`setup` 960、`config` 805、`bin/main.ml` 739——新增功能优先拆模块，勿继续堆行
+- 超 800 行限额的文件：`screen` 4392、`repl` 2804、`ui` 1283、`config` 1216、`upgrade` 1041、`setup` 1021——新增功能优先拆模块，勿继续堆行

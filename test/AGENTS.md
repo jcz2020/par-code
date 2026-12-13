@@ -1,8 +1,8 @@
 # test/ — Alcotest unit suite
 
-**Score 12** — 39 files (37 `test_*.ml` + `dune` + this file), ~8.9k LOC OCaml, 730 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
+**Score 12** — 40 files (38 `test_*.ml` + `dune` + this file), ~9k LOC OCaml, 738 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
 
-One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 730 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
+One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 738 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
 
 ## WHERE TO LOOK
 
@@ -17,10 +17,11 @@ One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_cod
 | Mock runtime (no LLM) | `test_par_code_setup.ml` — `Eio_mock.Backend.run`, `:memory:` persistence, consumes the production `Par_code_setup.planner_tool_names` |
 | TUI / input regressions | `test_par_code_screen.ml` (CJK wrap, scroll, split mouse tail never becomes typed text), `_selection.ml` (span algebra), `_ui_prompt.ml` |
 | Newer plumbing suites | `_edit_preview.ml` (diff/approval body), `_tool_summary.ml`, `_flow.ml`, `_permissions.ml`, `_payload_dump.ml` (uncreatable dump dir must never raise) |
+| Recovery UX | `test_par_code_recovery.ml` — banner spans, compact rendering, action commands, discard partial failure |
 
 ## CONVENTIONS
 
-- `test/dune` lists all 37 executables in ONE explicit `(tests (names …))` stanza — a new file requires editing `dune`; nothing is auto-discovered. Libraries are fixed to `par_code alcotest eio.mock eio_main`.
+- `test/dune` lists all 38 executables in ONE explicit `(tests (names …))` stanza — a new file requires editing `dune`; nothing is auto-discovered. Libraries are fixed to `par_code alcotest eio.mock eio_main`.
 - No `.mli`, no shared helper module: the temp-dir idiom is copy-pasted per file (`Filename.temp_file` → `Sys.remove` → `Unix.mkdir` → body wrapped in `Fun.protect ~finally:(fun () -> Sys.chdir old)`).
 - `Sys.chdir` into a temp dir IS the isolation mechanism for workspace-scoped code (`.par/`, `.par/plans/`, `.par/approvals.json`).
 - Suite labels are inconsistent by design (`par_code_*` majority, but also `par`, `payload`, `par_memory`, `par_checkpoint`, `par_git_tools`, `par_plan_tools`, `par_session`, `par_setup`, `par_screen`, `par_selection`, `par_progress`, `par_tool_summary`, `par_edit_preview`, `par_payload_dump`) — do not rename piecemeal.

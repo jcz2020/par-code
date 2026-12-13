@@ -127,7 +127,11 @@ touched, and open threads. When the conversation approaches
 `context_budget_tokens`, older turns are replaced by the latest checkpoint
 summary instead of being cut off mid-sentence. `/checkpoints` lists them,
 `/checkpoint` forces one, and `/resume` continues a run that a crash
-interrupted.
+interrupted. When a recovery point exists, the composer shows an actionable
+`Recovery` strip: click Continue, Discard, or Hide, or use Shift+R / Shift+D /
+Shift+H / Esc with an empty prompt. Discard asks for confirmation and only
+drops runs whose checkpoint was removed successfully. Restore-only and
+checkpoint-safe cancellation are waiting on PAR #49.
 
 ### Plan mode
 
@@ -344,7 +348,7 @@ Inside the interface:
 | `/plan`, `/build` | Read-only planning mode · full tool access |
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |
 | `/checkpoints`, `/checkpoint` | List · force a session checkpoint |
-| `/resume` | Continue an interrupted run (`discard` to drop) |
+| `/resume` | Continue or discard an interrupted run (`discard` confirms) |
 | `/undo [n]`, `/snapshots` | Roll the workspace back · list snapshots |
 | `/skills`, `/distill` | List user skills · turn a workflow into one |
 | `/flow run\|status\|cancel\|resume` | Run file-defined workflows |

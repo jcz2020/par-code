@@ -1168,7 +1168,7 @@ let commands : (string * string) list =
     ("/max", "Best-of-N: run N candidate answers, keep the best (on|off|2-5)");
     ("/skills", "List custom skills (reload: /skills reload)");
     ("/distill", "Turn a repeated workflow into a skill (--id/--user/--force)");
-    ("/resume", "Continue an interrupted run (/resume <id> | /resume discard)");
+    ("/resume", "Continue or discard an interrupted run (/resume <id> | discard)");
     ("/flow", "Run a file-defined workflow (/flow run|status|cancel|resume)");
     ("/mcp", "List the MCP servers and the tools they expose");
     ("/undo", "Restore the workspace to an earlier snapshot (/undo [n])");

@@ -184,6 +184,13 @@ type file_scan = {
   mutable fs_done : bool;
 }
 
+type recovery_hit = {
+  rh_row : int;
+  rh_start : int;
+  rh_end : int;
+  rh_action : Par_code_recovery.action;
+}
+
 type t = {
   term : Notty_unix.Term.t;
   (* Oldest first. A turn's tool lines travel as one foldable entry so Ctrl-O
@@ -304,6 +311,14 @@ type t = {
   (* v0.15: a live "working" line while the model runs; set from the REPL's
      ticker fiber so the frame keeps moving when no chunks arrive. *)
   mutable busy : string;
+  (* Recovery can wait on a large model request without a safe cancellation
+     primitive. Keep the spinner, but do not promise Esc can stop it. *)
+  mutable busy_interruptible : bool;
+  (* A resize-stable recovery prompt. The frame derives compact/full text and
+     click hitboxes from the current width. *)
+  mutable recovery_orphans : (string * string) list;
+  mutable recovery_restore_available : bool;
+  mutable recovery_hits : recovery_hit list;
   (* v0.15.1: slash-command menu while the input starts with a command. *)
   mutable menu : (string * string) list;
   mutable menu_index : int;
@@ -427,6 +442,10 @@ let create_with_term (term : Notty_unix.Term.t) : t =
     cancel_requested = false;
     picker = None;
     busy = "";
+    busy_interruptible = true;
+    recovery_orphans = [];
+    recovery_restore_available = false;
+    recovery_hits = [];
     menu = [];
     menu_index = 0;
     files = None;
@@ -765,13 +784,14 @@ let placeholder_text ~(lead_w : int) ~(width : int) : string =
 
 (** v0.15.7: the right edge of the status bar. A modal owns Esc, so the turn
     hint must not promise that Esc interrupts the run. *)
-let status_right_hint ~modal_open ~busy ~turn_active ~has_input ~left_w ~width =
+let status_right_hint ~interruptible ~modal_open ~busy ~turn_active
+    ~has_input ~left_w ~width =
   let rec pick = function
     | [] -> ""
     | s :: tl -> if left_w + text_width s + 2 <= width then s else pick tl
   in
   if modal_open then pick [ "esc deny \xc2\xb7 ctrl-c cancel "; "esc deny " ]
-  else if busy = "" then ""
+  else if busy = "" || not interruptible then ""
   else
     let wanted =
       if turn_active && has_input then
@@ -1589,6 +1609,28 @@ let set_composer_label (t : t) (s : string) = t.composer_label <- s
 
 (** A transient line shown before the status text while a turn runs. *)
 let set_busy (t : t) (s : string) = t.busy <- s
+
+let set_busy_interruptible (t : t) (on : bool) =
+  t.busy_interruptible <- on
+
+let clear_recovery_banner (t : t) =
+  t.recovery_orphans <- [];
+  t.recovery_hits <- []
+
+let set_recovery_orphans (t : t) ~restore_available orphans =
+  t.recovery_orphans <- orphans;
+  t.recovery_restore_available <- restore_available;
+  t.recovery_hits <- []
+
+let submit_recovery_action (t : t) (action : Par_code_recovery.action) =
+  match Par_code_recovery.action_command action with
+  | None -> clear_recovery_banner t
+  | Some command when t.input = "" ->
+    t.submitted <- Some command;
+    t.cursor <- 0;
+    t.editing <- false;
+    t.skip_history_once <- true
+  | Some _ -> ()
 
 (** v0.15.7: Ctrl-C inside a modal asks the running turn to stop after
     denying the modal's step. The REPL ticker consumes the flag. *)
@@ -2654,12 +2696,18 @@ let frame (t : t) : Notty.image =
      is handed out in order: input and status always, then header, composer,
      menu, and whatever is left is the body. *)
   let menu_wanted = min 6 (List.length t.menu) in
-  let queue_wanted =
+  let queued_wanted =
     match t.queued with
     | [] -> 0
     | [ _ ] -> 2
     | _ -> 3
   in
+  let recovery_banner =
+    Par_code_recovery.banner ~width:w ~orphans:t.recovery_orphans
+      ~restore_available:t.recovery_restore_available
+  in
+  let recovery_wanted = match recovery_banner with Some _ -> 1 | None -> 0 in
+  let queue_wanted = recovery_wanted + queued_wanted in
   let header_h, composer_h, queue_h, menu_h, body_h =
     layout_heights ~height:h ~input_h
       ~header_wanted:(t.header <> "")
@@ -2701,7 +2749,26 @@ let frame (t : t) : Notty.image =
   (* v0.15.6: prompts queued during a turn get a dock of their own above the
      composer. Two are shown in full, the rest as a count; Ctrl-U withdraws the
      newest before it is delivered. *)
-  let queue_rows =
+  let queue_start = header_h + body_h + composer_h + menu_h in
+  let recovery_rows =
+    match recovery_banner with
+    | None -> []
+    | Some banner ->
+      t.recovery_hits <-
+        if queue_h < 1 then []
+        else
+          List.map
+            (fun (span : Par_code_recovery.action_span) ->
+              { rh_row = queue_start;
+                rh_start = span.start_col;
+                rh_end = span.end_col;
+                rh_action = span.action })
+            banner.spans;
+      [ I.hsnap ~align:`Left w
+          (I.string A.(fg yellow ++ st bold) (sanitize_text banner.text)) ]
+  in
+  if recovery_banner = None then t.recovery_hits <- [];
+  let queued_rows =
     match t.queued with
     | [] -> []
     | msgs ->
@@ -2724,7 +2791,9 @@ let frame (t : t) : Notty.image =
               (I.string A.(fg lightblack)
                  (sanitize_text "   Ctrl-U withdraws the newest")) ]
   in
-  let queue_rows = List.filteri (fun i _ -> i < queue_h) queue_rows in
+  let queue_rows =
+    List.filteri (fun i _ -> i < queue_h) (recovery_rows @ queued_rows)
+  in
   (* v0.15.4: a drag keeps adding to [scroll]; without a ceiling, scrolling
      past the top left a large value behind and the next drag down appeared
      stuck. Clamp before drawing. *)
@@ -2898,7 +2967,8 @@ let frame (t : t) : Notty.image =
     let left_w = text_width left in
     (* A long bar wins: the hint is dropped rather than clipping the facts. *)
     let right =
-      status_right_hint ~modal_open:(t.modal <> None) ~busy:t.busy
+      status_right_hint ~interruptible:t.busy_interruptible
+        ~modal_open:(t.modal <> None) ~busy:t.busy
         ~turn_active:t.turn_active ~has_input:(String.trim t.input <> "")
         ~left_w ~width:w
     in
@@ -3305,7 +3375,37 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
   | None, Some _ -> search_handle t k ~ctrl
   | None, None ->
   let ascii = match k with `ASCII c -> Some c | _ -> None in
-  if t.csi_drop then begin
+  let recovery_key =
+    if t.recovery_orphans = [] || t.input <> "" then None
+    else
+      match k, mods with
+      | `ASCII 'R', _ -> Some Par_code_recovery.Continue
+      | `ASCII 'r', mods when List.mem `Shift mods ->
+        Some Par_code_recovery.Continue
+      | `ASCII 'O', _ -> Some Par_code_recovery.Restore_only
+      | `ASCII 'o', mods when List.mem `Shift mods ->
+        Some Par_code_recovery.Restore_only
+      | `ASCII 'D', _ -> Some Par_code_recovery.Discard
+      | `ASCII 'd', mods when List.mem `Shift mods ->
+        Some Par_code_recovery.Discard
+      | `ASCII 'H', _ -> Some Par_code_recovery.Hide
+      | `ASCII 'h', mods when List.mem `Shift mods ->
+        Some Par_code_recovery.Hide
+      | _ -> None
+  in
+  if
+    match recovery_key with
+    | Some Par_code_recovery.Restore_only ->
+      if t.recovery_restore_available then begin
+        submit_recovery_action t Par_code_recovery.Restore_only;
+        true
+      end else false
+    | Some action ->
+      submit_recovery_action t action;
+      true
+    | None -> false
+  then ()
+  else if t.csi_drop then begin
     (* Dropping the tail of a split escape sequence (a mouse report arrives as
        ESC + "[<65;83;39M" when the terminal writes it in pieces). *)
     (match ascii with
@@ -3329,10 +3429,13 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
        t.csi_drop <- true
      | Some _, _ ->
        t.escape_at <- None;
+       let input_was_empty = t.input = "" in
        if t.editing then begin
          t.input <- "";
          t.cursor <- 0
-       end
+       end;
+       if t.recovery_orphans <> [] && input_was_empty then
+         clear_recovery_banner t
      | None, _ -> ());
   if not t.csi_drop then
   if t.editing || t.turn_active then
@@ -3784,26 +3887,34 @@ let click_block (t : t) ~(set_expanded : bool -> unit) (b : tool_block)
     | None -> set_expanded true
 
 let handle_click (t : t) ((x, y) : int * int) =
-  match t.view with
-  | Some (_, top, height) when y >= top && y < top + height ->
-    (match body_point t (x, y) with
-     (* The rightmost column is the scroll bar, not content. *)
-     | Some (line, col) when col < content_cols t ->
-       (match click_target t line with
-        | `Tools (b, off) ->
-          click_block t
-            ~set_expanded:(fun v -> b.bx_expanded <- v; touch_block b;
-                                   invalidate_heights t)
-            b off
-        | `Capped c ->
-          toggle_capped c;
-          invalidate_heights t
-        | `Pending off ->
-          let pb = pending_block t in
-          click_block t ~set_expanded:(fun v -> t.pending_expanded <- v) pb off
-        | `None -> ())
-     | _ -> ())
-  | _ -> ()
+  match
+    List.find_opt
+      (fun hit ->
+        hit.rh_row = y && x >= hit.rh_start && x < hit.rh_end)
+      t.recovery_hits
+  with
+  | Some hit -> submit_recovery_action t hit.rh_action
+  | None ->
+    match t.view with
+    | Some (_, top, height) when y >= top && y < top + height ->
+      (match body_point t (x, y) with
+       (* The rightmost column is the scroll bar, not content. *)
+       | Some (line, col) when col < content_cols t ->
+         (match click_target t line with
+          | `Tools (b, off) ->
+            click_block t
+              ~set_expanded:(fun v -> b.bx_expanded <- v; touch_block b;
+                                     invalidate_heights t)
+              b off
+          | `Capped c ->
+            toggle_capped c;
+            invalidate_heights t
+          | `Pending off ->
+            let pb = pending_block t in
+            click_block t ~set_expanded:(fun v -> t.pending_expanded <- v) pb off
+          | `None -> ())
+       | _ -> ())
+    | _ -> ()
 
 let handle_mouse (t : t) (m : Notty.Unescape.mouse) =
   let ui =
@@ -4087,6 +4198,18 @@ let pump (t : t) ~(tick : t -> unit) =
       finish_paste t
      with Unix.Unix_error (Unix.EINTR, _, _) -> ())
   done;
+  (match t.escape_at with
+   | Some at when Unix.gettimeofday () -. at >= 0.12 ->
+     t.escape_at <- None;
+     let input_was_empty = t.input = "" in
+     if t.editing then begin
+       t.input <- "";
+       t.cursor <- 0
+     end;
+     if t.recovery_orphans <> [] && input_was_empty then
+       clear_recovery_banner t;
+     changed := true
+   | _ -> ());
   if t.running then begin
     if pump_file_index t ~budget:200 then changed := true;
     tick t;

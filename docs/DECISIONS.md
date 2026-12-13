@@ -4204,3 +4204,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: 新增 `lib/par_code_model_cache.ml|.mli`；`lib/par_code_providers.ml|.mli` 增加单 profile listing；`lib/par_code_connect.ml|.mli`、`lib/par_code_repl.ml`、`bin/main.ml` 接入；集成 harness 默认 `PAR_NO_MODEL_REFRESH=1`。不改变 `config.json` schema，缓存不含密钥；无 DB/schema 变更。
 
 **回退方式**: 回退本批提交即可恢复手输模型；`models-cache.json` 可删除，配置仍能加载。若只想关闭后台请求，设 `PAR_NO_MODEL_REFRESH=1`，不改缓存/配置格式。
+
+## [2026-12-14] 中断恢复 UX：宿主可操作性先修，恢复语义缺口回到 PAR
+
+**Tag**: Product / UX / PAR boundary
+
+**变更前**: 启动 warning 只是 transcript 文本，用户必须记住 `/resume discard`；discard 在部分删除失败时仍清空 host orphan 列表；`/resume` 同步调用 `Runtime.recover_invoke`，没有 progress ticker、工具事件、标准取消或阶段反馈。SDK 只暴露 `(invoke_id, agent_id)`，没有稳定更新时间、inspect、原子的 Runtime-aware discard、restore-only，且取消恢复会删除 checkpoint。
+
+**变更后**: par-code 先实现当前 SDK 能保证的部分：可点击/快捷键操作的 recovery action strip、会话内 Hide、带确认的 discard、部分失败保留、多个 orphan 的 picker，以及 Continue 的进度/工具事件和标准回合收尾。更深的能力不在宿主侧绕过 checkpoint；按 PAR 边界提交 issue，等上游提供 orphan 元数据、`inspect_orphaned_invoke`、`restore_orphaned_invoke`、`discard_orphaned_invoke` 与 `recover_invoke` 的 keep-on-cancel 后，再接入 Restore only 和可暂停恢复。
+
+**原因**: 本地读取一个数百 KB checkpoint 只需几十毫秒，慢的主体是恢复后重新请求大上下文模型；只有把“恢复会话”和“继续执行任务”拆开，才能同时解决慢与不可控。直接操作 SQLite 或抛异常模拟取消会让 Runtime orphan/lease 与数据库分叉，掩盖 PAR 的真实能力缺口，违反项目作为验证案例的边界。
+
+**影响范围**: `lib/par_code_recovery.ml|.mli`（新）、`lib/par_code_repl.ml`、`lib/par_code_screen.ml|.mli`、`test/dune`、`test/test_par_code_recovery.ml`（新）、`test/test_par_code_repl.ml`、README/CHANGES/AGENTS；同时向 `jcz2020/par` 提交恢复元数据/原子清理与 restore-only/keep-on-cancel 两个 issue。无 DB schema 或配置格式变更。
+
+**回退方式**: 删除 recovery action strip 的启动接线并恢复旧 `resume_hint` warning；新模块和测试可整体移除，checkpoint 数据格式不受影响。PAR issue 保持为跟踪记录，不需要回滚外部仓库。

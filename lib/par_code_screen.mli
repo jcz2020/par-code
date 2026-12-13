@@ -268,7 +268,19 @@ val queued_count : t -> int
 val set_busy : t -> string -> unit(** Transient text (a spinner, elapsed time) shown before the status line while
     a turn runs. Empty clears it. *)
 
+val set_busy_interruptible : t -> bool -> unit
+(** Whether the status bar may promise Esc can interrupt the active busy work.
+    Recovery uses [false] until PAR can preserve its checkpoint on cancellation. *)
+
+val set_recovery_orphans :
+  t -> restore_available:bool -> (string * string) list -> unit
+(** Replace the actionable recovery banner. The frame chooses a full or compact
+    rendering for the current terminal width. *)
+
+val clear_recovery_banner : t -> unit
+
 val status_right_hint :
+  interruptible:bool ->
   modal_open:bool ->
   busy:string ->
   turn_active:bool ->
@@ -277,7 +289,8 @@ val status_right_hint :
   width:int ->
   string
 (** The right edge of the status bar. A modal owns Esc, so it shows a deny hint
-    instead of the turn's interrupt hint. *)
+    instead of the turn's interrupt hint. [interruptible:false] suppresses the
+    hint entirely for work that has no safe cancellation primitive. *)
 
 val take_cancel_request : t -> bool
 (** True once after Ctrl-C was pressed inside a modal during a turn; the REPL
