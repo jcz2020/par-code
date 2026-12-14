@@ -14,7 +14,7 @@ par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，ag
 par-code/
 ├── bin/              # Cmdliner CLI：main.ml 1003 行，36 flag → bin/AGENTS.md
 ├── lib/              # 44 .ml + 28 .mli，~18k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
-├── test/             # Alcotest 38 exe / 738 用例 → test/AGENTS.md
+├── test/             # Alcotest 38 exe / 740 用例 → test/AGENTS.md
 │   └── integration/  # 20 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
@@ -51,11 +51,11 @@ par-code/
 | `Par_code_ui_markdown` | module | `lib/par_code_ui_markdown.ml` | 120 | streaming markdown→ANSI 状态机；`has_pending` 供工具行前刷半行 |
 | `Par_code_goal` | module | `lib/par_code_goal.ml` | 77 | 持久 goal 状态 |
 | `Par_code_plan_tools` | module | `lib/par_code_plan_tools.ml` | 73 | plan 工具族 |
-| `Par_code_screen` | module | `lib/par_code_screen.ml` | 63 | 全屏 TUI，4392 行，全库最大文件 |
+| `Par_code_screen` | module | `lib/par_code_screen.ml` | 63 | 全屏 TUI，4393 行，全库最大文件 |
 | `Par_code_recovery` | module | `lib/par_code_recovery.ml` | 新 | 中断恢复 banner、动作命令与 discard 结果归并 |
 | `Par_code_checkpoint` | module | `lib/par_code_checkpoint.ml` | 63 | 长会话连续性；手动 /checkpoint 不触发提取 |
 | `Par_code_setup.setup_runtime` | val | `lib/par_code_setup.ml` | 每个子命令 | Runtime 引导，全库汇聚点 |
-| `Par_code_repl.run` / `run_single_shot` | val | `lib/par_code_repl.ml` | 8（+~20 内部依赖） | REPL 循环 / `par ask`；2804 行的 hub |
+| `Par_code_repl.run` / `run_single_shot` | val | `lib/par_code_repl.ml` | 8（+~20 内部依赖） | REPL 循环 / `par ask`；2956 行的 hub |
 
 \* 外部引用为 lib/bin/test 中 `Module.` 限定引用的实测计数，签名变更按此排爆炸半径。公共面：28 个 `.mli`；其余模块未封装，bin 直接依赖其表面，改它们等于改 bin。
 
@@ -70,7 +70,7 @@ par-code/
 - bash approval 三类：`ask` / `auto_project` / `always`；`ask` 下只有 inspection 命令且路径全部在项目内才自动放行，项目外/敏感/未解析、`find -exec/-delete`、`env`、shell `-c` 必问；`a` 只保存完整命令，历史通配 pattern 忽略；goal 活跃时 `ask` 自动升级 `auto_project`；持久化在 `.par/approvals.json`
 - v0.20.2 配置入口分层：默认只用 `par connect` / TUI `/connect`（预设列表、密钥不回显且不入历史、提供商 `/models` 列表选择默认模型、保存即激活）；`par config` 是短摘要+菜单，tuning 字段只在 `par config advanced`，`par config show --all` 才输出全量；`par config set` 保持脚本可用。旧配置无需迁移，`providers` 仍是权威。模型目录缓存在 `~/.par/models-cache.json`，交互启动由 detached child 后台刷新（`PAR_NO_MODEL_REFRESH=1` 关闭）。
 - 会话检索归 PAR SDK：`Runtime.search_conversation_history` + `Runtime.reindex_conversation_search`（消息按 `conversation_messages` 行存储，索引在保存事务里维护）；宿主侧不要再建 `conversations` 上的 FTS 或自己注册 `search_history` 工具
-- PAR SDK 依赖 `0.20.0-beta.20261213`；tag 固定 6 处（4 处硬编码 + 2 个读取方）：`dune-project:34` 地板 + `ci.yml:45` + `release.yml` 两处（Linux/macOS pin）+ `docker/linux-bundle.Dockerfile:100` + `install.sh:409` / `build-macos.sh:134` 从 dune-project 解析；linenoise ≥ 1.3 为 bundled-C 依赖（UTF-8 REPL 输入）
+- PAR SDK 依赖 `0.21.0-beta.20261214`；tag 固定 6 处（4 处硬编码 + 2 个读取方）：`dune-project:34` 地板 + `ci.yml:45` + `release.yml` 两处（Linux/macOS pin）+ `docker/linux-bundle.Dockerfile:100` + `install.sh:409` / `build-macos.sh:134` 从 dune-project 解析；linenoise ≥ 1.3 为 bundled-C 依赖（UTF-8 REPL 输入）
 - 缩进：OCaml 2 空格、dune 1 空格（`.editorconfig`）
 - 历史记录 append-only：`CHANGES.md` 记"做了什么"、`DECISIONS.md` 记"为什么"，条目只追加不改写
 
@@ -88,7 +88,7 @@ par-code/
 2. **版本号不可自动 bump**：`dune-project` 的 `(version …)` 只在用户明确说"发布"时改；同步改 `test/test_par_code.ml:2` 断言；commit `dune build` 重新生成的 `par_code.opam`。
 3. **FTS5 必须从 amalgamation 编译**（`-DSQLITE_ENABLE_FTS5`），OS 包 sqlite3 不进 release binary。版本锁 `scripts/sqlite-amalgamation.version`（Linux Dockerfile 与 macOS 脚本共用同一版本号）；Dockerfile 提取版本只用 `grep -E '^[0-9]+'`，绝不用 `cat | tr -d`（注释行会被拼进去）。
 4. **并行 agent 禁止 git 写操作**（`stash` / `checkout -- .` / `revert` / `reset` / `clean`）；build 失败只修自己的文件，不动别人的；隔离验证用 `dune build` 的 `_build/`。违反会互相覆盖丢工作（v0.3.1 Wave 1 踩过）。
-5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project:34` 的 `(par (>= 0.20.0-beta.20261213))`；硬编码在 4 处（`.github/workflows/ci.yml:45` / `.github/workflows/release.yml` 两处 / `scripts/docker/linux-bundle.Dockerfile:100`）。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）；`release.yml` / Dockerfile 里的旧版本注释只是 cosmetic，不参与 pin。
+5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project:34` 的 `(par (>= 0.21.0-beta.20261214))`；硬编码在 4 处（`.github/workflows/ci.yml:45` / `.github/workflows/release.yml` 两处 / `scripts/docker/linux-bundle.Dockerfile:100`）。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）；`release.yml` / Dockerfile 里的旧版本注释只是 cosmetic，不参与 pin。
 6. **披露规则**：committed 产物不得出现外部项目 / 公司名。
 7. `lib/par_code_version.ml` 由 dune 生成（gitignored），不可手编。
 
@@ -97,7 +97,7 @@ par-code/
 ```sh
 make dev-deps     # 安装 opam 依赖（par --deps-only --with-test；pin 用 #5 的 tag，不钉 tip）
 dune build        # = make build；重新生成 par_code.opam + lib/par_code_version.ml
-dune runtest      # = make test；38 个 Alcotest exe / 738 用例
+dune runtest      # = make test；38 个 Alcotest exe / 740 用例
 bash test/integration/run.sh    # e2e；tmux 可选（缺失 = SKIP = pass）；仅 Linux
 dune exec -- par --version; dune exec -- par; dune exec -- par ask "…"
 scripts/build-macos.sh [ver]    # dylib bundle + install_name/RPATH 重写（有意不签名）
@@ -115,4 +115,4 @@ docker build --build-arg VERSION=… -f scripts/docker/linux-bundle.Dockerfile -
 - CI 失败后重发：fix → push main → 删旧 tag → 建新 tag → push tag；release.yml `cancel-in-progress: false`
 - 本机可验证：Termux 自身没有 OCaml，但 Ubuntu proot 里有 `~/.opam/5.4.0`（OCaml 5.4.0 + dune 3.24.2）和现成脚本 `~/par-code-build.sh` / `~/par-code-test.sh`；把脚本**路径**交给 `proot-distro login ubuntu -- /bin/bash <script>`（不要用 `bash -lc` 内联，`$()` 会被外层展开）。作者 Linux 主机的 switch 是 `/root/dev/PAR`（OCaml 5.4.1）
 - 子目录知识库：`lib/`、`bin/`、`test/`、`test/integration/`——细节在彼处，本文件不重复；`scripts/`、`docs/` 无子文件（分数不足），跨切面规则只在本文件
-- 超 800 行限额的文件：`screen` 4392、`repl` 2804、`ui` 1283、`config` 1216、`upgrade` 1041、`setup` 1021——新增功能优先拆模块，勿继续堆行
+- 超 800 行限额的文件：`screen` 4393、`repl` 2956、`ui` 1283、`config` 1216、`upgrade` 1041、`setup` 1021——新增功能优先拆模块，勿继续堆行

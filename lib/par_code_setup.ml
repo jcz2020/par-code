@@ -66,12 +66,6 @@ let error_to_string (e : Types.error_category) =
 
 let ensure_rng () = Mirage_crypto_rng_unix.use_default ()
 
-(* v0.10.0 W4: [Runtime] exposes [list_orphaned_invokes] and [recover_invoke],
-   but no way to drop a checkpoint. The delete lives on the persistence service,
-   which is built here, so keep a handle for the REPL's [/resume discard]. *)
-let persistence_service : Types.persistence_service option ref = ref None
-let persistence () = !persistence_service
-
 (* The REPL needs a clock to pace a progress poller while [/flow run] blocks. *)
 let clock_ref : _ Eio.Time.clock option ref = ref None
 (* Eio capabilities only exist inside [setup_runtime]; the REPL's cooperative
@@ -163,6 +157,10 @@ let make_persistence_service (cfg : Par_code_config.config) =
         Sqlite_persistence.list_invoke_checkpoints t);
       delete_invoke_checkpoint_fn = (fun id ->
         Sqlite_persistence.delete_invoke_checkpoint t id);
+      delete_invoke_state_fn =
+        (fun ~invoke_id ?approval_run_id ?lease_owner () ->
+          Sqlite_persistence.delete_invoke_state t ~invoke_id ?approval_run_id
+            ?lease_owner ());
       claim_invoke_lease_fn = (fun ~invoke_id ~owner ~pid ~ttl ->
         Sqlite_persistence.claim_invoke_lease t ~invoke_id ~owner ~pid ~ttl);
       release_invoke_lease_fn = (fun ~invoke_id ~owner ->
@@ -363,7 +361,6 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
     ~retention_days:cfg.Par_code_config.tool_output_retention_days
     ~spill_dir:(Some ".par/tool-results");
   let pers = make_persistence_service cfg in
-  persistence_service := Some pers;
   let persistence_config = Par_code_config.to_persistence_config cfg in
   let provider_tag = Par_code_config.to_provider_tag cfg in
   let runtime_config = make_runtime_config cfg in

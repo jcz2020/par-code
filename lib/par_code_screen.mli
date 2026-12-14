@@ -273,7 +273,7 @@ val set_busy_interruptible : t -> bool -> unit
     Recovery uses [false] until PAR can preserve its checkpoint on cancellation. *)
 
 val set_recovery_orphans :
-  t -> restore_available:bool -> (string * string) list -> unit
+  t -> restore_available:bool -> Par.Types.orphaned_invoke_info list -> unit
 (** Replace the actionable recovery banner. The frame chooses a full or compact
     rendering for the current terminal width. *)
 

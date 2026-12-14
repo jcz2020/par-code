@@ -3,20 +3,25 @@
 ## Unreleased — actionable interrupted-run recovery
 
 - Interrupted durable invokes now appear as a compact recovery strip above the
-  composer instead of a transcript warning. The strip offers clickable
-  Continue, Discard, and Hide actions; keyboard users can use Shift+R, Shift+D,
-  Shift+H, and Esc while the composer is empty. A narrow terminal keeps
-  `/resume` and Esc visible.
+  composer instead of a transcript warning. The strip shows status, age,
+  stale (>7 days), context estimate, and clickable Continue / Restore /
+  Discard / Hide actions; keyboard users can use Shift+R/O/D/H and Esc while
+  the composer is empty. A narrow terminal keeps `/resume` and Esc visible.
 - `/resume discard` now asks for confirmation and only removes runs whose
-  checkpoint deletion succeeded. Partial failures remain in the strip and are
-  reported individually instead of printing a false global `dropped`.
+  Runtime-owned atomic discard succeeded. Partial failures remain in the strip
+  and are reported individually instead of printing a false global `dropped`.
+- `/resume restore` consumes an interrupted checkpoint without running the
+  model or a tool, adopts its session and conversation, and ends the original
+  task. A run waiting for approval is classified separately and is not offered
+  as a normal Continue/Restore.
 - Continue now runs inside the normal progress lifecycle: a spinner and elapsed
   time stay visible while the checkpoint/model request is pending, resumed tool
   events render in the transcript, and successful completion updates the
   conversation, session, turn count, cost, footer, and status bar.
-- Recovery deliberately does not promise Esc cancellation yet. PAR #49 tracks
-  checkpoint-preserving cancellation and restore-only; PAR #50 tracks richer
-  orphan metadata, inspect, and atomic Runtime-owned discard.
+- Continue is cancellable without losing the recovery point: the first
+  Ctrl+C/Esc stops the provider request and keeps the checkpoint for retry.
+- PAR dependency moves to `v0.21.0-beta.20261214`, supplying orphan metadata,
+  inspect/restore, atomic discard, and keep-on-cancel recovery.
 
 ## v0.20.2 — Configuration UX and model catalogs (released 2026-12-14)
 

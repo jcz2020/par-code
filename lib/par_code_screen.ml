@@ -316,7 +316,7 @@ type t = {
   mutable busy_interruptible : bool;
   (* A resize-stable recovery prompt. The frame derives compact/full text and
      click hitboxes from the current width. *)
-  mutable recovery_orphans : (string * string) list;
+  mutable recovery_orphans : Par.Types.orphaned_invoke_info list;
   mutable recovery_restore_available : bool;
   mutable recovery_hits : recovery_hit list;
   (* v0.15.1: slash-command menu while the input starts with a command. *)
@@ -2703,7 +2703,8 @@ let frame (t : t) : Notty.image =
     | _ -> 3
   in
   let recovery_banner =
-    Par_code_recovery.banner ~width:w ~orphans:t.recovery_orphans
+    Par_code_recovery.banner ~now:(Unix.gettimeofday ()) ~width:w
+      ~orphans:t.recovery_orphans
       ~restore_available:t.recovery_restore_available
   in
   let recovery_wanted = match recovery_banner with Some _ -> 1 | None -> 0 in

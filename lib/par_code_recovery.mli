@@ -1,8 +1,4 @@
-(** User-facing state for durable invoke recovery.
-
-    The PAR SDK currently exposes only [(invoke_id, agent_id)]. This module keeps
-    the presentation and result bookkeeping host-local until PAR provides richer
-    orphan metadata and Runtime-owned mutation. *)
+(** User-facing state for durable invoke recovery. *)
 
 type action =
   | Continue
@@ -21,9 +17,18 @@ type banner = {
   spans : action_span list;
 }
 
+val stale_after_seconds : float
+
+val age_label : now:float -> float -> string
+
+val is_stale : now:float -> Par.Types.orphaned_invoke_info -> bool
+
+val status_label : Par.Types.orphaned_invoke_status -> string
+
 val banner :
+  now:float ->
   width:int ->
-  orphans:(string * string) list ->
+  orphans:Par.Types.orphaned_invoke_info list ->
   restore_available:bool ->
   banner option
 
@@ -31,10 +36,11 @@ val action_command : action -> string option
 
 val short_id : string -> string
 
-val picker_items : (string * string) list -> string list
+val picker_items :
+  now:float -> Par.Types.orphaned_invoke_info list -> string list
 
 val discard_all :
-  (string * string) list ->
+  Par.Types.orphaned_invoke_info list ->
   forget:(string -> (unit, string) result) ->
-  (string * string) list * (string * string) list
+  Par.Types.orphaned_invoke_info list * (string * string) list
 (** Returns [(remaining, failures)] after attempting every discard. *)

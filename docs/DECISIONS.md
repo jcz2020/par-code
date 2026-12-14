@@ -4218,3 +4218,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_recovery.ml|.mli`（新）、`lib/par_code_repl.ml`、`lib/par_code_screen.ml|.mli`、`test/dune`、`test/test_par_code_recovery.ml`（新）、`test/test_par_code_repl.ml`、README/CHANGES/AGENTS；同时向 `jcz2020/par` 提交恢复元数据/原子清理与 restore-only/keep-on-cancel 两个 issue。无 DB schema 或配置格式变更。
 
 **回退方式**: 删除 recovery action strip 的启动接线并恢复旧 `resume_hint` warning；新模块和测试可整体移除，checkpoint 数据格式不受影响。PAR issue 保持为跟踪记录，不需要回滚外部仓库。
+
+## [2026-12-14] PAR v0.21.0：恢复元数据、restore-only、keep-on-cancel 接入
+
+**Tag**: Dependency / UX
+
+**变更前**: PAR pin 为 `v0.20.0-beta.20261213`；宿主只能拿到 `(invoke_id, agent_id)`，discard 通过 persistence service 直接删 checkpoint，Continue 没有安全取消，恢复列表无法显示 age、context、stale 或审批状态。
+
+**变更后**: pin 升到 `v0.21.0-beta.20261214`（dune-project、CI、release 两处、Linux bundle；install/build-macos 继续从 dune-project 解析）。启动改用 `list_orphaned_invoke_infos`，banner/picker 显示 age、7 天 stale、context estimate 和 `Interrupted` / `Awaiting_approval`；`/resume restore` 走 `restore_orphaned_invoke`，只恢复会话和 session、不执行模型/工具；Continue 使用 cancellation token + `on_cancel:\`Keep_checkpoint`，取消后保留 banner 和 checkpoint；discard 改用 `Runtime.discard_orphaned_invoke` 原子清理 checkpoint/approval/lease/orphan。`persistence_service` 补 `delete_invoke_state_fn`，删除旧的宿主 persistence ref。
+
+**原因**: 上游已经把恢复生命周期收进 Runtime，宿主继续维护自己的删除路径会形成双状态；metadata 和 keep-on-cancel 也让 picker、Restore only、慢请求取消可以按真实状态工作，而不是靠推断。
+
+**影响范围**: `dune-project`、CI/release/Docker pin、`lib/par_code_setup.ml`、`lib/par_code_recovery.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_screen.ml|.mli`、相关测试与文档。无 DB/config schema 变更；旧 `list_orphaned_invokes` 保持兼容但宿主不再使用。
+
+**回退方式**: 把 PAR pin 和恢复调用回退到 v0.20.0 版本；checkpoint 数据无需迁移。宿主需恢复 persistence-service discard 和旧 warning 路径，Restore only/keep-on-cancel 随之不可用。

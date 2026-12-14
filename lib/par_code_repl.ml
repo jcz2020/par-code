@@ -14,16 +14,6 @@ type resume_target = Par_code_repl_io.resume_target =
   | Resume_most_recent
   | Resume_of of string
 
-(* [Runtime] has no delete for a checkpoint, so drop it through the persistence
-   service we build in setup. *)
-let forget_orphan (id : string) : (unit, string) result =
-  match Par_code_setup.persistence () with
-  | None -> Error "no persistence service"
-  | Some p ->
-    (match p.Par.Types.delete_invoke_checkpoint_fn id with
-     | Ok () -> Ok ()
-     | Error e -> Error (Par_code_setup.error_to_string e))
-
 let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goal
     ?max ?update_notice () =
   (* v0.15.0: the full-screen interface is the only one; [cmd_chat] sends a
@@ -337,26 +327,44 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     saved_conv := conv_to_save
   in
   let save_conv_if_dirty () = if !conv != !saved_conv then save_conv () in
-  let orphans = ref (Runtime.list_orphaned_invokes rt) in
+  let orphans =
+    ref
+      (match Runtime.list_orphaned_invoke_infos rt with
+       | Ok infos -> infos
+       | Error e ->
+         Par_code_ui.render_error ui
+           (Printf.sprintf "[resume] could not list interrupted runs: %s"
+              (Par_code_setup.error_to_string e));
+         [])
+  in
   let last_flow : string option ref = ref None in
   let set_recovery_state () =
-    Par_code_screen.set_recovery_orphans screen ~restore_available:false
+    Par_code_screen.set_recovery_orphans screen ~restore_available:true
       !orphans
   in
-  Par_code_screen.set_recovery_orphans screen ~restore_available:false !orphans;
-  let pick_orphan () =
-    match !orphans with
+  set_recovery_state ();
+  let drop_orphan_local id =
+    orphans :=
+      List.filter
+        (fun (info : Par.Types.orphaned_invoke_info) ->
+          info.invoke_id <> id)
+        !orphans;
+    set_recovery_state ()
+  in
+  let pick_orphan ~title runs =
+    match runs with
     | [] -> None
-    | [ (id, _) ] -> Some id
+    | [ info ] -> Some info
     | runs ->
       let choices =
         List.map2
-          (fun (id, _) label -> (label, id))
-          runs (Par_code_recovery.picker_items runs)
+          (fun info label -> (label, info))
+          runs
+          (Par_code_recovery.picker_items ~now:(Unix.gettimeofday ()) runs)
       in
       let items = List.map fst choices in
       (match
-         Par_code_screen.pick screen ~title:"Interrupted runs" ~items ~initial:0
+         Par_code_screen.pick screen ~title ~items ~initial:0
            ()
        with
        | None -> None
@@ -381,7 +389,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   let discard_orphans ids =
     let remaining, failures =
       Par_code_recovery.discard_all !orphans ~forget:(fun id ->
-        if List.mem id ids then forget_orphan id else Ok ())
+        if not (List.mem id ids) then Ok ()
+        else
+          match Runtime.discard_orphaned_invoke rt ~invoke_id:id with
+          | Ok () -> Ok ()
+          | Error e -> Error (Par_code_setup.error_to_string e))
     in
     orphans := remaining;
     set_recovery_state ();
@@ -400,6 +412,71 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            (List.length failures))
   in
   let session_id = ref None in
+  let replayed_orphans = ref [] in
+  let replay_conversation (c : Types.conversation) =
+    Par_code_screen.reset_transcript screen;
+    Par_code_ui.render_notice ui
+      (Printf.sprintf
+         "\xe2\x94\x80\xe2\x94\x80 recovered session \xc2\xb7 %d messages"
+         (List.length c.Types.messages));
+    List.iter
+      (fun (m : Types.message) ->
+         let text =
+           List.filter_map
+             (function
+               | Types.Text_block { text; _ } -> Some text
+               | _ -> None)
+             m.content_blocks
+           |> String.concat ""
+         in
+         if String.trim text <> "" then
+           match m.role with
+           | Types.User ->
+             Par_code_ui.render ui
+               (Par_code_ui.textf "\xe2\x80\xba %s" text
+                  ~style:
+                    (Par_code_ui.style
+                       ~fg:Par_code_ui.Green ~bold:true ()))
+           | Types.Assistant ->
+             Par_code_ui.render ui (Par_code_ui.text text)
+           | Types.System | Types.Tool -> ())
+      c.Types.messages;
+    let omitted = Par_code_session.replay_omitted c.Types.messages in
+    if omitted > 0 then
+      Par_code_ui.render_notice ui
+        (Printf.sprintf
+           "[resume] %d message(s) contain tool/system content not replayed; \
+            full history remains in par.db"
+           omitted)
+  in
+  let replay_orphan_if_needed (info : Types.orphaned_invoke_info) =
+    if not (List.mem info.invoke_id !replayed_orphans) then begin
+      match Runtime.inspect_orphaned_invoke rt ~invoke_id:info.invoke_id with
+      | Ok inspection ->
+        replay_conversation inspection.Types.conversation;
+        replayed_orphans := info.invoke_id :: !replayed_orphans
+      | Error e ->
+        Par_code_ui.render_warning ui
+          (Printf.sprintf "[resume] could not replay %s before continuing: %s"
+             info.invoke_id (Par_code_setup.error_to_string e))
+    end
+  in
+  let adopt_restored
+      (inspection : Types.orphaned_invoke_inspection) =
+    let info = inspection.Types.info in
+    let restored = Par_code_payload.sanitize inspection.Types.conversation in
+    (try Runtime.set_session_id rt info.session_id with _ -> ());
+    session_id := Some info.session_id;
+    conv := Some restored;
+    saved_conv := !conv;
+    turn_count := Par_code_session.turn_count_of_conversation restored;
+    replay_conversation restored;
+    drop_orphan_local info.invoke_id;
+    Par_code_ui.render_success ui
+      (Printf.sprintf
+         "[resume] restored session %s; interrupted task ended"
+         (Par_code_recovery.short_id info.session_id))
+  in
   let update_ctx () =
     let window =
       match Par_code_config.load () with
@@ -2289,27 +2366,82 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                Par_code_screen.clear_recovery_banner screen;
                Par_code_ui.render_notice ui "[resume] nothing to resume"
              | _ when rest = "discard" ->
-               let ids = List.map fst !orphans in
+               let ids =
+                 List.map
+                   (fun (info : Types.orphaned_invoke_info) -> info.invoke_id)
+                   !orphans
+               in
                if confirm_discard ids then discard_orphans ids
                else Par_code_ui.render_notice ui "[resume] discard cancelled"
              | _ when rest = "restore" || String.starts_with ~prefix:"restore " rest ->
-               Par_code_ui.render_warning ui
-                 "[resume] restore-only is waiting on PAR #49; use /resume to continue \
-                  or /resume discard to remove it"
-             | _ ->
+               let requested =
+                 if rest = "restore" then ""
+                 else
+                   String.trim
+                     (String.sub rest 7 (String.length rest - 7))
+               in
+               let available =
+                 List.filter
+                   (fun (info : Types.orphaned_invoke_info) ->
+                     info.status = Types.Interrupted)
+                   !orphans
+               in
                let target =
-                 if rest = "" then pick_orphan ()
-                 else if List.mem_assoc rest !orphans then Some rest
-                 else None
+                 if requested = "" then
+                   pick_orphan ~title:"Restore interrupted session" available
+                 else
+                   List.find_opt
+                     (fun (info : Types.orphaned_invoke_info) ->
+                       info.invoke_id = requested)
+                     available
                in
                (match target with
                 | None ->
-                  if rest = "" then
-                    Par_code_ui.render_notice ui "[resume] no run selected"
-                  else
-                    Par_code_ui.render_warning ui
-                      (Printf.sprintf "[resume] unknown run %s" rest)
-                | Some id ->
+                  Par_code_ui.render_warning ui
+                    (if requested = "" then "[resume] no run selected"
+                     else
+                       Printf.sprintf
+                         "[resume] %s is unknown or waiting for approval"
+                         requested)
+                | Some info ->
+                  (match
+                     Runtime.restore_orphaned_invoke rt
+                       ~invoke_id:info.invoke_id
+                   with
+                   | Error e ->
+                     Par_code_ui.render_error ui
+                       (Printf.sprintf "[resume] restore %s failed: %s"
+                          info.invoke_id (Par_code_setup.error_to_string e))
+                   | Ok inspection ->
+                     adopt_restored inspection;
+                     refresh_status screen
+                       ~tokens:!cost.Par_code_repl_io.total_tokens))
+             | _ ->
+               let available =
+                 List.filter
+                   (fun (info : Types.orphaned_invoke_info) ->
+                     info.status = Types.Interrupted)
+                   !orphans
+               in
+               let target =
+                 if rest = "" then
+                   pick_orphan ~title:"Continue interrupted run" available
+                 else
+                   List.find_opt
+                     (fun (info : Types.orphaned_invoke_info) ->
+                       info.invoke_id = rest)
+                     available
+               in
+               (match target with
+                | None ->
+                  Par_code_ui.render_warning ui
+                    (if rest = "" then "[resume] no run selected"
+                     else
+                       Printf.sprintf
+                         "[resume] %s is unknown or waiting for approval" rest)
+                | Some info ->
+                  let id = info.invoke_id in
+                  replay_orphan_if_needed info;
                   Par_code_ui.render_notice ui
                     (Printf.sprintf
                        "[resume] continuing %s; finished tool batches will not run \
@@ -2331,16 +2463,30 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                     on_tool_event ev
                   in
                   let recovered =
-                    try
-                      Ok
-                        (with_progress ~handle_keys:false ~interruptible:false
-                           (fun () ->
-                             Par_code_screen.set_activity screen
-                               "recover \xc2\xb7 waiting for model";
-                             Runtime.recover_invoke rt ~invoke_id:id ~save:true
-                               ~on_tool_event:resume_tool_event
-                               ~on_chunk:(Some stream_cb) ()))
-                    with ex -> Error ex
+                    let token =
+                      Par.Cancellation.create_token
+                        (Par.Runtime.cancellation_root rt)
+                    in
+                    turn_token_ref := Some token;
+                    in_invoke := true;
+                    Par_code_screen.set_turn_active screen true;
+                    Fun.protect
+                      ~finally:(fun () ->
+                        turn_token_ref := None;
+                        in_invoke := false;
+                        Par_code_screen.set_turn_active screen false)
+                      (fun () ->
+                        try
+                          Ok
+                            (with_progress (fun () ->
+                               Par_code_screen.set_activity screen
+                                 "recover \xc2\xb7 waiting for model";
+                               Runtime.recover_invoke rt ~invoke_id:id ~save:true
+                                 ~cancellation_token:token
+                                 ~on_cancel:`Keep_checkpoint
+                                 ~on_tool_event:resume_tool_event
+                                 ~on_chunk:(Some stream_cb) ()))
+                        with ex -> Error ex)
                   in
                   Par_code_screen.set_activity screen "";
                   (match recovered with
@@ -2353,9 +2499,17 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    | Ok (Error (err, _)) ->
                      Par_code_ui.flush_markdown ui;
                      Par_code_ui.flush_tool_block ();
-                     Par_code_ui.render_error ui
-                       (Printf.sprintf "[resume] %s failed: %s" id
-                          (Par_code_setup.error_to_string err))
+                     (match err with
+                      | Types.Cancelled _ ->
+                        Par_code_ui.render_cancel ui
+                          (Printf.sprintf
+                             "[resume] %s cancelled; checkpoint kept for retry"
+                             id)
+                      | _ ->
+                        Par_code_ui.render_error ui
+                          (Printf.sprintf "[resume] %s failed: %s" id
+                             (Par_code_setup.error_to_string err)));
+                     set_recovery_state ()
                    | Ok (Ok result) ->
                      Par_code_ui.flush_tool_block ();
                      Par_code_ui.flush_markdown ui;
@@ -2385,9 +2539,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                           with _ -> ()
                         end;
                         save_conv ();
-                        orphans :=
-                          List.filter (fun (o, _) -> o <> id) !orphans;
-                        set_recovery_state ();
+                        drop_orphan_local id;
                         refresh_status screen
                           ~tokens:!cost.Par_code_repl_io.total_tokens;
                         Par_code_ui.render_success ui
