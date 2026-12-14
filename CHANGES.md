@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased — actionable interrupted-run recovery
+## v0.20.3 — Actionable interrupted-run recovery (released 2026-12-14)
 
 - Interrupted durable invokes now appear as a compact recovery strip above the
   composer instead of a transcript warning. The strip shows status, age,
