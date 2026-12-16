@@ -54,7 +54,10 @@
   the vendored source by Dune beside the executable (`vec0.so` on Linux,
   `vec0.dylib` on macOS), installed by `dune install`, included in Linux/macOS
   release archives, and copied by source installs, upgrades, and uninstall
-  bookkeeping, so semantic recall works without a manual extension path.
+  bookkeeping, so Linux semantic recall works without a manual extension path.
+  On macOS the current opam `sqlite3` bindings compile with loadable extensions
+  disabled, so the shipped `vec0.dylib` cannot be loaded yet and memory search
+  falls back to keyword/FTS there.
 
 ## v0.20.3 — Actionable interrupted-run recovery (released 2026-12-14)
 

@@ -125,8 +125,11 @@ local endpoints start and run without an API key, and if no embedding source
 is available search falls back to keyword FTS instead of blocking startup.
 `/health` shows the embedding source and vector-index state. The sqlite-vec
 extension is built and installed beside par; a source build needs a C compiler
-(already required by the installer). If a query returns no FTS match (notably
-Chinese substrings such as `缩进` against `项目使用两空格缩进`), a parameterized
+(already required by the installer). On macOS the current opam `sqlite3`
+bindings compile with loadable extensions disabled, so the shipped `vec0.dylib`
+cannot be loaded yet and memory search falls back to keyword/FTS there. If a
+query returns no FTS match (notably Chinese substrings such as `缩进` against
+`项目使用两空格缩进`), a parameterized
 substring fallback searches summaries and content within the project scope.
 
 You stay in control from the shell or from the TUI. The TUI commands are

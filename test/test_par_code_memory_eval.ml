@@ -213,21 +213,37 @@ let find_vec_extension () =
       [ "_build/default/bin/vec0.so"; "../bin/vec0.so";
         "_build/default/bin/vec0.dylib"; "../bin/vec0.dylib" ]
 
+(* sqlite3-ocaml compiles with SQLITE3_DISABLE_LOADABLE_EXTENSIONS on macOS,
+   where enable_load_extension consequently raises Failure; only run the real
+   vec0 sync assertions on hosts whose SQLite binding can load extensions. *)
+let sqlite_loadable_extensions_supported () =
+  try
+    let db = Sqlite3.db_open ":memory:" in
+    Fun.protect
+      ~finally:(fun () -> ignore (Sqlite3.db_close db))
+      (fun () ->
+         let ok = Sqlite3.enable_load_extension db true in
+         ignore (Sqlite3.enable_load_extension db false);
+         ok)
+  with _ -> false
+
 let with_vec_extension f =
-  match Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" with
-  | Some path when Sys.file_exists path -> f ()
-  | _ ->
-    (match find_vec_extension () with
-     | None -> ()
-     | Some path ->
-       let old = Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" in
-       Unix.putenv "PAR_VEC_EXTENSION_PATH" path;
-       Fun.protect
-         ~finally:(fun () ->
-           match old with
-           | Some v -> Unix.putenv "PAR_VEC_EXTENSION_PATH" v
-           | None -> Unix.putenv "PAR_VEC_EXTENSION_PATH" "")
-         f)
+  if not (sqlite_loadable_extensions_supported ()) then ()
+  else
+    match Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" with
+    | Some path when Sys.file_exists path -> f ()
+    | _ ->
+      (match find_vec_extension () with
+       | None -> ()
+       | Some path ->
+         let old = Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" in
+         Unix.putenv "PAR_VEC_EXTENSION_PATH" path;
+         Fun.protect
+           ~finally:(fun () ->
+             match old with
+             | Some v -> Unix.putenv "PAR_VEC_EXTENSION_PATH" v
+             | None -> Unix.putenv "PAR_VEC_EXTENSION_PATH" "")
+           f)
 
 let test_vector_index_sync_and_rebuild () =
   with_vec_extension (fun () ->
