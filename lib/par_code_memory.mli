@@ -22,6 +22,19 @@ val open_db : ?embedding_fn:Par_memory.Memory_service.embedding_fn ->
   ?dimension:int ->
   unit -> (t, [> `Db_error of string]) result
 
+val vector_dimension : t -> int option
+(** Dimension of the active [memory_entries_vec] table, or [None] when the
+    sqlite-vec extension/table is unavailable. *)
+
+val sync_embedding_index :
+  t -> embedding_fn:Par_memory.Memory_service.embedding_fn ->
+  base_url:string -> model:string -> dimension:int ->
+  (int, [> `Db_error of string]) result
+(** Ensure all project memories have vectors for the given embedding source.
+    A changed source clears the vector table and re-embeds everything;
+    otherwise only rows missing vectors are embedded. Returns the number of
+    memories embedded in this call. Failure leaves keyword/FTS search intact. *)
+
 val close : t -> unit
 
 val drop_legacy_conversation_fts : Sqlite3.db -> unit

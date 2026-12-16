@@ -32,8 +32,8 @@ let with_temp_home f =
       rm_rf tmpdir)
     (fun () -> f ~tmpdir)
 
-let open_ok ?embedding_fn () =
-  match Par_code_memory.open_db ?embedding_fn () with
+let open_ok ?embedding_fn ?dimension () =
+  match Par_code_memory.open_db ?embedding_fn ?dimension () with
   | Ok db -> db
   | Error (`Db_error msg) -> failf "open_db failed: %s" msg
 
@@ -147,6 +147,155 @@ let test_index_injection_contains_memories () =
              [ "## Conventions"; "## Gotchas"; "indent convention";
                "slow save gotcha" ]))
 
+let test_embedding_without_vec0_does_not_break_add () =
+  with_temp_home (fun ~tmpdir ->
+      let old_cwd = Sys.getcwd () in
+      let old_vec = Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" in
+      Sys.chdir tmpdir;
+      Unix.putenv "PAR_VEC_EXTENSION_PATH" "/nonexistent/vec0.so";
+      Fun.protect
+        ~finally:(fun () ->
+          Sys.chdir old_cwd;
+          (match old_vec with
+           | Some v -> Unix.putenv "PAR_VEC_EXTENSION_PATH" v
+           | None -> Unix.putenv "PAR_VEC_EXTENSION_PATH" ""))
+        (fun () ->
+           let embed_fn _ = Ok [ Array.of_list [ 0.1; 0.2; 0.3 ] ] in
+           let db = open_ok ~embedding_fn:embed_fn ~dimension:3 () in
+           Fun.protect
+             ~finally:(fun () -> Par_code_memory.close db)
+             (fun () ->
+                let id =
+                  add_mem db ~project_id:"p" ~kind:Gotcha
+                    ~content:"auth module has a race condition"
+                    ~summary:"auth race"
+                in
+                Alcotest.(check bool) "add returned id" true (id <> "");
+                Alcotest.(check int) "list sees memory" 1
+                  (List.length (summaries db ~project_id:"p"));
+                Alcotest.(check int) "fts recall still works" 1
+                  (List.length
+                     (recall_ok db ~project_id:"p" ~query:"auth"));
+                Alcotest.(check (option int)) "no vec table exposed" None
+                  (Par_code_memory.vector_dimension db);
+                (match
+                   Par_code_memory.sync_embedding_index db
+                     ~embedding_fn:embed_fn ~base_url:"http://mock/v1"
+                     ~model:"mock-embed" ~dimension:3
+                 with
+                 | Error (`Db_error _) -> ()
+                 | Ok n ->
+                   Alcotest.failf "sync should fail without vec0, got %d" n))))
+
+let raw_int db sql =
+  let stmt = Sqlite3.prepare db sql in
+  Fun.protect
+    ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+    (fun () ->
+       match Sqlite3.step stmt with
+       | Sqlite3.Rc.ROW -> Sqlite3.column_int stmt 0
+       | _ -> -1)
+
+let raw_text db sql =
+  let stmt = Sqlite3.prepare db sql in
+  Fun.protect
+    ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+    (fun () ->
+       match Sqlite3.step stmt with
+       | Sqlite3.Rc.ROW -> Sqlite3.column_text stmt 0
+       | _ -> "")
+
+let vec_extension_available () =
+  match Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" with
+  | Some path when Sys.file_exists path -> true
+  | _ -> false
+
+let test_vector_index_sync_and_rebuild () =
+  if not (vec_extension_available ()) then ()
+  else
+    with_temp_home (fun ~tmpdir:_ ->
+        let vec_of dim s =
+          let relevant =
+            string_contains s "auth" || string_contains s "认证"
+          in
+          Array.init dim (fun i ->
+              if relevant then (if i = 0 then 1.0 else 0.0)
+              else if i = 1 then 1.0
+              else 0.0)
+        in
+        let calls = ref [] in
+        let embed8 texts =
+          calls := !calls @ texts;
+          Ok (List.map (vec_of 8) texts)
+        in
+        let seed = open_ok ~dimension:8 () in
+        ignore
+          (add_mem seed ~project_id:"p" ~kind:Gotcha
+             ~content:"auth module has a race condition"
+             ~summary:"auth race");
+        Par_code_memory.close seed;
+        let db = open_ok ~embedding_fn:embed8 ~dimension:8 () in
+        Alcotest.(check (option int)) "vec dimension 8" (Some 8)
+          (Par_code_memory.vector_dimension db);
+        Alcotest.(check int) "no semantic hit before sync" 0
+          (List.length (recall_ok db ~project_id:"p" ~query:"认证"));
+        (match
+           Par_code_memory.sync_embedding_index db ~embedding_fn:embed8
+             ~base_url:"http://mock/v1" ~model:"embed-a" ~dimension:8
+         with
+         | Ok n -> Alcotest.(check int) "first sync embeds one row" 1 n
+         | Error (`Db_error msg) -> failf "first sync failed: %s" msg);
+        let hits = recall_ok db ~project_id:"p" ~query:"认证" in
+        Alcotest.(check bool) "semantic recall via vec0" true
+          (List.exists
+             (fun (m : Par_code_memory.memory) ->
+                m.summary = "auth race")
+             hits);
+        let raw = Par_code_memory.raw_db db in
+        Alcotest.(check int) "one vector row" 1
+          (raw_int raw "SELECT count(*) FROM memory_entries_vec");
+        Alcotest.(check string) "state model recorded" "embed-a"
+          (raw_text raw
+             "SELECT model FROM par_code_embedding_state WHERE id = 1");
+        calls := [];
+        (match
+           Par_code_memory.sync_embedding_index db ~embedding_fn:embed8
+             ~base_url:"http://mock/v1" ~model:"embed-b" ~dimension:8
+         with
+         | Ok n -> Alcotest.(check int) "model change re-embeds all" 1 n
+         | Error (`Db_error msg) -> failf "model switch sync failed: %s" msg);
+        Alcotest.(check int) "embedding called for new model" 1
+          (List.length !calls);
+        Alcotest.(check string) "state model updated" "embed-b"
+          (raw_text raw
+             "SELECT model FROM par_code_embedding_state WHERE id = 1");
+        Par_code_memory.close db;
+        let embed4 texts = Ok (List.map (vec_of 4) texts) in
+        let db4 = open_ok ~embedding_fn:embed4 ~dimension:4 () in
+        Fun.protect
+          ~finally:(fun () -> Par_code_memory.close db4)
+          (fun () ->
+             Alcotest.(check (option int)) "dimension switch rebuilds vec table" (Some 4)
+               (Par_code_memory.vector_dimension db4);
+             (match
+                Par_code_memory.sync_embedding_index db4 ~embedding_fn:embed4
+                  ~base_url:"http://mock/v1" ~model:"embed-b" ~dimension:4
+              with
+              | Ok n -> Alcotest.(check int) "dimension change re-embeds" 1 n
+              | Error (`Db_error msg) -> failf "dimension switch sync failed: %s" msg);
+             let hits4 = recall_ok db4 ~project_id:"p" ~query:"认证" in
+             Alcotest.(check bool) "semantic recall after dimension switch" true
+               (List.exists
+                  (fun (m : Par_code_memory.memory) ->
+                     m.summary = "auth race")
+                  hits4);
+             let raw4 = Par_code_memory.raw_db db4 in
+             Alcotest.(check int) "one vector row after rebuild" 1
+               (raw_int raw4 "SELECT count(*) FROM memory_entries_vec");
+             Alcotest.(check int) "state dimension updated" 4
+               (raw_int raw4
+                  "SELECT dimension FROM par_code_embedding_state WHERE id = 1")))
+
 let () =
   Alcotest.run "par_code_memory_eval"
     [ "memory_eval", [
@@ -158,4 +307,8 @@ let () =
           test_embedding_failure_falls_back_to_fts;
         Alcotest.test_case "index injection" `Quick
           test_index_injection_contains_memories;
+        Alcotest.test_case "embedding without vec0 does not break add" `Quick
+          test_embedding_without_vec0_does_not_break_add;
+        Alcotest.test_case "vector index sync and rebuild" `Quick
+          test_vector_index_sync_and_rebuild;
       ] ]
