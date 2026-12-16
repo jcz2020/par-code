@@ -1,6 +1,6 @@
 # CHANGES
 
-## Unreleased — Strong memory foundation
+## v0.20.4 — Strong memory foundation (released 2026-12-17)
 
 - **Keyless local endpoints start**: OpenAI-compatible profiles with a blank
   API key now route through PAR's `Custom` transport with no `Authorization`

@@ -6,7 +6,7 @@
 
 ## OVERVIEW
 
-par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，agent 能读写编辑代码、跑 bash、跨会话记忆项目知识；同时是 PAR SDK 的验证项目——每个功能反哺 PAR 的能力缺口。栈：OCaml 5.4 + dune + Cmdliner + Eio + PAR SDK（Runtime.invoke → ReAct）+ SQLite（WAL，FTS5 + vec0）。当前 `dune-project` 版本 0.20.3；发布史以 `CHANGES.md` 为权威。
+par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，agent 能读写编辑代码、跑 bash、跨会话记忆项目知识；同时是 PAR SDK 的验证项目——每个功能反哺 PAR 的能力缺口。栈：OCaml 5.4 + dune + Cmdliner + Eio + PAR SDK（Runtime.invoke → ReAct）+ SQLite（WAL，FTS5 + vec0）。当前 `dune-project` 版本 0.20.4；发布史以 `CHANGES.md` 为权威。
 
 ## STRUCTURE
 
@@ -14,7 +14,7 @@ par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，ag
 par-code/
 ├── bin/              # Cmdliner CLI：main.ml 1003 行，36 flag → bin/AGENTS.md
 ├── lib/              # 49 .ml + 33 .mli，~19k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
-├── test/             # Alcotest 41 exe → test/AGENTS.md
+├── test/             # Alcotest 42 exe → test/AGENTS.md
 │   └── integration/  # 22 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）

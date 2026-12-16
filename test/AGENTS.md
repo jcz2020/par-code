@@ -1,14 +1,14 @@
 # test/ — Alcotest unit suite
 
-**Score 12** — 43 files (41 `test_*.ml` + `dune` + this file), ~10k LOC OCaml, 760 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
+**Score 12** — 44 files (42 `test_*.ml` + `dune` + this file), ~10k LOC OCaml, 768 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
 
-One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 760 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
+One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 768 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
 
 ## WHERE TO LOOK
 
 | Task | File |
 |---|---|
-| Release bump: hardcoded version assertion | `test_par_code.ml:2` — label and expected string both `0.15.9`, so bump both on release |
+| Release bump: hardcoded version assertion | `test_par_code.ml:2` — label and expected string both `0.20.4`, so bump both on release |
 | v0.8.2 P2 regressions | `test_par_code_doom_loop.ml` (action-streak exemptions), `test_par_code_ui.ml` (table/tool-boundary), `test_par_code_repl.ml` (metric helpers), `test_par_code_session.ml` (migration stderr) |
 | Skill discovery (v0.9.0 W0/W1) | `test_par_code_skills.ml` — temp dirs, frontmatter parse, project-over-user precedence, body read |
 | Skill distillation (v0.9.0 W2) | `test_par_code_distill.ml` — proposal parse, id/size validation, atomic write + force backup |
@@ -23,7 +23,7 @@ One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_cod
 
 ## CONVENTIONS
 
-- `test/dune` lists all 41 executables in ONE explicit `(tests (names …))` stanza — a new file requires editing `dune`; nothing is auto-discovered. Libraries are fixed to `par_code alcotest eio.mock eio_main`.
+- `test/dune` lists all 42 executables in ONE explicit `(tests (names …))` stanza — a new file requires editing `dune`; nothing is auto-discovered. Libraries are fixed to `par_code alcotest eio.mock eio_main`.
 - No `.mli`, no shared helper module: the temp-dir idiom is copy-pasted per file (`Filename.temp_file` → `Sys.remove` → `Unix.mkdir` → body wrapped in `Fun.protect ~finally:(fun () -> Sys.chdir old)`).
 - `Sys.chdir` into a temp dir IS the isolation mechanism for workspace-scoped code (`.par/`, `.par/plans/`, `.par/approvals.json`).
 - Suite labels are inconsistent by design (`par_code_*` majority, but also `par`, `payload`, `par_memory`, `par_checkpoint`, `par_git_tools`, `par_plan_tools`, `par_session`, `par_setup`, `par_screen`, `par_selection`, `par_progress`, `par_tool_summary`, `par_edit_preview`, `par_payload_dump`) — do not rename piecemeal.
