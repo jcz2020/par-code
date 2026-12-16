@@ -4400,3 +4400,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/DECISIONS.md`、`jcz2020/par` issue、README 平台表与 release 门禁说明；本次不改 PAR 仓库、不改变版本号或发布流程。
 
 **回退方式**: 删除本条目即可；未来 Windows 实现按独立 PAR 发布与 par-code artifact 上线，可只移除 Windows artifact 而保留其他平台。
+
+## [2026-12-17] #61 重新打开：撤销此前选择，暂不做决定
+
+**Tag**: Decision / Sessions / #61
+
+**变更前**: 2026-12-17 的条目记录“采纳推荐项 A，暂缓完整会话树”，并据此关闭 issue #61。
+
+**变更后**: 根据维护者明确要求，撤销上述选择并重新打开 `jcz2020/par-code#61`。目前不对会话树方案作任何选择，不启动完整树或最小切片实现；现有线性 session、fork、checkpoint 和 `/undo` 行为保持不变。本条目按 append-only 规则追加，覆盖先前记录而不改写历史。
+
+**原因**: 会话树方案尚未由维护者决定，不能把“暂缓完整树”固化为已采纳方向；需要保持 issue 开放等待进一步决策。
+
+**影响范围**: `docs/DECISIONS.md` 与 `jcz2020/par-code#61`；不改代码、SDK schema、现有会话格式或版本号。
+
+**回退方式**: 无需代码回退；未来决策以新的 append-only 条目记录，并据此更新 issue。
