@@ -5,6 +5,7 @@
 #     par                — the binary (RPATH=$ORIGIN)
 #     libsqlite3.so.0    — bundled sqlite3 (sqlite3-ocaml linkage)
 #     libgmp.so.10       — bundled gmp (mirage-crypto-rng linkage)
+#     vec0.so            — sqlite-vec loadable extension (semantic memory)
 #
 # Why AlmaLinux 8 (not CentOS 7 + devtoolset-11)?
 #   Original plan targeted CentOS 7 for the glibc 2.17 baseline (covers
@@ -120,6 +121,7 @@ ARG VERSION=dev
 
 RUN mkdir -p /out && \
     cp _build/default/bin/main.exe /out/par && \
+    cp _build/default/bin/vec0.so /out/ && \
     cp /usr/local/lib/libsqlite3.so.0 /out/ && \
     cp /usr/lib64/libgmp.so.10 /out/ && \
     chmod +x /out/par
@@ -142,6 +144,6 @@ RUN VER="${VERSION#v}" && \
       *) echo "Unsupported arch: $ARCH"; exit 1 ;; \
     esac && \
     cd /out && \
-    tar czf "/tmp/par-v${VER}-${SUFFIX}.tar.gz" par libsqlite3.so.0 libgmp.so.10 && \
+    tar czf "/tmp/par-v${VER}-${SUFFIX}.tar.gz" par libsqlite3.so.0 libgmp.so.10 vec0.so && \
     ( cd /tmp && sha256sum "par-v${VER}-${SUFFIX}.tar.gz" ) \
       > "/tmp/par-v${VER}-${SUFFIX}.tar.gz.sha256"

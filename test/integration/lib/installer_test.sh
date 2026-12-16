@@ -29,6 +29,7 @@ test_darwin_nested_zip() {
   mkdir -p "$src"
   fake_par "$src/par" "9.9.9"
   echo "dylib" > "$src/libsqlite3.0.dylib"
+  echo "vec" > "$src/vec0.dylib"
   ( cd "$HOME/src" && python3 -m zipfile -c "$HOME/pkg.zip" "par-9.9.9-darwin-arm64" )
   (
     PREFIX="$prefix"
@@ -38,6 +39,7 @@ test_darwin_nested_zip() {
   ) >/dev/null
   [ "$("$prefix/bin/par" --version)" = "par 9.9.9" ] || fail "nested zip did not install"
   [ -f "$prefix/bin/libsqlite3.0.dylib" ] || fail "nested dylib missing"
+  [ -f "$prefix/bin/vec0.dylib" ] || fail "nested vec0 dylib missing"
 }
 
 test_smoke_failure_keeps_old_binary() {
@@ -168,6 +170,8 @@ test_source_archive_install_path() {
       mkdir -p _build/default/bin
       printf '#!/bin/sh\necho par 0.0.1\n' > _build/default/bin/main.exe
       chmod +x _build/default/bin/main.exe
+      printf 'vec' > _build/default/bin/vec0.so
+      printf 'vec' > _build/default/bin/vec0.dylib
     }
     sqlite3() { return 1; }
     install_from_source
@@ -176,6 +180,8 @@ test_source_archive_install_path() {
     || fail "verified source archive path still invoked git clone"
   [ -x "$HOME/prefix/bin/par" ] \
     || fail "verified source archive path did not install a binary"
+  [ -f "$HOME/prefix/bin/vec0.so" ] \
+    || fail "verified source archive path did not install vec0 extension"
   [ "$("$HOME/prefix/bin/par" --version)" = "par 0.0.1" ] \
     || fail "verified source archive installed the wrong binary"
   ! grep -q "source not checksum-verified" "$HOME/archive-install.log" \
@@ -219,6 +225,8 @@ test_source_clone_fallback_warns() {
       mkdir -p _build/default/bin
       printf '#!/bin/sh\necho par 0.0.1\n' > _build/default/bin/main.exe
       chmod +x _build/default/bin/main.exe
+      printf 'vec' > _build/default/bin/vec0.so
+      printf 'vec' > _build/default/bin/vec0.dylib
     }
     sqlite3() { return 1; }
     install_from_source

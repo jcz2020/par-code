@@ -159,9 +159,11 @@ let pkg_fixture root =
   write_file (Filename.concat staging "par") "new-par";
   write_file (Filename.concat staging "libsqlite3.so.0") "new-sqlite";
   write_file (Filename.concat staging "libgmp.so.10") "new-gmp";
+  write_file (Filename.concat staging "vec0.so") "new-vec0";
   write_file (Filename.concat bin "par") "old-par";
   write_file (Filename.concat bin "libsqlite3.so.0") "old-sqlite";
   write_file (Filename.concat bin "libgmp.so.10") "old-gmp";
+  write_file (Filename.concat bin "vec0.so") "old-vec0";
   (staging, bin)
 
 let package_plan ~staging ~bin =
@@ -175,7 +177,7 @@ let test_package_success () =
   with_temp_dir (fun root ->
       let staging, bin = pkg_fixture root in
       let files = package_plan ~staging ~bin in
-      Alcotest.(check int) "binary plus two libraries" 3 (List.length files);
+      Alcotest.(check int) "binary plus three libraries" 4 (List.length files);
       match Par_code_upgrade.install_files_core ~files ~smoke:(fun () -> Ok ()) with
       | Error (`Rename_failed m) -> Alcotest.fail m
       | Error (`Smoke_test_failed m) -> Alcotest.fail m
@@ -186,6 +188,8 @@ let test_package_success () =
           (read_file (Filename.concat bin "libsqlite3.so.0"));
         Alcotest.(check string) "gmp replaced" "new-gmp"
           (read_file (Filename.concat bin "libgmp.so.10"));
+        Alcotest.(check string) "vec0 replaced" "new-vec0"
+          (read_file (Filename.concat bin "vec0.so"));
         Alcotest.(check bool) "no backup left behind" false
           (Sys.file_exists (Filename.concat bin "par.old")))
 
@@ -207,6 +211,8 @@ let test_package_rollback () =
         (read_file (Filename.concat bin "libsqlite3.so.0"));
       Alcotest.(check string) "gmp rolled back" "old-gmp"
         (read_file (Filename.concat bin "libgmp.so.10"));
+      Alcotest.(check string) "vec0 rolled back" "old-vec0"
+        (read_file (Filename.concat bin "vec0.so"));
       Alcotest.(check bool) "no backup left behind" false
         (Sys.file_exists (Filename.concat bin "libgmp.so.10.old")))
 
@@ -250,11 +256,13 @@ let test_installed_files () =
       write_file (Filename.concat bin "par") "p";
       write_file (Filename.concat bin "libsqlite3.so.0") "s";
       write_file (Filename.concat bin "libgmp.10.dylib") "g";
+      write_file (Filename.concat bin "vec0.so") "v";
       write_file (Filename.concat bin "notes.txt") "n";
       let files = Par_code_upgrade.installed_files ~bin_dir:bin in
       Alcotest.(check (list string)) "par and bundled libraries only"
         [ Filename.concat bin "par"; Filename.concat bin "libgmp.10.dylib";
-          Filename.concat bin "libsqlite3.so.0" ] files)
+          Filename.concat bin "libsqlite3.so.0"; Filename.concat bin "vec0.so" ]
+        files)
 
 let test_resolve_bin_path () =
   with_temp_dir (fun root ->

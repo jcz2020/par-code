@@ -4302,3 +4302,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_memory.ml`、`lib/par_code_memory_ui.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_ui.ml`、`test/dune`、`test/test_par_code_memory_eval.ml`、`test/test_par_code_memory_ui.ml`；不改 FTS 表结构/schema；无版本号变更。
 
 **回退方式**: 删除 memory_ui 模块与 `/memory` 分支及帮助项，恢复 `recall` 直接返回 `Sqlite_memory.search` 结果的实现；已有记忆数据不受影响。
+
+## [2026-12-16] 零配置本地 embedding 探测与 vec0 随包分发（强记忆）
+
+**Tag**: Feature / Provider / Memory / Packaging
+
+**变更前**: `embedding_model` 默认空，语义记忆必须手工配置模型和 base；本机已运行的 Ollama / LM Studio / llama.cpp / vLLM 不会被发现。向量索引不记录 embedding 来源，切换模型、维度或端点后旧向量继续被复用；PAR 的 opam 安装和 par-code 发布归档没有携带 sqlite-vec 可执行扩展，运行时找不到 `vec0.so`/`vec0.dylib` 就静默或告警降级为关键词检索。
+
+**变更后**: 新增 `Par_code_embedding.ml|.mli`：未配置 `embedding_model` 时启动按“配置的 embedding base → 活动 profile 的 loopback api_base → OLLAMA_HOST → 127.0.0.1 的 Ollama/LM Studio/llama.cpp/vLLM”顺序探测候选，只有真实 `/embeddings` 返回合法向量才采用该模型，并用响应向量长度作为 dimension；`PAR_EMBEDDING_AUTO_DETECT=off/false/no/0` 可关闭自动探测；检测失败、无源或创建服务失败只 warning 并保持关键词检索，`/health` 显示 origin/base/model/dimension/索引状态。`Par_code_memory.open_db` 在维度不匹配时 drop 并重建 vec0 表，`sync_embedding_index` 在 `par_code_embedding_state` 记录 base_url/model/dimension，来源变化时清空旧向量并重嵌所有记忆；vec0 不可用时告警并降级关键词写入/检索而不阻塞启动。`vendor/sqlite-vec/`（v0.1.9 源文件、头文件与许可证）由 `bin/dune` 用系统 `cc` 编译为可执行旁的 `vec0.so`（Linux）/`vec0.dylib`（macOS）；Dockerfile、build-macos、install.sh 源码安装、升级归档与卸载清单都携带该扩展。新增单测和 CLI/TUI 集成测试覆盖自动探测、显式禁用、OLLAMA_HOST、源/维度切换重建索引、缺 vec0 降级和 TUI `/memory search` 语义召回。
+
+**原因**: 强记忆要把配置复杂度藏起来、把能力做成默认可用：用户机器已有本地 embedding 服务时不应再手工编辑 advanced 配置；语义索引必须能识别来源变化，否则模型/维度切换后旧向量会造成错误召回；sqlite-vec 是 PAR 记忆层的实际运行时依赖，只在开发机偶发现不足以让发布版和源码安装用户获得语义记忆。
+
+**影响范围**: 新增 `lib/par_code_embedding.ml|.mli`、`vendor/sqlite-vec/`、`test/test_par_code_embedding.ml`、`test/integration/cli/embedding_auto_test.sh`、`test/integration/repl/embedding_health_test.sh`；`lib/par_code_setup.ml`、`lib/par_code_repl.ml`、`lib/par_code_memory.ml|.mli`、`bin/dune`、`scripts/install.sh`、`scripts/build-macos.sh`、`scripts/docker/linux-bundle.Dockerfile`、`lib/par_code_upgrade.ml`、`test/test_par_code_memory_eval.ml`、`test/test_par_code.ml`、`test/integration/lib/installer_test.sh`；README/AGENTS/CHANGES 同步；无配置 schema 或版本号变更。
+
+**回退方式**: 删除 `Par_code_embedding` 模块与启动自动探测分支、移除 `vendor/sqlite-vec`/`bin/dune` 编译规则和打包脚本里的 `vec0` 条目；恢复 `open_db`/`sync_embedding_index` 的旧行为并删除 `par_code_embedding_state`（或直接忽略该表，旧库仍可被 FTS 读取）；用户已有配置无需迁移。

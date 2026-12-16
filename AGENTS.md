@@ -18,6 +18,7 @@ par-code/
 │   └── integration/  # 22 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
+├── vendor/sqlite-vec/ # sqlite-vec 0.1.9 C 源（Dune 编译为 vec0.so/.dylib）
 ├── bench/            # 无头帧构造基准（100/1000/10000 entry）
 ├── spike/            # Notty 探针，仍在编译
 ├── examples/flows/   # flow JSON fixtures
@@ -69,7 +70,7 @@ par-code/
 - 对话超过 `context_budget_tokens` 时，送模型的上下文替换为最近 checkpoint 的**完整摘要**（Task/Decisions/Files/Interfaces/Open threads）；无 checkpoint 时用 `Par_code_context.fallback_summary` 保留原始请求与最近用户消息；**完整会话仍持久化**，回合后把新增尾巴合并回存档（v0.19.0；`PAR_COMPACT_NON_DESTRUCTIVE=0` 可回退）
 - 上下文估算（`Par_code_context.token_estimate`）区分 ASCII（约 4 字符/token）与非 ASCII（2 token/codepoint），并可通过 `~overhead_tokens` 计入 system prompt + 工具 schema（`request_overhead_tokens`）；REPL 的 status `ctx%`、压缩触发/after、`/cost` 都使用含开销的估算
 - 项目/用户指令（`Par_code_instructions`）从 `~/.par/AGENTS.md`、`~/.par/CLAUDE.md`、项目根 `AGENTS.md`、`CLAUDE.md` 加载，项目级后置以在冲突时优先；跳过符号链接/二进制，单文件 32 KiB、总 64 KiB，UTF-8 安全截断；通过 `build_instructions_appendix` 同时注入 TUI 与 `run_single_shot`，`/health` 输出 `Instructions: ...`
-- 记忆（强记忆）：embedding 是可选增强，未配置或创建失败时 `Par_code_setup` 使用 disabled embedding service，启动不失败（配置了但失败时 warning）；空 key 的 OpenAI 兼容 profile 走 PAR `Custom` transport（无 Authorization 头），Ollama 用 `ollama` 占位 key。`Par_code_memory.recall` 在 hybrid/FTS 返回空时做参数化 `LIKE ESCAPE` 子串回退（按 project scope、更新 usage_count），解决 FTS5 unicode61 把连续中文当单 token 导致中文查不到及提取器去重失效；TUI `/memory` 支持 list/search/show/forget（y/n 确认）/export（默认 `MEMORY.md`，原子写）
+- 记忆（强记忆）：embedding 是可选增强，未配置或创建失败时 `Par_code_setup` 使用 disabled embedding service，启动不失败（配置了但失败时 warning）；空 key 的 OpenAI 兼容 profile 走 PAR `Custom` transport（无 Authorization 头），Ollama 用 `ollama` 占位 key。`Par_code_memory.recall` 在 hybrid/FTS 返回空时做参数化 `LIKE ESCAPE` 子串回退（按 project scope、更新 usage_count），解决 FTS5 unicode61 把连续中文当单 token 导致中文查不到及提取器去重失效；TUI `/memory` 支持 list/search/show/forget（y/n 确认）/export（默认 `MEMORY.md`，原子写）。未配置 `embedding_model` 时启动调用 `Par_code_embedding.discover` 探测本地源（配置 base、活动 loopback provider、`OLLAMA_HOST`、Ollama/LM Studio/llama.cpp/vLLM 默认端口），真实 `/embeddings` 向量长度决定 dimension；`PAR_EMBEDDING_AUTO_DETECT=off` 关闭；向量索引记录 base_url/model/dimension，变化时清空重嵌，维度变化重建 vec 表，vec0 缺失仅告警并降级关键词。`vendor/sqlite-vec` 由 `bin/dune` 编译到可执行文件旁并由安装/升级包携带。
 - 每次 invoke / 落库前 `Par_code_payload.sanitize` 清洗会话：删孤立 tool result、非对象 tool_call 参数归一 `{}`；所有 agent 带 `context_window_override`（默认 128000）+ `context_strategy:None`（v0.8.1+）
 - v0.8.2 交互约定：工具/状态行前先 flush pending markdown；`/cost` 只展示真实计数器；手动 `/checkpoint` 不触发提取；doom-loop action-streak 排除 bash/编辑（细节在 `lib/AGENTS.md`）
 - v0.9.0 W0/W1/W2（进行中）：用户 skill 放在 `./.par/skills/<id>/skill.md` 或 `~/.par/skills/`；只有 Manual trigger 会被注册为 `/<id>`；SDK 不读 `body_path`，par-code 自己读正文；`/distill` 生成提案、确认后原子写盘，`--force` 先备份（细节在 `lib/AGENTS.md`）

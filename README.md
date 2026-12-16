@@ -114,13 +114,20 @@ index is injected into the system prompt each turn; the agent can call
 salient facts during long sessions, and you can ask it to remember something
 explicitly at any time.
 
-Semantic (vector) search is enabled when an embedding model is configured. It
-is optional: keyless local OpenAI-compatible or Ollama endpoints start and run
-without an API key, and if embeddings are unconfigured or unavailable search
-falls back to keyword FTS instead of blocking startup. If a query returns no
-FTS match (notably Chinese substrings such as `缩进` against
-`项目使用两空格缩进`), a parameterized substring fallback searches summaries and
-content within the project scope.
+Semantic (vector) search needs no embedding configuration when a local
+OpenAI-compatible or Ollama endpoint is running. At startup par probes the
+configured embedding base, the active loopback provider, `OLLAMA_HOST`, and
+common local endpoints (Ollama, LM Studio, llama.cpp, vLLM), confirms a source
+with a small `/embeddings` request, and uses the returned model and dimension
+automatically; set `PAR_EMBEDDING_AUTO_DETECT=off` to disable probing. An
+explicit `embedding_model` still takes precedence. It is optional: keyless
+local endpoints start and run without an API key, and if no embedding source
+is available search falls back to keyword FTS instead of blocking startup.
+`/health` shows the embedding source and vector-index state. The sqlite-vec
+extension is built and installed beside par; a source build needs a C compiler
+(already required by the installer). If a query returns no FTS match (notably
+Chinese substrings such as `缩进` against `项目使用两空格缩进`), a parameterized
+substring fallback searches summaries and content within the project scope.
 
 You stay in control from the shell or from the TUI. The TUI commands are
 `/memory` (list), `/memory search <query>`, `/memory show <id>`, `/memory

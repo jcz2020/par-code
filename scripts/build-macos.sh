@@ -8,6 +8,7 @@
 #     par                       ← the binary
 #     libsqlite3.0.dylib        ← bundled (par links sqlite3-ocaml)
 #     libgmp.10.dylib           ← bundled (par links mirage-crypto-rng → libgmp)
+#     vec0.dylib                ← sqlite-vec loadable extension (semantic memory)
 #
 # macOS dylib bundling pattern:
 #   - Binary gets -add_rpath @loader_path  → @rpath contains the binary's dir.
@@ -149,6 +150,8 @@ dune build
 
 BIN=_build/default/bin/main.exe
 [ -f "$BIN" ] || die "built binary not found at $BIN"
+VEC0="$(dirname "$BIN")/vec0.dylib"
+[ -f "$VEC0" ] || die "built sqlite-vec extension not found at $VEC0"
 
 # --- locate dylibs -----------------------------------------------------------
 # libsqlite3 is built from amalgamation (build_sqlite3_amalgamation above).
@@ -184,6 +187,7 @@ mkdir -p "$STAGING"
 cp "$BIN" "$STAGING/par"
 cp "$SQLITE_DYLIB" "$STAGING/libsqlite3.0.dylib"
 cp "$GMP_DYLIB"    "$STAGING/libgmp.10.dylib"
+cp "$VEC0"          "$STAGING/vec0.dylib"
 chmod +x "$STAGING/par"
 
 cd "$STAGING"

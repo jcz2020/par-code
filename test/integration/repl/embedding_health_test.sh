@@ -59,7 +59,12 @@ PY
 }
 
 vec_extension_ready() {
-  [ -n "${PAR_VEC_EXTENSION_PATH:-}" ] && [ -f "$PAR_VEC_EXTENSION_PATH" ]
+  if [ -n "${PAR_VEC_EXTENSION_PATH:-}" ] && [ -f "$PAR_VEC_EXTENSION_PATH" ]; then
+    return 0
+  fi
+  local dir
+  dir="$(dirname "$PAR_BIN")"
+  [ -f "$dir/vec0.so" ] || [ -f "$dir/vec0.dylib" ]
 }
 
 test_health_shows_auto_embedding() {

@@ -334,6 +334,14 @@ install_file_atomic() {
     mv "$_tmp" "$_dst" || { rm -f "$_tmp"; return 1; }
 }
 
+install_data_file_atomic() {
+    _src="$1"; _dst="$2"
+    _tmp="${_dst}.new.$$"
+    cp -f "$_src" "$_tmp" || { rm -f "$_tmp"; return 1; }
+    chmod 0644 "$_tmp" || { rm -f "$_tmp"; return 1; }
+    mv "$_tmp" "$_dst" || { rm -f "$_tmp"; return 1; }
+}
+
 # maybe_update_path: add $PREFIX/bin to shell rc via idempotent markers.
 # Detects $SHELL and writes to ~/.bashrc / ~/.zshrc / fish config.
 # Non-interactive (curl|bash): auto-adds without prompting.
@@ -596,10 +604,23 @@ install_from_source() {
         error "built binary not found at $_built"
         exit 1
     fi
+    case "$PLATFORM" in
+        darwin-*) _vec_ext="dylib" ;;
+        *) _vec_ext="so" ;;
+    esac
+    _vec_built="_build/default/bin/vec0.$_vec_ext"
+    if [ ! -f "$_vec_built" ]; then
+        error "built sqlite-vec extension not found at $_vec_built"
+        exit 1
+    fi
     mkdir -p "$PREFIX/bin"
     ensure_target_writable
     install_file_atomic "$_built" "$PREFIX/bin/par" || {
         error "failed to install the built binary (smoke test or rename failed)"
+        exit 1
+    }
+    install_data_file_atomic "$_vec_built" "$PREFIX/bin/vec0.$_vec_ext" || {
+        error "failed to install the built sqlite-vec extension"
         exit 1
     }
 

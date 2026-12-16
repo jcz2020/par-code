@@ -205,14 +205,32 @@ let raw_text db sql =
        | Sqlite3.Rc.ROW -> Sqlite3.column_text stmt 0
        | _ -> "")
 
-let vec_extension_available () =
+let find_vec_extension () =
   match Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" with
-  | Some path when Sys.file_exists path -> true
-  | _ -> false
+  | Some path when Sys.file_exists path -> Some path
+  | _ ->
+    List.find_opt Sys.file_exists
+      [ "_build/default/bin/vec0.so"; "../bin/vec0.so";
+        "_build/default/bin/vec0.dylib"; "../bin/vec0.dylib" ]
+
+let with_vec_extension f =
+  match Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" with
+  | Some path when Sys.file_exists path -> f ()
+  | _ ->
+    (match find_vec_extension () with
+     | None -> ()
+     | Some path ->
+       let old = Sys.getenv_opt "PAR_VEC_EXTENSION_PATH" in
+       Unix.putenv "PAR_VEC_EXTENSION_PATH" path;
+       Fun.protect
+         ~finally:(fun () ->
+           match old with
+           | Some v -> Unix.putenv "PAR_VEC_EXTENSION_PATH" v
+           | None -> Unix.putenv "PAR_VEC_EXTENSION_PATH" "")
+         f)
 
 let test_vector_index_sync_and_rebuild () =
-  if not (vec_extension_available ()) then ()
-  else
+  with_vec_extension (fun () ->
     with_temp_home (fun ~tmpdir:_ ->
         let vec_of dim s =
           let relevant =
@@ -294,7 +312,7 @@ let test_vector_index_sync_and_rebuild () =
                (raw_int raw4 "SELECT count(*) FROM memory_entries_vec");
              Alcotest.(check int) "state dimension updated" 4
                (raw_int raw4
-                  "SELECT dimension FROM par_code_embedding_state WHERE id = 1")))
+                  "SELECT dimension FROM par_code_embedding_state WHERE id = 1"))))
 
 let () =
   Alcotest.run "par_code_memory_eval"

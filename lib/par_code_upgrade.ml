@@ -355,9 +355,10 @@ let banner_version output =
   | _ -> None
 
 (* v0.18.11 (#47): a release is more than the par binary. The archive ships
-   libsqlite3/libgmp beside it, and replacing only [par] leaves the old shared
-   libraries loading under a new binary. *)
-let bundled_lib_prefixes = [ "libsqlite3"; "libgmp" ]
+   libsqlite3/libgmp and the sqlite-vec extension beside it; replacing only
+   [par] leaves the old shared libraries or extension loading under a new
+   binary. *)
+let bundled_lib_prefixes = [ "libsqlite3"; "libgmp"; "vec0" ]
 
 let is_bundled_lib name =
   let name = String.lowercase_ascii name in

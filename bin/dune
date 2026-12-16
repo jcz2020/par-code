@@ -4,3 +4,29 @@
  (package par_code)
  (modules main cli_args)
   (libraries cmdliner par_code par eio eio_main mirage-crypto-rng.unix yojson logs))
+
+; sqlite-vec loadable extension used by Par_memory.Sqlite_memory (FTS5 + vec0).
+; It sits next to the executable so the SDK's exe_dir lookup finds it. Both
+; platform names are produced so Dune's default alias resolves every file an
+; install stanza mentions; each platform installs only its own extension.
+(rule
+ (targets vec0.so vec0.dylib)
+ (deps
+  ../vendor/sqlite-vec/sqlite-vec.c
+  ../vendor/sqlite-vec/sqlite-vec.h
+  ../vendor/sqlite-vec/sqlite3ext.h)
+ (action
+  (progn
+   (run cc -fPIC -shared -O3 -I../vendor/sqlite-vec
+     ../vendor/sqlite-vec/sqlite-vec.c -o vec0.so -lm)
+   (run cp vec0.so vec0.dylib))))
+
+(install
+ (section bin)
+ (files (vec0.so as vec0.so))
+ (enabled_if (= %{system} "linux")))
+
+(install
+ (section bin)
+ (files (vec0.dylib as vec0.dylib))
+ (enabled_if (= %{system} "macos")))

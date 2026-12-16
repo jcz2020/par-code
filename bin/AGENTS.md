@@ -8,7 +8,7 @@
 |---|---|
 | Subcommand groups, dispatch, exit codes, rendering | `main.ml` (739) — 37 `cmd_*` fns, 7 Cmdliner groups, 11 `Par_code_*` modules (160 qualified refs) |
 | Flag definitions | `cli_args.ml` (214) — 36 args, one `let` each; `main.ml` is the single consumer |
-| Build stanza | `dune` — `(executable (name main) (public_name par) (package par_code) (modules main cli_args))` |
+| Build stanza | `dune` — executable stanza + sqlite-vec `vec0.so`/`vec0.dylib` build and install rules beside `par` |
 
 Subcommand tree: `par` (REPL, default; piped stdin = one-shot), `ask`, `connect [list|use|remove]` (default = masked-key picker; the setup path), `config show [--all]|set|advanced` (bare `config` = short menu), `upgrade` (`update` alias; `--check/--to/--uninstall/--purge`), `memory list|add|forget|show|export|prune|search|search-history|reindex|vacuum`, `plan list|show|prune`, `session list|show|fork`.
 

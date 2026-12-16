@@ -38,6 +38,23 @@
 - **Deterministic memory evaluation suite**: new tests cover reopen/persistence,
   project isolation, Chinese substring recall, embedding-failure graceful
   fallback, and memory-index injection.
+- **Zero-config local embeddings**: when no `embedding_model` is configured,
+  startup probes the configured embedding base, active loopback provider,
+  `OLLAMA_HOST`, and common local endpoints (Ollama, LM Studio, llama.cpp,
+  vLLM), accepts a source only after a small `/embeddings` request returns a
+  real vector, and adopts that model and dimension automatically.
+  `PAR_EMBEDDING_AUTO_DETECT=off` disables probing; failures stay non-fatal
+  and fall back to keyword memory search. `/health` reports the detected source
+  and index state.
+- **Vector index stays in sync**: memory records the embedding base URL, model,
+  and dimension; changing the source clears and re-embeds vectors, switching
+  dimensions rebuilds the vec0 table, and a missing sqlite-vec extension
+  warns and stays keyword-only instead of breaking memory writes.
+- **sqlite-vec ships with par**: the v0.1.9 loadable extension is compiled from
+  the vendored source by Dune beside the executable (`vec0.so` on Linux,
+  `vec0.dylib` on macOS), installed by `dune install`, included in Linux/macOS
+  release archives, and copied by source installs, upgrades, and uninstall
+  bookkeeping, so semantic recall works without a manual extension path.
 
 ## v0.20.3 — Actionable interrupted-run recovery (released 2026-12-14)
 
