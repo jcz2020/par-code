@@ -2257,6 +2257,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            loop ()
          | "/health" ->
            format_health ui (Runtime.health rt);
+           Par_code_ui.render_notice ui
+             ("  Embedding:  " ^ Par_code_embedding.status_line ());
            let project_root = Par_code_memory.resolve_project_id () in
            let config_dir = Par_code_config.config_dir () in
            let paths =

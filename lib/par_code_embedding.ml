@@ -336,19 +336,19 @@ let parse_embedding_dimension json =
 
 let user_agent = "par-code/" ^ Par_code_version.version
 
-let http_request ~net ~url ~method_ ~body ~timeout =
+let http_request ~net ~base_url ~path_suffix ~method_ ~body ~timeout =
   try
-    let parsed = Par.Http_client.parse_url url in
+    let parsed = Par.Http_client.parse_url base_url in
+    let path = parsed.path ^ path_suffix in
     let headers =
       [ ("Accept", "application/json"); ("User-Agent", user_agent) ]
     in
     let request =
       match method_ with
       | `GET ->
-        Par.Http_client.build_http_get ~host:parsed.host ~path:parsed.path
-          ~headers
+        Par.Http_client.build_http_get ~host:parsed.host ~path ~headers
       | `POST ->
-        Par.Http_client.build_http_request ~host:parsed.host ~path:parsed.path
+        Par.Http_client.build_http_request ~host:parsed.host ~path
           ~headers:(("Content-Type", "application/json") :: headers) ~body
     in
     let resp =
@@ -357,14 +357,19 @@ let http_request ~net ~url ~method_ ~body ~timeout =
     if resp.status >= 200 && resp.status < 300 then Some resp.body else None
   with _ -> None
 
-let get_json ~net ~url ~timeout =
-  match http_request ~net ~url ~method_:`GET ~body:"" ~timeout with
+let get_json ~net ~base_url ~path_suffix ~timeout =
+  match
+    http_request ~net ~base_url ~path_suffix ~method_:`GET ~body:""
+      ~timeout
+  with
   | None -> None
   | Some body ->
     (try Some (Yojson.Safe.from_string body) with _ -> None)
 
-let post_json ~net ~url ~body ~timeout =
-  match http_request ~net ~url ~method_:`POST ~body ~timeout with
+let post_json ~net ~base_url ~path_suffix ~body ~timeout =
+  match
+    http_request ~net ~base_url ~path_suffix ~method_:`POST ~body ~timeout
+  with
   | None -> None
   | Some resp_body ->
     (try Some (Yojson.Safe.from_string resp_body) with _ -> None)
@@ -377,14 +382,18 @@ let root_of_base base =
 
 let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
   let models =
-    match get_json ~net ~url:(c.base_url ^ "/models") ~timeout:timeout_get with
+    match
+      get_json ~net ~base_url:c.base_url ~path_suffix:"models"
+        ~timeout:timeout_get
+    with
     | Some j -> models_from_openai_json j
     | None -> []
   in
   let root = root_of_base c.base_url in
   let explicit_embedding_models =
     match
-      get_json ~net ~url:(root ^ "/api/v0/models") ~timeout:timeout_get
+      get_json ~net ~base_url:root ~path_suffix:"api/v0/models"
+        ~timeout:timeout_get
     with
     | Some j -> embedding_models_from_lmstudio_json j
     | None -> []
@@ -393,7 +402,8 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
     if models <> [] then models
     else
       match
-        get_json ~net ~url:(root ^ "/api/tags") ~timeout:timeout_get
+        get_json ~net ~base_url:root ~path_suffix:"api/tags"
+          ~timeout:timeout_get
       with
       | Some j -> models_from_ollama_tags_json j
       | None -> []
@@ -414,8 +424,8 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
                ("input", `List [ `String "par embedding probe" ]) ])
       in
       (match
-         post_json ~net ~url:(c.base_url ^ "/embeddings") ~body
-           ~timeout:timeout_embed
+         post_json ~net ~base_url:c.base_url ~path_suffix:"embeddings"
+           ~body ~timeout:timeout_embed
        with
        | Some json ->
          (match parse_embedding_dimension json with

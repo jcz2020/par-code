@@ -210,15 +210,62 @@ let disabled_embedding_service () : Types.embedding_service =
   { embed_fn = (fun _msgs -> Error Types.Embedding_unsupported);
     close_fn = (fun () -> ()) }
 
+let embedding_base_url_for (tag : Par_code_config.provider_tag)
+    api_base ~embedding_base_url =
+  match embedding_base_url with
+  | Some u when String.trim u <> "" -> String.trim u
+  | _ ->
+    (match tag, api_base with
+     | `Ollama, _ -> "http://localhost:11434/v1"
+     | `Openai, Some b when String.trim b <> "" -> String.trim b
+     | `Openai, _ -> ""
+     | `Anthropic, _ | `Custom _, _ -> "")
+
+let make_openai_embedding_service ?(api_key = "") ~base_url ~model
+    ?session_header
+    (net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t) :
+    (Types.embedding_service, string) result =
+  let open Types in
+  if String.trim base_url = "" then Error "embedding API base URL is empty"
+  else
+    let net_gen = (net :> [ `Generic ] Eio.Net.ty Eio.Net.t) in
+    (* PAR's Openai provider rejects an empty key. Local embedding endpoints
+       often ignore Authorization; if they reject it, PAR's hybrid search
+       falls back to FTS at query time. *)
+    let key =
+      match String.trim api_key with
+      | "" -> "par-no-key"
+      | k -> k
+    in
+    let cfg =
+      Openai { api_key = key; base_url = Some base_url;
+               organization = None; embedding_model = Some model;
+               prompt_cache_key = None }
+    in
+    match Openai_provider.create cfg with
+    | Error e -> Error (error_to_string e)
+    | Ok client ->
+      Openai_provider.set_network client net_gen;
+      let session_id =
+        Printf.sprintf "par-embed-%d-%d" (Unix.getpid ())
+          (int_of_float (Unix.gettimeofday () *. 1000.))
+      in
+      let call f =
+        match session_header with
+        | Some name ->
+          Par.Http_headers.with_headers [ (name, session_id) ] f
+        | None -> f ()
+      in
+      Ok
+        { embed_fn = (fun msgs -> call (fun () -> Openai_provider.embed client msgs));
+          close_fn = (fun () -> Openai_provider.close client) }
+
 (* #71: embedding support is optional memory infrastructure. Creating the
    client must never exit the process or block chat startup; callers get an
    error string and fall back to keyword-only memory search. *)
 let make_embedding_service_result (tag : Par_code_config.provider_tag)
     api_key api_base ?embedding_base_url ?embedding_model ?session_header
-    (net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t) :
-    (Types.embedding_service, string) result =
-  let open Types in
-  let net_gen = (net :> [ `Generic ] Eio.Net.ty Eio.Net.t) in
+    net : (Types.embedding_service, string) result =
   match embedding_model with
   | None -> Error "no embedding model configured"
   | Some model when String.trim model = "" -> Error "no embedding model configured"
@@ -228,49 +275,10 @@ let make_embedding_service_result (tag : Par_code_config.provider_tag)
        Error "the active Anthropic profile has no embeddings endpoint"
      | `Custom _ ->
        Error "custom provider embeddings are not supported"
-     | (`Openai | `Ollama) as t ->
-       let base_url =
-         match embedding_base_url with
-         | Some u when String.trim u <> "" -> String.trim u
-         | _ ->
-           (match t, api_base with
-            | `Ollama, _ -> "http://localhost:11434/v1"
-            | `Openai, Some b when String.trim b <> "" -> String.trim b
-            | `Openai, _ -> "")
-       in
-       if base_url = "" then Error "embedding API base URL is empty"
-       else begin
-         (* PAR's Openai provider rejects an empty key. Local embedding
-            endpoints often ignore Authorization; if they reject it, PAR's
-            hybrid search falls back to FTS at query time. *)
-         let key =
-           match String.trim api_key with
-           | "" -> "par-no-key"
-           | k -> k
-         in
-         let cfg =
-           Openai { api_key = key; base_url = Some base_url;
-                    organization = None; embedding_model = Some model;
-                    prompt_cache_key = None }
-         in
-         match Openai_provider.create cfg with
-         | Error e -> Error (error_to_string e)
-         | Ok client ->
-           Openai_provider.set_network client net_gen;
-           let session_id =
-             Printf.sprintf "par-embed-%d-%d" (Unix.getpid ())
-               (int_of_float (Unix.gettimeofday () *. 1000.))
-           in
-           let call f =
-             match session_header with
-             | Some name ->
-               Par.Http_headers.with_headers [ (name, session_id) ] f
-             | None -> f ()
-           in
-           Ok
-             { embed_fn = (fun msgs -> call (fun () -> Openai_provider.embed client msgs));
-               close_fn = (fun () -> Openai_provider.close client) }
-       end)
+     | (`Openai | `Ollama) ->
+       let base_url = embedding_base_url_for tag api_base ~embedding_base_url in
+       make_openai_embedding_service ~api_key ~base_url ~model
+         ?session_header net)
 
 let make_runtime_config (cfg : Par_code_config.config) =
   { Types.
@@ -382,6 +390,16 @@ let attach_mcp_tools rt ~agent_id : Types.tool_descriptor list =
            (error_to_string e));
       []
 
+type embedding_selection =
+  | Embedding_service of {
+      service : Types.embedding_service;
+      origin : Par_code_embedding.origin;
+      base_url : string;
+      model : string;
+      dimension : int;
+    }
+  | Embedding_off of string
+
 let setup_runtime (cfg : Par_code_config.config) ~f =
   ensure_rng ();
   Par_code_payload.configure
@@ -398,6 +416,9 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   clock_ref := Some (Eio.Stdenv.clock env);
   env_ref := Some env;
   let net = Eio.Stdenv.net env in
+  (* The MCP HTTP transport and the embedding discovery probes rely on the
+     module-level HTTP clock for bounded timeouts. *)
+  Par.Http_client.set_clock (Eio.Stdenv.clock env);
   let profiles = ref (Par_code_config.profiles cfg) in
   let active_profile = Par_code_config.active_profile cfg in
   if String.trim active_profile.model = "" then begin
@@ -410,9 +431,13 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   let active_ref = ref active_profile.name in
   let llm =
     Par_code_providers.make_llm_service ~active:active_ref ~profiles net in
-  let embedding_service =
+  let embedding_selection =
     match cfg.Par_code_config.embedding_model with
     | Some m when String.trim m <> "" ->
+      let base_url =
+        embedding_base_url_for provider_tag active_profile.api_base
+          ~embedding_base_url:cfg.Par_code_config.embedding_base_url
+      in
       (match
          make_embedding_service_result provider_tag
            (Par_code_providers.effective_api_key active_profile)
@@ -422,24 +447,57 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
            ?session_header:active_profile.session_header
            net
        with
-       | Ok service -> Some service
+       | Ok service ->
+         Embedding_service
+           { service; origin = Par_code_embedding.Configured;
+             base_url; model = m;
+             dimension = cfg.Par_code_config.embedding_dimension }
        | Error msg ->
          ui_render_warning
            (Printf.sprintf
               "Warning: semantic memory embeddings disabled (%s); using keyword memory search."
               msg);
-         None)
-    | _ -> None
+         Embedding_off msg)
+    | _ ->
+      if not (Par_code_embedding.auto_detect_enabled ()) then
+        Embedding_off "auto-detection disabled"
+      else
+        (match
+           Par_code_embedding.discover
+             ~net:(net :> [ `Generic ] Eio.Net.ty Eio.Net.t)
+             ~embedding_base_url:cfg.Par_code_config.embedding_base_url
+             ~active_profile:(Some active_profile) ()
+         with
+         | Found src ->
+           (match
+              make_openai_embedding_service ~base_url:src.base_url
+                ~model:src.model net
+            with
+            | Ok service ->
+              Embedding_service
+                { service;
+                  origin = Par_code_embedding.Auto_local src.label;
+                  base_url = src.base_url; model = src.model;
+                  dimension = src.dimension }
+            | Error msg ->
+              ui_render_warning
+                (Printf.sprintf
+                   "Warning: local embedding source %s at %s unusable (%s); using keyword memory search."
+                   src.model src.base_url msg);
+              Embedding_off msg)
+         | Disabled -> Embedding_off "auto-detection disabled"
+         | Not_found -> Embedding_off "no local embedding source found")
+  in
+  let embedding_service =
+    match embedding_selection with
+    | Embedding_service s -> Some s.service
+    | Embedding_off _ -> None
   in
   let embeddings =
     match embedding_service with
     | Some service -> service
     | None -> disabled_embedding_service ()
   in
-  (* v0.11.0: the MCP HTTP transport borrows Http_timeout's module-level clock,
-     which the SDK only sets while building a provider HTTP client. Set it here
-     so HTTP MCP servers work regardless of provider/order (par#36). *)
-  Par.Http_timeout.set_clock (Eio.Stdenv.clock env);
   match
     Runtime.create ~persistence:pers ~llm ~embeddings ~config:runtime_config
       ~mcp_servers:cfg.Par_code_config.mcp_servers
@@ -453,15 +511,21 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   | Ok rt ->
     (* Open the memory database for project memory (v0.3.0). *)
     let memory_embedding_fn : Par_memory.Memory_service.embedding_fn option =
-      match embedding_service with
-      | None -> None
-      | Some service ->
-        Some (fun texts ->
-          match service.Types.embed_fn texts with
-          | Ok vecs -> Ok vecs
-          | Error e -> Error (error_to_string e))
+      match embedding_selection with
+      | Embedding_off _ -> None
+      | Embedding_service s ->
+        Some
+          (fun texts ->
+             match s.service.Types.embed_fn texts with
+             | Ok vecs -> Ok vecs
+             | Error e -> Error (error_to_string e))
     in
-    let mem_db = match Par_code_memory.open_db ?embedding_fn:memory_embedding_fn ~dimension:cfg.Par_code_config.embedding_dimension () with
+    let embedding_dimension =
+      match embedding_selection with
+      | Embedding_off _ -> cfg.Par_code_config.embedding_dimension
+      | Embedding_service s -> s.dimension
+    in
+    let mem_db = match Par_code_memory.open_db ?embedding_fn:memory_embedding_fn ~dimension:embedding_dimension () with
       | Ok t -> Some t
       | Error (`Db_error msg) ->
         ui_render_warning (Printf.sprintf "Warning: memory DB unavailable: %s" msg);
@@ -470,6 +534,57 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
     (match mem_db with
      | Some t -> Par_code_checkpoint.create_schema (Par_code_memory.raw_db t)
      | None -> ());
+    (match embedding_selection, mem_db, memory_embedding_fn with
+     | Embedding_off reason, _, _ ->
+       Par_code_embedding.set_status (Off reason)
+     | Embedding_service _, None, _ ->
+       Par_code_embedding.set_status (Off "memory database unavailable")
+     | Embedding_service s, Some t, Some fn ->
+       (match Par_code_memory.vector_dimension t with
+        | None ->
+          ui_render_warning
+            (Printf.sprintf
+               "Warning: embedding source %s detected but sqlite-vec is unavailable; memory search stays keyword-only."
+               s.model);
+          Par_code_embedding.set_status
+            (Ready
+               { origin = s.origin; base_url = s.base_url; model = s.model;
+                 dimension = s.dimension; index = Unavailable })
+        | Some actual when actual <> s.dimension ->
+          let msg =
+            Printf.sprintf "vector table dimension %d does not match %d"
+              actual s.dimension
+          in
+          ui_render_warning
+            (Printf.sprintf
+               "Warning: memory semantic index unavailable (%s); using keyword memory search."
+               msg);
+          Par_code_embedding.set_status
+            (Ready
+               { origin = s.origin; base_url = s.base_url; model = s.model;
+                 dimension = s.dimension; index = Sync_failed msg })
+        | Some _ ->
+          (match
+             Par_code_memory.sync_embedding_index t ~embedding_fn:fn
+               ~base_url:s.base_url ~model:s.model ~dimension:s.dimension
+           with
+           | Ok _ ->
+             Par_code_embedding.set_status
+               (Ready
+                  { origin = s.origin; base_url = s.base_url;
+                    model = s.model; dimension = s.dimension;
+                    index = Indexed })
+           | Error (`Db_error msg) ->
+             ui_render_warning
+               (Printf.sprintf
+                  "Warning: memory semantic index unavailable (%s); using keyword memory search."
+                  msg);
+             Par_code_embedding.set_status
+               (Ready
+                  { origin = s.origin; base_url = s.base_url;
+                    model = s.model; dimension = s.dimension;
+                    index = Sync_failed msg })))
+     | Embedding_service _, Some _, None -> ());
     let tools = Builtin_tools.builtin_tools ~switch ~net ~workspace:(Runtime.workspace rt) in
     List.iter (fun (tb : Types.tool_binding) ->
       (match Runtime.register_tool rt
