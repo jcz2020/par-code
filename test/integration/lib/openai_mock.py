@@ -6,7 +6,9 @@ Writes the chosen TCP port to PORT_FILE before serving; appends one JSON
 object per HTTP request (method, path, headers, body) to LOG_FILE.
 Supports GET /v1/models and POST /v1/chat/completions (streaming and not).
 """
+import hashlib
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +16,37 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT_FILE = sys.argv[1]
 LOG_FILE = sys.argv[2]
 LOCK = threading.Lock()
+EMBED_MODEL = os.environ.get("MOCK_EMBED_MODEL", "mock-embed")
+EMBED_DIM = int(os.environ.get("MOCK_EMBED_DIM", "8"))
+CHAT_ONLY = os.environ.get("MOCK_CHAT_ONLY", "") in ("1", "true", "yes")
+
+
+def embed_vector(text, dim):
+    """Deterministic concept vectors so semantic recall is testable without an LLM."""
+    t = text.lower()
+    buckets = [
+        ["auth", "login", "authentication", "session", "认证", "登录", "鉴权"],
+        ["indent", "format", "spaces", "style", "缩进", "格式", "两空格"],
+        ["database", "sqlite", "save", "db", "数据库", "保存"],
+        ["test", "dune", "runtest", "测试"],
+        ["ui", "tui", "render", "界面"],
+        ["error", "fail", "失败", "错误"],
+        ["memory", "remember", "记忆"],
+        ["project", "rule", "instruction", "项目", "指令"],
+    ]
+    vec = [0.0] * dim
+    for i, keys in enumerate(buckets):
+        if i >= dim:
+            break
+        if any(k in t for k in keys):
+            vec[i] = 1.0
+    if not any(vec):
+        digest = hashlib.sha256(t.encode("utf-8")).digest()
+        for j in range(dim):
+            vec[j] = (digest[j % len(digest)] % 9) / 10.0
+        if not any(vec):
+            vec[dim - 1] = 0.1
+    return vec
 
 
 def log_request(method, path, headers, body):
@@ -44,14 +77,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         log_request("GET", self.path, dict(self.headers), None)
-        if self.path.rstrip("/").endswith("/models"):
-            self._json(200, {
-                "object": "list",
-                "data": [
-                    {"id": "mock-chat", "object": "model"},
-                    {"id": "mock-embed", "object": "model"},
-                ],
-            })
+        if self.path.rstrip("/").endswith("/models") and "/v1/" in self.path:
+            data = [{"id": "mock-chat", "object": "model"}]
+            if not CHAT_ONLY:
+                data.append({"id": EMBED_MODEL, "object": "model"})
+            self._json(200, {"object": "list", "data": data})
+        elif self.path.rstrip("/").endswith("/api/v0/models"):
+            data = [{"id": "mock-chat", "type": "llm"}]
+            if not CHAT_ONLY:
+                data.append({"id": EMBED_MODEL, "type": "embeddings"})
+            self._json(200, {"object": "list", "data": data})
+        elif self.path.rstrip("/").endswith("/api/tags"):
+            models = [{"name": "mock-chat:latest"}]
+            if not CHAT_ONLY:
+                models.append({"name": EMBED_MODEL + ":latest"})
+            self._json(200, {"models": models})
         else:
             self._json(404, {"error": {"message": "not found"}})
 
@@ -63,6 +103,29 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             body = {"_raw": raw.decode("utf-8", "replace")}
         log_request("POST", self.path, dict(self.headers), body)
+        if self.path.rstrip("/").endswith("/embeddings"):
+            if CHAT_ONLY:
+                self._json(404, {"error": {"message": "embeddings unsupported"}})
+                return
+            model = body.get("model", EMBED_MODEL)
+            inp = body.get("input", [])
+            texts = [inp] if isinstance(inp, str) else (inp or [])
+            data = []
+            for i, text in enumerate(texts):
+                if not isinstance(text, str):
+                    text = json.dumps(text, ensure_ascii=False)
+                data.append({
+                    "object": "embedding",
+                    "index": i,
+                    "embedding": embed_vector(text, EMBED_DIM),
+                })
+            self._json(200, {
+                "object": "list",
+                "model": model,
+                "data": data,
+                "usage": {"prompt_tokens": max(1, len(texts)), "total_tokens": max(1, len(texts))},
+            })
+            return
         if not self.path.rstrip("/").endswith("/chat/completions"):
             self._json(404, {"error": {"message": "not found"}})
             return

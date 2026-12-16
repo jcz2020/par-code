@@ -16,6 +16,7 @@ setup_home() {
   export PAR_NO_MODEL_REFRESH=1
   export PAR_NO_AUTO_EXTRACT=1
   export PAR_NO_CHECKPOINT=1
+  export PAR_EMBEDDING_AUTO_DETECT=0
   write_dummy_config
 }
 
@@ -39,7 +40,7 @@ tmux_spawn() {
   # v0.18.11: quote both paths. A checkout under "Mobile Documents" made every
   # REPL test time out because the unquoted command split at the first space.
   tmux new-session -d -s "$SESSION_ID" -x 200 -y 50 \
-    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 $(printf '%q' "$PAR_BIN")"
+    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 PAR_EMBEDDING_AUTO_DETECT=${PAR_EMBEDDING_AUTO_DETECT:-1} $(printf '%q' "$PAR_BIN")"
 }
 
 tmux_wait_for() {

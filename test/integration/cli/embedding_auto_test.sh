@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname "$0")/../lib/config.sh"
+source "$(dirname "$0")/../lib/harness.sh"
+
+# Zero-config local embedding discovery: no embedding_model in config, the
+# runtime probes the active local chat base / OLLAMA_HOST and only accepts a
+# model after a real /v1/embeddings probe returns a vector.
+
+MOCK_PIDS=()
+MOCK_PORT=""
+MOCK_LOG=""
+
+cleanup_mocks() {
+  if [ "${#MOCK_PIDS[@]}" -gt 0 ]; then
+    for pid in "${MOCK_PIDS[@]}"; do
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    done
+  fi
+  MOCK_PIDS=()
+}
+
+start_mock() {
+  local name="$1"; shift
+  local port_file="$HOME/${name}.port" log_file="$HOME/${name}.log"
+  rm -f "$port_file" "$log_file"
+  env "$@" python3 "$PROJECT_ROOT/test/integration/lib/openai_mock.py" \
+    "$port_file" "$log_file" >>"$HOME/${name}.out" 2>&1 &
+  MOCK_PIDS+=("$!")
+  local deadline=$((SECONDS + 10))
+  while [ ! -s "$port_file" ]; do
+    if (( SECONDS >= deadline )); then fail "openai mock ($name) did not start"; fi
+    sleep 0.05
+  done
+  MOCK_PORT="$(cat "$port_file")"
+  MOCK_LOG="$log_file"
+}
+
+write_local_config() {
+  python3 - "$HOME/.par/config.json" "$1" <<'PY'
+import json, sys
+path, port = sys.argv[1], sys.argv[2]
+base = "http://127.0.0.1:%s/v1" % port
+cfg = {
+    "provider": "local",
+    "model": "mock-chat",
+    "api_base": base,
+    "api_key": "",
+    "auto_extract": False,
+    "checkpoint_enabled": False,
+    "snapshot_enabled": False,
+    "providers": [{
+        "name": "local",
+        "api": "openai",
+        "api_base": base,
+        "api_key": "",
+        "models": ["mock-chat"],
+        "model": "mock-chat",
+    }],
+}
+open(path, "w").write(json.dumps(cfg))
+PY
+}
+
+vec_extension_ready() {
+  [ -n "${PAR_VEC_EXTENSION_PATH:-}" ] && [ -f "$PAR_VEC_EXTENSION_PATH" ]
+}
+
+embedding_state() {
+  python3 - "$HOME/.par/par.db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+row = db.execute("select model, dimension from par_code_embedding_state where id = 1").fetchone()
+print("%s %d" % row if row else "NO_STATE")
+PY
+}
+
+test_auto_detects_active_local_base() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  start_mock embed "MOCK_EMBED_DIM=8"
+  write_local_config "$MOCK_PORT"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "hello auto embed" 2>&1)" || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$MOCK_LOG" | assert_contains '"path": "/v1/embeddings"'
+  cat "$MOCK_LOG" | assert_contains '"model": "mock-embed"'
+  cat "$MOCK_LOG" | assert_contains 'par embedding probe'
+  if vec_extension_ready; then
+    cat "$MOCK_LOG" | assert_contains 'auth module has a race condition'
+    embedding_state | assert_contains 'mock-embed 8'
+  else
+    printf '%s\n' "$out" | assert_contains 'sqlite-vec is unavailable'
+    cat "$MOCK_LOG" | assert_not_contains 'auth module has a race condition'
+  fi
+}
+
+test_embedding_model_and_dimension_switch() {
+  if ! vec_extension_ready; then
+    echo "SKIP: PAR_VEC_EXTENSION_PATH is not a usable sqlite-vec extension"
+    return 0
+  fi
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  start_mock first "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=mock-embed"
+  write_local_config "$MOCK_PORT"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "first model" 2>&1)" || fail "first ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  embedding_state | assert_contains 'mock-embed 8'
+  cleanup_mocks
+  start_mock second "MOCK_EMBED_DIM=12" "MOCK_EMBED_MODEL=mock-embed-v2"
+  write_local_config "$MOCK_PORT"
+  out="$(par_cli ask "second model" 2>&1)" || fail "second ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$MOCK_LOG" | assert_contains '"model": "mock-embed-v2"'
+  cat "$MOCK_LOG" | assert_contains 'auth module has a race condition'
+  embedding_state | assert_contains 'mock-embed-v2 12'
+  python3 - "$HOME/.par/par.db" <<'PY' | assert_contains 'float\[12\]'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+row = db.execute("select sql from sqlite_master where type='table' and name='memory_entries_vec'").fetchone()
+print(row[0] if row else "NO_VEC_TABLE")
+PY
+}
+
+test_auto_detect_can_be_disabled() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=0
+  start_mock embed "MOCK_EMBED_DIM=8"
+  write_local_config "$MOCK_PORT"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  local out
+  out="$(par_cli ask "hello no auto" 2>&1)" || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$MOCK_LOG" | assert_not_contains '/v1/embeddings'
+}
+
+test_ollama_host_finds_embedding_source() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT" chat_log="$MOCK_LOG"
+  start_mock ollama "MOCK_EMBED_DIM=8"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  export OLLAMA_HOST="127.0.0.1:${embed_port}"
+  write_local_config "$chat_port"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  local out
+  out="$(par_cli ask "hello ollama host" 2>&1)" || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$chat_log" | assert_not_contains '"model": "mock-embed"'
+  cat "$embed_log" | assert_contains '"path": "/v1/embeddings"'
+  cat "$embed_log" | assert_contains '"model": "mock-embed"'
+  cat "$embed_log" | assert_contains 'par embedding probe'
+}
+
+test_case "auto-detect active local base" test_auto_detects_active_local_base
+test_case "auto-detect can be disabled" test_auto_detect_can_be_disabled
+test_case "OLLAMA_HOST embedding source" test_ollama_host_finds_embedding_source
+test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
+run_tests "$@"
