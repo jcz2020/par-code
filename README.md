@@ -63,7 +63,11 @@ par -c 3f2a91c4
   approval prompts, and resize handling are all part of one full-screen UI.
 - **It remembers your project.** Conventions, gotchas, and decisions are stored
   per repository and recalled in later sessions — no re-explaining the layout
-  every morning.
+  every morning. Inspect and manage them from inside the TUI with `/memory`.
+- **It follows your project's rules.** `AGENTS.md` and `CLAUDE.md` in the
+  project root (and in `~/.par/`) are loaded into every turn; project-level
+  instructions come last so they win on conflict, and `/health` shows what was
+  loaded.
 - **It asks before it breaks things.** A permission ruleset decides which
   commands run, and whole-workspace snapshots make `/undo` possible.
 - **Long sessions keep the thread.** Checkpoints summarize hours of work, and a
@@ -108,7 +112,20 @@ optional vector search, scoped per project (keyed on the git root). A compact
 index is injected into the system prompt each turn; the agent can call
 `recall_memory` / `remember_memory` itself. Periodic checkpoints extract
 salient facts during long sessions, and you can ask it to remember something
-explicitly at any time. You stay in control:
+explicitly at any time.
+
+Semantic (vector) search is enabled when an embedding model is configured. It
+is optional: keyless local OpenAI-compatible or Ollama endpoints start and run
+without an API key, and if embeddings are unconfigured or unavailable search
+falls back to keyword FTS instead of blocking startup. If a query returns no
+FTS match (notably Chinese substrings such as `缩进` against
+`项目使用两空格缩进`), a parameterized substring fallback searches summaries and
+content within the project scope.
+
+You stay in control from the shell or from the TUI. The TUI commands are
+`/memory` (list), `/memory search <query>`, `/memory show <id>`, `/memory
+forget <id>` (asks for confirmation), `/memory export [path]` (default
+`MEMORY.md`), and `/memory help`.
 
 ```sh
 par memory list
@@ -124,8 +141,12 @@ Memory kinds: `preference`, `convention`, `insight`, `gotcha`, `task_map`.
 
 A checkpoint writer runs in the background and records decisions, files
 touched, and open threads. When the conversation approaches
-`context_budget_tokens`, older turns are replaced by the latest checkpoint
-summary instead of being cut off mid-sentence. `/checkpoints` lists them,
+`context_budget_tokens`, older turns are replaced by a full checkpoint brief
+(task, decisions, files, interfaces, open threads) instead of being cut off
+mid-sentence; before the first checkpoint exists, the fallback summary keeps
+the original request and the latest user messages. The estimate behind the
+status-bar `ctx` percentage and compaction includes the system prompt and tool
+schemas and counts non-ASCII/CJK text conservatively. `/checkpoints` lists them,
 `/checkpoint` forces one, and `/resume` continues a run that a crash
 interrupted. When a recovery point exists, the composer shows an actionable
 `Recovery` strip with its age, stale marker, and estimated context size. Click
@@ -258,7 +279,10 @@ providers (this keeps the first frame fast and never rewrites `config.json`);
 The same flow is available inside the interface as `/connect`. Picking an
 existing provider updates its key/endpoint/model; picking a new one adds a
 profile and switches to it immediately (the status bar and `/model` reflect
-the change without a restart).
+the change without a restart). A blank key on an OpenAI-compatible endpoint
+is supported for local servers (LM Studio, llama.cpp, vLLM): those profiles
+route through PAR's `Custom` transport with no `Authorization` header instead
+of sending an empty bearer token; Ollama keeps PAR's `ollama` placeholder key.
 
 `par config` is now a short status + menu (connect / switch / remove /
 advanced / show / quit), not a 40-question interview. `par config show` prints
@@ -266,7 +290,9 @@ the active provider with the key masked; `par config show --all` prints every
 advanced field. `par config set <field> <value>` stays available for scripts, and
 `par config advanced` is the only path that asks about tuning fields such as
 temperature, iterations, context budgets, approvals, embeddings and judge/max
-settings. Typical fields:
+settings. If an embedding model is configured but cannot be created (for
+example a missing key or an unsupported endpoint), par-code prints a warning
+and continues with keyword memory search. Typical fields:
 
 | Field | Meaning |
 |---|---|
@@ -285,7 +311,10 @@ settings. Typical fields:
 | `skill_sources` | URLs to pull remote skills from |
 
 Project state lives next to the code: `.par/` holds permissions, snapshots,
-flows, and project skills. Global state lives in `~/.par/`.
+flows, and project skills. Global state lives in `~/.par/`. User-level
+`~/.par/AGENTS.md` / `CLAUDE.md` and project-level `AGENTS.md` / `CLAUDE.md`
+are loaded automatically (project files last, so they take precedence; cap
+32 KiB per file, 64 KiB total, symlinks and binary files skipped).
 
 ### Multiple providers
 
@@ -350,6 +379,7 @@ Inside the interface:
 | `/plan`, `/build` | Read-only planning mode · full tool access |
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |
 | `/checkpoints`, `/checkpoint` | List · force a session checkpoint |
+| `/memory` | List, search, show, forget (with confirmation), or export project memories; `/memory help` for forms |
 | `/resume` | Continue, restore, or discard an interrupted run |
 | `/undo [n]`, `/snapshots` | Roll the workspace back · list snapshots |
 | `/skills`, `/distill` | List user skills · turn a workflow into one |

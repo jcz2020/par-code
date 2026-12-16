@@ -4246,3 +4246,59 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/v0.20.3-ordinary-user-audit.md`（新）、`docs/DECISIONS.md`；无代码、依赖、配置或数据库变更；工作区记录尚未提交。
 
 **回退方式**: 删除新增文档与本节记录即可；已提交的外部 issue 保留为跟踪记录，不随代码回退。
+
+## [2026-12-16] 空 key 本地端点与可选 embedding（#71）
+
+**Tag**: Fix / Provider / Memory
+
+**变更前**: 配置 `api_key: ""` 指向无需鉴权的 OpenAI 兼容本地端点时，`par ask` 在启动阶段报 `Error creating embedding provider: Invalid input: api_key must not be empty` 并退出 1；即使未配置 `embedding_model` 也无条件创建 embedding 服务。OpenAI 兼容 profile 的空 key 会被当作空 Bearer 发送。
+
+**变更后**: `Par_code_providers.make_llm_service` 对空 key 的 OpenAI 兼容 profile 改走 PAR `Custom` transport（不发送 `Authorization` 头，显式 headers/session_header 仍保留）；Ollama 继续用 `ollama` 占位 key 走 Openai 客户端；`Par_code_setup` 的 `make_embedding_service_result` 改为返回 result，`embedding_model` 未配置或创建失败时使用 `disabled_embedding_service`，内存层拿不到 embedding_fn 时只做关键词检索。配置了 embedding 但失败时打印 warning 并继续启动。
+
+**原因**: 本地模型端点通常不鉴权，聊天启动不应依赖 embedding；语义记忆是增强项，缺 key 或端点不支持时降级为 FTS/子串检索而不是阻断主流程。
+
+**影响范围**: `lib/par_code_providers.ml`、`lib/par_code_setup.ml`、`test/integration/lib/openai_mock.py`、`test/integration/cli/keyless_provider_test.sh`、`test/test_par_code_providers.ml`、`test/test_par_code_setup.ml`；无配置或数据库 schema 变更；Anthropic 仍要求非空 key。
+
+**回退方式**: 恢复 OpenAI 兼容 profile 无条件使用 Openai provider（Ollama 占位 key 行为不变）与启动时强制创建 embedding 的逻辑，删除 keyless 集成测试；已有 profile 配置不变。
+
+## [2026-12-16] 自动加载用户与项目指令文件（#79）
+
+**Tag**: Feature / Memory / Prompt
+
+**变更前**: 仓库或用户目录里的 `AGENTS.md` / `CLAUDE.md` 不会进入模型上下文；项目规则只能每次手工粘贴，抓包确认请求里只有 system + user 两条消息。
+
+**变更后**: 新增 `lib/par_code_instructions.ml|.mli`：依次读取 `~/.par/AGENTS.md`、`~/.par/CLAUDE.md`、项目根 `AGENTS.md`、项目根 `CLAUDE.md`，项目文件排在最后以在冲突时优先；跳过符号链接与二进制文件，单文件 32 KiB、总计 64 KiB 上限并按 UTF-8 码点截断；渲染成 system-prompt appendix 同时接入 TUI 与单次问答路径，`/health` 列出实际加载的文件路径（未加载时显示 `Instructions: none`）。
+
+**原因**: 强记忆的第一层是仓库自己的规则；用户级规则提供默认，项目级规则必须能覆盖它。加载必须可预期、有上限、可观测，不能静默截断或读入任意链接/二进制。
+
+**影响范围**: 新增 `lib/par_code_instructions.ml|.mli`、`test/test_par_code_instructions.ml`、`test/integration/cli/instructions_test.sh`；`lib/par_code_repl_io.ml` 新增 `build_instructions_appendix`，`lib/par_code_repl.ml` 在 TUI 与 `run_single_shot` 的 appendix 拼接并扩展 `/health`；README/AGENTS 文档同步；不改变配置或数据库。
+
+**回退方式**: 删除新模块与调用点，恢复只拼 memory appendix 的旧行为；删除/health 的 Instructions 行即可，不需要迁移数据。
+
+## [2026-12-16] 完整检查点摘要与更保守的上下文估算（#74/#75）
+
+**Tag**: Fix / Context / Compaction
+
+**变更前**: 自动压缩只取 `checkpoint.entry.task` 一行，丢失 decisions/files/interfaces/open_threads；尚无检查点时摘要固定为 `Session in progress`。token 估算只按会话消息字节数除以 4，不含 system prompt 与工具 schema，中文按 3 字节/字只算约 0.75 token/字，导致 `ctx N%` 偏低且压缩触发过晚。
+
+**变更后**: `Par_code_checkpoint.render_entry_brief` 输出完整五段摘要（空段省略）；`Par_code_repl_io.compaction_summary` 优先使用最新检查点全文摘要，无检查点时用 `Par_code_context.fallback_summary` 保留原始请求与最近用户消息。`Par_code_context` 改为 ASCII 4 字符/token、非 ASCII 2 token/codepoint，并新增 `request_overhead_tokens`（system prompt + 工具 schema）；`compact` 接受 `~overhead_tokens`，REPL 的状态栏 `ctx%`、压缩触发/压缩后估算、`/cost` 与压缩摘要统一计入该开销。
+
+**原因**: 压缩的目的就是跨过长会话保留决策和待办，只留任务标题等于丢失记忆；估算必须覆盖实际发送的完整请求和 CJK 字节成本，否则中文或工具密集会话会在宿主不知情时超出上下文窗口。
+
+**影响范围**: `lib/par_code_checkpoint.ml|.mli`、`lib/par_code_context.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_repl_io.ml`、`test/test_par_code_checkpoint.ml`、`test/test_par_code_context.ml`、`test/integration/lib/openai_mock.py`；无会话/schema 变更。
+
+**回退方式**: 恢复 `compaction_summary` 只取 task 的旧实现与 `token_estimate` 的单一 bytes/4 公式，去掉 `request_overhead_tokens` 调用；已持久化会话/检查点无需改动。
+
+## [2026-12-16] TUI `/memory` 管理与中文记忆回退（强记忆评测）
+
+**Tag**: Feature / Memory / TUI
+
+**变更前**: TUI 里没有记忆管理入口，只能退出或另开终端敲 `par memory ...`。内存检索依赖 FTS5 unicode61：连续中文被当作单个 token，`缩进` 无法匹配 `项目使用两空格缩进`，中文查询返回空，提取器的去重也因 recall 为空失效；测试只覆盖脱敏的英文查询。
+
+**变更后**: 新增纯模块 `Par_code_memory_ui.ml|.mli` 与 REPL `/memory [list [N] | search <query> | show <id> | forget <id> | export [path] | help]`：forget 先弹 y/n 确认，export 用临时文件 + rename 原子写（默认 `MEMORY.md`），`/help` 的 Continuity 组列出 `/memory`。`Par_code_memory.recall` 保留优先的 hybrid/FTS 检索，当结果为空时按空白切分 token 做参数化 `LIKE ... ESCAPE` 子串匹配（summary/content、按 project scope 隔离、按 usage/updated 排序并递增 usage_count）。新增 `test_par_code_memory_eval.ml` 覆盖重开持久化、项目隔离、中文子串召回、embedding 失败回退和索引注入，新增 `test_par_code_memory_ui.ml` 覆盖解析与渲染。
+
+**原因**: 强记忆需要用户能看见、搜索、删除、导出被记住的内容；中文用户的关键词必须能被找到，且在没有向量服务时也不能失效。子串回退只读参数化查询并从 recall 公共入口进入，避免每个调用方各自打补丁。
+
+**影响范围**: `lib/par_code_memory.ml`、`lib/par_code_memory_ui.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_ui.ml`、`test/dune`、`test/test_par_code_memory_eval.ml`、`test/test_par_code_memory_ui.ml`；不改 FTS 表结构/schema；无版本号变更。
+
+**回退方式**: 删除 memory_ui 模块与 `/memory` 分支及帮助项，恢复 `recall` 直接返回 `Sqlite_memory.search` 结果的实现；已有记忆数据不受影响。

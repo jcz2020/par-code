@@ -1,5 +1,42 @@
 # CHANGES
 
+## Unreleased — Strong memory foundation
+
+- **Keyless local endpoints start**: OpenAI-compatible profiles with a blank
+  API key now route through PAR's `Custom` transport with no `Authorization`
+  header (no empty bearer token), while Ollama keeps PAR's `ollama` placeholder
+  key, so LM Studio, llama.cpp, vLLM and similar local servers work without a
+  dummy key.
+- **Embedding is optional memory infrastructure**: a configured embedding
+  failure no longer exits startup. The runtime uses a disabled embedding
+  service and memory keeps working with keyword search, printing a warning
+  that says semantic embeddings are disabled.
+- **Project and user instructions load automatically**: `AGENTS.md` and
+  `CLAUDE.md` are read from `~/.par/` first and the project root last (project
+  rules win on conflict), with a 32 KiB per-file / 64 KiB total cap, UTF-8-safe
+  truncation, and symlink/binary skipping. The same appendix is used by the TUI
+  and single-shot paths, and `/health` lists the loaded files.
+- **Compaction keeps the whole checkpoint**: older turns now collapse into the
+  complete checkpoint brief (task, decisions, files, interfaces, open threads)
+  instead of a single task line; before the first checkpoint, a fallback summary
+  preserves the original request and latest user messages.
+- **Honest context accounting**: token estimates count non-ASCII/CJK text
+  conservatively (about 2 tokens per codepoint) and include the system prompt
+  plus tool-schema overhead in `/cost`, the status-bar `ctx` percentage, and
+  the compaction trigger.
+- **TUI `/memory` management**: `/memory` lists project memories, `/memory
+  search <query>` searches, `/memory show <id>` shows a memory, `/memory forget
+  <id>` asks for y/n confirmation before deleting, and `/memory export [path]`
+  writes markdown atomically (default `MEMORY.md`); `/memory help` lists every
+  form.
+- **Chinese memory recall works without embeddings**: when hybrid/FTS search
+  returns nothing, a parameterized substring fallback searches summaries and
+  content inside the project scope and updates usage counters. This also fixes
+  extractor deduplication for Chinese summaries.
+- **Deterministic memory evaluation suite**: new tests cover reopen/persistence,
+  project isolation, Chinese substring recall, embedding-failure graceful
+  fallback, and memory-index injection.
+
 ## v0.20.3 — Actionable interrupted-run recovery (released 2026-12-14)
 
 - Interrupted durable invokes now appear as a compact recovery strip above the

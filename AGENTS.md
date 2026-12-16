@@ -2,7 +2,7 @@
 
 > 项目级规则 + 项目地图。优先级高于全局 agent 指令文件。本文件是全库索引；模块细节在各子目录 AGENTS.md，此处不重复。
 
-**Generated:** 2026-11-27 · **Commit:** ef2a4c1 · **Branch:** main
+**Generated:** 2026-12-16 · **Commit:** 1ccd3a1 · **Branch:** main
 
 ## OVERVIEW
 
@@ -13,9 +13,9 @@ par-code 是基于 PAR SDK 的 OCaml 终端编码 agent：`par` 启动 REPL，ag
 ```
 par-code/
 ├── bin/              # Cmdliner CLI：main.ml 1003 行，36 flag → bin/AGENTS.md
-├── lib/              # 44 .ml + 28 .mli，~18k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
-├── test/             # Alcotest 38 exe / 740 用例 → test/AGENTS.md
-│   └── integration/  # 20 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
+├── lib/              # 49 .ml + 33 .mli，~19k LOC，flat 布局，Par_code_* 前缀 → lib/AGENTS.md
+├── test/             # Alcotest 41 exe → test/AGENTS.md
+│   └── integration/  # 22 个 bash/tmux e2e 文件 + harness.sh → test/integration/AGENTS.md
 ├── scripts/          # install.sh / build-macos.sh / checksums.sh / bench-frame.sh / gesture-log.sh / docker/linux-bundle.Dockerfile
 ├── docs/             # DECISIONS.md（append-only 决策账本）+ STRATEGY.md（已过时）
 ├── bench/            # 无头帧构造基准（100/1000/10000 entry）
@@ -36,6 +36,7 @@ par-code/
 | 单测约定 / 版本断言 | `test/AGENTS.md` | 单个 `test/dune` stanza，chdir 隔离；版本断言在 `test/test_par_code.ml:2` |
 | e2e harness | `test/integration/AGENTS.md` | `run.sh`、`harness.sh` API、loopback fault server |
 | 自定义 skill / 命令 | `lib/par_code_skills.ml` + `lib/par_code_distill.ml` | `/skills` + `/distill`；manual-only；细节在 `lib/AGENTS.md` |
+| 项目/用户指令与 `/memory` 管理 | `lib/par_code_instructions.ml` + `lib/par_code_memory_ui.ml` | AGENTS.md/CLAUDE.md 加载（32K/64K，project 后置优先）；`/memory` 纯解析渲染 |
 | 安装 / 打包 / 平台 | `scripts/` | 无子 AGENTS.md（score 3）；平台与 FTS5 规则见本文件 |
 | 查"为什么做了 X" | `docs/DECISIONS.md` | append-only，~140 条，6 字段格式 |
 | CI / 发布流水线 | `.github/workflows/` | release.yml 只认 stable tag，actions 按 commit SHA 钉 |
@@ -53,6 +54,8 @@ par-code/
 | `Par_code_plan_tools` | module | `lib/par_code_plan_tools.ml` | 73 | plan 工具族 |
 | `Par_code_screen` | module | `lib/par_code_screen.ml` | 63 | 全屏 TUI，4393 行，全库最大文件 |
 | `Par_code_recovery` | module | `lib/par_code_recovery.ml` | 新 | 中断恢复 banner、动作命令与 discard 结果归并 |
+| `Par_code_instructions` | module | `lib/par_code_instructions.ml` | 新 | 用户/项目指令加载（AGENTS.md/CLAUDE.md） |
+| `Par_code_memory_ui` | module | `lib/par_code_memory_ui.ml` | 新 | TUI `/memory` 纯解析与渲染 |
 | `Par_code_checkpoint` | module | `lib/par_code_checkpoint.ml` | 63 | 长会话连续性；手动 /checkpoint 不触发提取 |
 | `Par_code_setup.setup_runtime` | val | `lib/par_code_setup.ml` | 每个子命令 | Runtime 引导，全库汇聚点 |
 | `Par_code_repl.run` / `run_single_shot` | val | `lib/par_code_repl.ml` | 8（+~20 内部依赖） | REPL 循环 / `par ask`；2956 行的 hub |
@@ -63,7 +66,10 @@ par-code/
 
 仅列跨模块约定；lib 内部约定（per-turn 记忆注入、辅助 agent `~save:false`、128k `context_window_override`、`think_tag_strip` 本地构造、800 行限制、原子写）见 `lib/AGENTS.md`。
 
-- 对话超过 `context_budget_tokens` 时，送模型的上下文替换为最近 checkpoint 摘要；**完整会话仍持久化**，回合后把新增尾巴合并回存档（v0.19.0；`PAR_COMPACT_NON_DESTRUCTIVE=0` 可回退）
+- 对话超过 `context_budget_tokens` 时，送模型的上下文替换为最近 checkpoint 的**完整摘要**（Task/Decisions/Files/Interfaces/Open threads）；无 checkpoint 时用 `Par_code_context.fallback_summary` 保留原始请求与最近用户消息；**完整会话仍持久化**，回合后把新增尾巴合并回存档（v0.19.0；`PAR_COMPACT_NON_DESTRUCTIVE=0` 可回退）
+- 上下文估算（`Par_code_context.token_estimate`）区分 ASCII（约 4 字符/token）与非 ASCII（2 token/codepoint），并可通过 `~overhead_tokens` 计入 system prompt + 工具 schema（`request_overhead_tokens`）；REPL 的 status `ctx%`、压缩触发/after、`/cost` 都使用含开销的估算
+- 项目/用户指令（`Par_code_instructions`）从 `~/.par/AGENTS.md`、`~/.par/CLAUDE.md`、项目根 `AGENTS.md`、`CLAUDE.md` 加载，项目级后置以在冲突时优先；跳过符号链接/二进制，单文件 32 KiB、总 64 KiB，UTF-8 安全截断；通过 `build_instructions_appendix` 同时注入 TUI 与 `run_single_shot`，`/health` 输出 `Instructions: ...`
+- 记忆（强记忆）：embedding 是可选增强，未配置或创建失败时 `Par_code_setup` 使用 disabled embedding service，启动不失败（配置了但失败时 warning）；空 key 的 OpenAI 兼容 profile 走 PAR `Custom` transport（无 Authorization 头），Ollama 用 `ollama` 占位 key。`Par_code_memory.recall` 在 hybrid/FTS 返回空时做参数化 `LIKE ESCAPE` 子串回退（按 project scope、更新 usage_count），解决 FTS5 unicode61 把连续中文当单 token 导致中文查不到及提取器去重失效；TUI `/memory` 支持 list/search/show/forget（y/n 确认）/export（默认 `MEMORY.md`，原子写）
 - 每次 invoke / 落库前 `Par_code_payload.sanitize` 清洗会话：删孤立 tool result、非对象 tool_call 参数归一 `{}`；所有 agent 带 `context_window_override`（默认 128000）+ `context_strategy:None`（v0.8.1+）
 - v0.8.2 交互约定：工具/状态行前先 flush pending markdown；`/cost` 只展示真实计数器；手动 `/checkpoint` 不触发提取；doom-loop action-streak 排除 bash/编辑（细节在 `lib/AGENTS.md`）
 - v0.9.0 W0/W1/W2（进行中）：用户 skill 放在 `./.par/skills/<id>/skill.md` 或 `~/.par/skills/`；只有 Manual trigger 会被注册为 `/<id>`；SDK 不读 `body_path`，par-code 自己读正文；`/distill` 生成提案、确认后原子写盘，`--force` 先备份（细节在 `lib/AGENTS.md`）
@@ -91,13 +97,15 @@ par-code/
 5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project:34` 的 `(par (>= 0.21.0-beta.20261214))`；硬编码在 4 处（`.github/workflows/ci.yml:45` / `.github/workflows/release.yml` 两处 / `scripts/docker/linux-bundle.Dockerfile:100`）。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）；`release.yml` / Dockerfile 里的旧版本注释只是 cosmetic，不参与 pin。
 6. **披露规则**：committed 产物不得出现外部项目 / 公司名。
 7. `lib/par_code_version.ml` 由 dune 生成（gitignored），不可手编。
+8. **embedding 绝不阻断启动**：`embedding_model` 未配置或创建失败必须降级为关键词检索（`disabled_embedding_service`），不能 exit；空 key 的 OpenAI 兼容本地端点必须能聊天（Custom transport，无空 Bearer），Ollama 占位 key 保持。
+9. **中文记忆不能只靠 FTS5**：unicode61 把连续 CJK 当单 token；改 `Par_code_memory.recall` 时保留空结果子串回退，并保持 scope 隔离与参数化查询。
 
 ## COMMANDS
 
 ```sh
 make dev-deps     # 安装 opam 依赖（par --deps-only --with-test；pin 用 #5 的 tag，不钉 tip）
 dune build        # = make build；重新生成 par_code.opam + lib/par_code_version.ml
-dune runtest      # = make test；38 个 Alcotest exe / 740 用例
+dune runtest      # = make test；41 个 Alcotest exe
 bash test/integration/run.sh    # e2e；tmux 可选（缺失 = SKIP = pass）；仅 Linux
 dune exec -- par --version; dune exec -- par; dune exec -- par ask "…"
 scripts/build-macos.sh [ver]    # dylib bundle + install_name/RPATH 重写（有意不签名）
@@ -110,7 +118,7 @@ docker build --build-arg VERSION=… -f scripts/docker/linux-bundle.Dockerfile -
 ## NOTES
 
 - `docs/` 的 v*.md、*-ROADMAP.md 是历史文档，不是现状；`STRATEGY.md` 停在 v0.8.2，其 API 引用可能过时，当前 `.mli` 为权威
-- `docs/DECISIONS.md` 3440 行、~140 条，append-only；`STRATEGY.md` 400 行已过期
+- `docs/DECISIONS.md` 约 4300 行、~150 条，append-only；`STRATEGY.md` 400 行已过期
 - CI 只容忍 PAR pin 的 exit code 31，其他非零一概失败；matrix：ubuntu-22.04 / ubuntu-24.04-arm / macos-15（OCaml 5.4.0），integration 仅 Linux
 - CI 失败后重发：fix → push main → 删旧 tag → 建新 tag → push tag；release.yml `cancel-in-progress: false`
 - 本机可验证：Termux 自身没有 OCaml，但 Ubuntu proot 里有 `~/.opam/5.4.0`（OCaml 5.4.0 + dune 3.24.2）和现成脚本 `~/par-code-build.sh` / `~/par-code-test.sh`；把脚本**路径**交给 `proot-distro login ubuntu -- /bin/bash <script>`（不要用 `bash -lc` 内联，`$()` 会被外层展开）。作者 Linux 主机的 switch 是 `/root/dev/PAR`（OCaml 5.4.1）

@@ -1,6 +1,6 @@
 # lib/ — the `par_code` library
 
-**Score 15** — 73 files (44 `.ml`, 28 `.mli`, `dune`), ~18k LOC. Earned its file: the entire product core; every other directory consumes it.
+**Score 15** — 83 files (49 `.ml`, 33 `.mli`, `dune`), ~19k LOC. Earned its file: the entire product core; every other directory consumes it.
 
 Flat directory — no subdirs; the module set IS the architecture. All modules are top-level `Par_code_*` (`(wrapped false)` in `dune`). Adding a module = one file; `lib/dune` is a single library stanza.
 
@@ -15,11 +15,12 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 | Rendering: image algebra, ANSI backend, tables/cost, streaming markdown | `par_code_ui.ml` (1239) + `par_code_ui_markdown.ml` (349) |
 | Config (providers + embedded main-agent prompt) + wizard | `par_code_config.ml` (1.1k) + `par_code_config_wizard.ml` (advanced-only since v0.20.2) |
 | Provider connect flows (CLI + TUI) | `par_code_connect.ml` (preset picker, masked key, defaults, list/use/remove) |
-| Provider profiles, presets, routing LLM service | `par_code_providers.ml` (337) |
+| Provider profiles, presets, keyless Custom transport, routing LLM service | `par_code_providers.ml` |
+| Project/user instructions: AGENTS.md / CLAUDE.md loading and rendering | `par_code_instructions.ml|.mli` |
 | Model catalogs (API fetch + `~/.par/models-cache.json`) | `par_code_model_cache.ml` |
-| Memory: SQLite/FTS5/vec0, export, prune, storage reclaim + tool bindings | `par_code_memory.ml` (700) + `par_code_memory_tools.ml` (282) |
+| Memory: SQLite/FTS5/vec0, export, prune, storage reclaim, Chinese substring fallback + tool bindings + TUI `/memory` pure formatting | `par_code_memory.ml` + `par_code_memory_tools.ml` + `par_code_memory_ui.ml|.mli` |
 | Plan mode: six-section gate, synthesizer fallback, plan files | `par_code_plan_tools.ml` (574) |
-| Long-session continuity: periodic/manual checkpoint + memory extraction | `par_code_checkpoint.ml` (449) + `par_code_extractor.ml` (258) |
+| Long-session continuity: periodic/manual checkpoint, full brief, token estimate/compaction + memory extraction | `par_code_checkpoint.ml` + `par_code_context.ml|.mli` + `par_code_extractor.ml` |
 | Goals: lifecycle / judge / chain / doom-loop / progress | `par_code_goal.ml` (134), `par_code_judge.ml` (128), `par_code_chain.ml` (300), `par_code_doom_loop.ml` (311), `par_code_progress.ml` (46) |
 | Best-of-N: candidates + selector | `par_code_max_mode.ml` (168) + `par_code_selector.ml` (133) |
 | Model sandbox: approvals, permission rules, edit preview, line diff | `par_code_approvals.ml`, `par_code_permissions.ml` (145), `par_code_edit_preview.ml` (153), `par_code_diff.ml` (127) |
@@ -31,7 +32,11 @@ Flat directory — no subdirs; the module set IS the architecture. All modules a
 ## CONVENTIONS
 
 - v0.20.2 配置分层：默认连接只走 `par connect` / TUI `/connect`（预设编号、`read_secret` 掩码且跳过历史/回显、提供商 `/models` 列表选择默认模型、保存即激活）；`par config` 默认是摘要+菜单，所有 tuning 字段只在 `par config advanced`（`run_wizard ~advanced_only:true`）。`par config show` 默认 `summary_lines`，`--all` 才 `show`。`upsert_profile/use_profile/remove_profile` 以 `stored_profiles` 为起点，避免新配置长出幽灵 openai 档案；`infer_session_header` 同时识别 Go 预设 id 与手填 Go base；`custom` 必须有显式 base。模型目录缓存 `~/.par/models-cache.json`（`Par_code_model_cache`），启动由 detached child 刷新，`PAR_NO_MODEL_REFRESH=1` 关闭后台请求。`config.providers` 是 `Par_code_providers.profile list`（name/api/api_base/api_key/models/model），**档案是权威**，顶层 `provider/api_base/api_key/model/models` 只是当前档案的镜像：`sync_active` 只做档案→顶层（load/save），`mirror_to_active`/`set_active_model` 只在显式 CLI/`/model` 编辑后写回当前档案。宿主用路由 `llm_service`（`profiles` 是可变引用，`set_model` 从磁盘重读配置）按 `model_config.provider = Custom <profile>` 分发；`set_model ?provider` 用 `Runtime.list_agents` 重新注册全部 agent（工具/prompt 不变）。切到无模型预设不继承上档 model/models，启动检查报 `Provider x has no model`；Ollama 空 key 用占位值。OpenCode Go 用 profile 的 `session_header`（`x-opencode-session`）+ PAR `Custom`/`Http_headers`；带 headers/session 的档案走 `Types.Custom`，auth 以静态头注入。
-- 800-line file limit — extract when exceeded. Over the line today: `screen` (4393), `repl` (2956), `ui` (1283), `config` (1216), `upgrade` (1041), `setup` (1021). `repl_io`/`config_wizard` exist because of this rule; split off pure cores, not new coupling.
+- 强记忆（2026-12-16）：`Par_code_memory.recall` 先走 SDK hybrid/FTS，结果为空时做参数化 `LIKE ... ESCAPE` 子串回退（按空白 token AND、summary/content、project scope 隔离、usage_count 递增）；原因是 FTS5 unicode61 把连续中文当一个 token，`缩进` 查询匹配不到 `项目使用两空格缩进`，且会让提取器 `deduplicate` 的 recall 为空而重复写入。TUI `/memory` 的解析/渲染在 `par_code_memory_ui`，副作用留在 REPL，forget 必须 y/n 确认，export 写临时文件后 rename。
+- 项目/用户指令（2026-12-16）：`Par_code_instructions.load` 顺序是 `~/.par/AGENTS.md`、`~/.par/CLAUDE.md`、项目根 `AGENTS.md`、`CLAUDE.md`，项目后置覆盖用户；跳过 symlink/二进制，单文件 32 KiB / 总 64 KiB，UTF-8 码点安全截断。`Par_code_repl_io.build_instructions_appendix` 同时给 TUI 与 `run_single_shot` 拼接，`/health` 调 `loaded_paths`；不要在别处另建加载器。
+- 上下文（2026-12-16）：`Par_code_context.token_estimate` 对 ASCII 按 4 字符/token、非 ASCII 按 2 token/codepoint 估算，`request_overhead_tokens` 估算 system prompt + 工具 schema；REPL 在 status `ctx%`、压缩触发与 after、`/cost` 都传 `~overhead_tokens`。`Par_code_repl_io.compaction_summary` 优先完整检查点五段摘要（`Par_code_checkpoint.render_entry_brief`），无检查点时用 `fallback_summary`（原始 + 最近用户消息）。
+- Provider/embedding（2026-12-16）：空 key 的 OpenAI 兼容 profile 走 PAR `Custom` transport 且不发送 `Authorization`（`par_code_providers.make_llm_service`）；Ollama 仍用 `ollama` 占位 key 走 Openai 客户端；`make_embedding_service_result` 返回 result，未配置或失败用 `disabled_embedding_service`，配置了但失败只 warning 并用关键词检索，绝不 `exit 1`。
+- 800-line file limit — extract when exceeded. Over the line today: `screen` (4393), `repl` (~3070), `config` (1216), `upgrade` (1041), `setup` (~1030), `ui` (~1286). `repl_io`/`config_wizard`/`memory_ui` exist because of this rule; split off pure cores, not new coupling.
 - v0.9.0 W0/W1: user skills live at `./.par/skills/<id>/skill.md` (project first) and `~/.par/skills/`; only `trigger: manual` is registered; the REPL adds `/skills` and `/<id>`; the SDK does not consume `body_path`, so `Par_code_skills.read_body` injects the body via `~system_prompt_appendix`.
 - v0.9.0 W2: `/distill` calls the tools-free `skill-distiller` agent for one JSON proposal; `par_code_distill` validates id/reserved/builtin/existing/description/body, shows it, writes via temp-file parse + rename, backs up to `.par/backups/skills/` on `--force`, then reloads; Build mode only. `--id <id>` pins the target id (overriding the model's pick) and is what makes `--force` reachable; the model call runs on `Runtime.invoke` with a REPL cancellation token (`?on_invoke` scopes it to the call), so Ctrl+C cancels instead of exiting.
 - v0.11.0 远程 skill：`skill_sources` 里的 URL 在启动与 `/skills reload` 下载到 `~/.par/skills-remote/<id>/skill.md`，再作为 `Remote` 来源扫描；优先级 project > user > remote，远程永远不覆盖本地同名 id。远程内容按不可信输入处理：只收 markdown，id 必须匹配 `[a-z0-9-]` 且不撞保留命令/内置 skill，单文件 256 KiB 上限，失败保留旧缓存。Eio 的 brand 参数放不进模块级 ref，按 SDK 的做法用 `Obj.repr` 存、`Obj.obj` 取。
