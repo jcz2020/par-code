@@ -63,6 +63,28 @@ let summarize (e : checkpoint_entry) : string =
       let d = first_nonempty e.decisions in
       if d <> "" then d else first_nonempty e.files_changed
 
+(* #74: full checkpoint summary for compaction. [render_session_brief] is for
+   resumed sessions; compaction needs the same facts for the checkpoint that
+   represents the current work. Returns "" when every field is blank. *)
+let render_entry_brief (entry : checkpoint_entry) : string =
+  let lines = ref [] in
+  let add fmt = Printf.ksprintf (fun line -> lines := line :: !lines) fmt in
+  let task = String.trim entry.task in
+  if task <> "" then add "Task: %s" task;
+  if entry.decisions <> [] then
+    add "Decisions: %s" (String.concat "; " entry.decisions);
+  if entry.files_changed <> [] then
+    add "Files: %s" (String.concat ", " entry.files_changed);
+  if entry.interfaces <> [] then
+    add "Interfaces: %s" (String.concat "; " entry.interfaces);
+  if entry.open_threads <> [] then
+    add "Open threads: %s" (String.concat "; " entry.open_threads);
+  match List.rev !lines with
+  | [] -> ""
+  | rendered ->
+    Printf.sprintf "Checkpoint (turn %d):\n%s" entry.turn_number
+      (String.concat "\n" rendered)
+
 let wrap_sqlite_error f =
   try Ok (f ())
   with

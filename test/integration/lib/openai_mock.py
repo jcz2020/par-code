@@ -68,6 +68,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = body.get("model", "mock-chat")
         text = "MOCK_OK"
+        messages = body.get("messages") or []
+
+        def msg_text(m):
+            c = m.get("content")
+            if isinstance(c, list):
+                return "".join(
+                    p.get("text", "") for p in c if isinstance(p, dict)
+                )
+            return c or ""
+
+        system_text = " ".join(
+            msg_text(m) for m in messages if m.get("role") == "system"
+        ).lower()
+        if "session checkpoint agent" in system_text:
+            text = json.dumps({
+                "task": "COMPACT_TASK_SENTINEL",
+                "decisions": ["COMPACT_DECISION_SENTINEL"],
+                "files_changed": ["compact_sentinel.txt"],
+                "interfaces": ["compact_interface_sentinel"],
+                "open_threads": ["compact_thread_sentinel"],
+            })
         if body.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")

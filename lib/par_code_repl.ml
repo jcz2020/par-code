@@ -477,6 +477,18 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
          "[resume] restored session %s; interrupted task ended"
          (Par_code_recovery.short_id info.session_id))
   in
+  let request_overhead_tokens () =
+    match
+      Runtime.list_agents rt
+      |> List.find_opt (fun (a : Types.agent_config) ->
+             a.Types.id = Par_code_setup.agent_id)
+    with
+    | None -> 0
+    | Some a ->
+      Par_code_context.request_overhead_tokens
+        ~system_prompt:(Types.prompt_text a.Types.system_prompt)
+        ~tools:a.Types.tools
+  in
   let update_ctx () =
     let window =
       match Par_code_config.load () with
@@ -486,7 +498,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     ctx_part :=
       (match !conv with
        | Some c ->
-         let used = Par_code_context.token_estimate c in
+         let used =
+           Par_code_context.token_estimate
+             ~overhead_tokens:(request_overhead_tokens ()) c
+         in
          Printf.sprintf "ctx %d%%" (Stdlib.min 100 (used * 100 / window))
        | None -> "")
   in
@@ -1241,17 +1256,26 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               in
               (match !conv with
               | Some c ->
-                let estimated = Par_code_context.token_estimate c in
+                let overhead = request_overhead_tokens () in
+                let estimated =
+                  Par_code_context.token_estimate ~overhead_tokens:overhead c
+                in
                 if estimated > ctx_budget then begin
-                  let summary = match !session_id, mem_db with
+                  let checkpoint = match !session_id, mem_db with
                     | Some sid, Some t ->
                       (match Par_code_checkpoint.most_recent_checkpoint t ~session_id:sid with
-                       | Ok (Some entry) -> entry.Par_code_checkpoint.task
-                       | _ -> "Session in progress")
-                    | _ -> "Session in progress"
+                       | Ok entry -> entry
+                       | Error _ -> None)
+                    | _ -> None
                   in
-                  let compacted = Par_code_context.compact c ~budget_tokens:ctx_budget ~summary () in
-                  let after = Par_code_context.token_estimate compacted in
+                  let summary = compaction_summary ~checkpoint c in
+                  let compacted =
+                    Par_code_context.compact c ~budget_tokens:ctx_budget
+                      ~overhead_tokens:overhead ~summary ()
+                  in
+                  let after =
+                    Par_code_context.token_estimate ~overhead_tokens:overhead compacted
+                  in
                   if after < estimated then begin
                     Par_code_ui.render_notice ui
                       (Printf.sprintf
@@ -2215,7 +2239,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 ~sdk:(Runtime.metrics_snapshot rt) ~tools_visible:visible
             in
             let context_tokens = match !conv with
-              | Some c -> Par_code_context.token_estimate c
+              | Some c ->
+                Par_code_context.token_estimate
+                  ~overhead_tokens:(request_overhead_tokens ()) c
               | None -> 0
             in
             let summary : Par_code_ui.cost_summary = {

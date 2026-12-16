@@ -41,6 +41,11 @@ val most_recent_checkpoint : Par_code_memory.t ->
 val render_session_brief : Par_code_memory.t -> session_id:string -> string
 (** Render recent checkpoints into a compact markdown summary for session resume. *)
 
+val render_entry_brief : checkpoint_entry -> string
+(** Full task/decisions/files/interfaces/open-threads summary for one
+    checkpoint. Used by mid-session compaction so it does not reduce context
+    to a single task line. Empty when every field is blank. *)
+
 val latest_tasks : Par_code_memory.t -> project_id:string -> (string * string) list
 (** v0.18.10: session id → the latest checkpoint summary, for the session
     picker's one-line reminder. One grouped query; failures yield [[]]. *)

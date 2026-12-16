@@ -375,6 +375,15 @@ let token_estimate_empty () =
   let est = Par_code_context.token_estimate conv in
   Alcotest.(check int) "empty = 0 tokens" 0 est
 
+let token_estimate_cjk_conservative () =
+  let chinese = String.concat "" (List.init 100 (fun _ -> "\xe4\xb8\xad")) in
+  let conv = make_conv ~user_text:chinese ~assistant_text:"ok" in
+  let est = Par_code_context.token_estimate conv in
+  (* 100 CJK chars are ~300 UTF-8 bytes; the old bytes/4 heuristic said 76.
+     A conservative estimator must not treat them as 0.75 tokens each. *)
+  Alcotest.(check bool) "CJK text is conservatively estimated" true
+    (est >= 150 && est <= 350)
+
 let compact_under_budget () =
   let conv = make_conv ~user_text:"hello" ~assistant_text:"hi" in
   let result = Par_code_context.compact conv ~budget_tokens:10000 ~summary:"S" () in
@@ -411,6 +420,117 @@ let compact_too_few () =
 (* ── Test runner ──────────────────────────────────────────────────────── *)
 
 (* v0.18.11: the session picker's one-line summary. *)
+let compact_with_overhead_triggers () =
+  let conv = make_large_conv 12 in
+  let base = Par_code_context.token_estimate conv in
+  let unchanged =
+    Par_code_context.compact conv ~budget_tokens:base ~summary:"S" ()
+  in
+  Alcotest.(check int) "no compaction at exact budget without overhead"
+    12 (List.length unchanged.Par.Types.messages);
+  let compacted =
+    Par_code_context.compact conv ~budget_tokens:base ~overhead_tokens:500
+      ~summary:"S" ()
+  in
+  Alcotest.(check bool) "overhead tips the session over budget" true
+    (List.length compacted.Par.Types.messages < 12)
+
+let token_estimate_includes_overhead () =
+  let conv = make_conv ~user_text:"hello" ~assistant_text:"hi" in
+  let base = Par_code_context.token_estimate conv in
+  Alcotest.(check int) "overhead added verbatim" (base + 1234)
+    (Par_code_context.token_estimate ~overhead_tokens:1234 conv)
+
+let sample_tool : Par.Types.tool_descriptor =
+  { name = "sample";
+    description = String.make 400 'd';
+    input_schema = `Assoc [ ("type", `String "object") ];
+    output_schema = None;
+    permission = Par.Types.Allow;
+    timeout = None;
+    concurrency_limit = None;
+    on_update = None;
+    cache_control = None }
+
+let request_overhead_counts_prompt_and_tools () =
+  let base =
+    Par_code_context.request_overhead_tokens ~system_prompt:"short" ~tools:[]
+  in
+  let with_prompt =
+    Par_code_context.request_overhead_tokens
+      ~system_prompt:(String.make 4000 's') ~tools:[]
+  in
+  let with_tool =
+    Par_code_context.request_overhead_tokens ~system_prompt:"short"
+      ~tools:[ sample_tool ]
+  in
+  Alcotest.(check bool) "4000 ASCII chars add ~1000 tokens" true
+    (with_prompt - base >= 900);
+  Alcotest.(check bool) "tool description/schema add tokens" true
+    (with_tool - base >= 100)
+
+let render_entry_brief_full () =
+  let entry =
+    make_entry ~task:"ship strong memory"
+      ~decisions:[ "use hybrid search"; "keep FTS fallback" ]
+      ~files_changed:[ "lib/par_code_memory.ml" ]
+      ~interfaces:[ "embedding_fn" ]
+      ~open_threads:[ "add /memory" ]
+      ~turn_number:7 ()
+  in
+  let text = Par_code_checkpoint.render_entry_brief entry in
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool) ("contains " ^ needle) true
+         (string_contains text needle))
+    [ "Checkpoint (turn 7)"; "ship strong memory"; "use hybrid search";
+      "keep FTS fallback"; "lib/par_code_memory.ml"; "embedding_fn";
+      "add /memory" ];
+  Alcotest.(check string) "empty entry renders empty" ""
+    (Par_code_checkpoint.render_entry_brief (make_entry ~task:"" ()))
+
+let compaction_summary_prefers_checkpoint () =
+  let conv = make_conv ~user_text:"original" ~assistant_text:"ok" in
+  let entry =
+    make_entry ~task:"ship memory" ~decisions:[ "DECISION_SENTINEL" ]
+      ~files_changed:[ "file_sentinel.ml" ]
+      ~interfaces:[ "interface_sentinel" ]
+      ~open_threads:[ "thread_sentinel" ] ~turn_number:3 ()
+  in
+  let summary =
+    Par_code_repl_io.compaction_summary ~checkpoint:(Some entry) conv
+  in
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool) ("summary contains " ^ needle) true
+         (string_contains summary needle))
+    [ "DECISION_SENTINEL"; "file_sentinel.ml"; "interface_sentinel";
+      "thread_sentinel" ]
+
+let compaction_summary_falls_back_to_requests () =
+  let mk role text =
+    Par.Types.
+      { role;
+        content_blocks = [ Text_block { text; cache_control = None } ];
+        tool_calls = None; tool_call_id = None; name = None }
+  in
+  let conv : Par.Types.conversation =
+    { messages =
+        [ mk User "ORIGINAL_REQUEST_SENTINEL";
+          mk Assistant (String.make 5000 'x');
+          mk User "LATEST_REQUEST_SENTINEL" ];
+      metadata = [] }
+  in
+  let summary =
+    Par_code_repl_io.compaction_summary ~checkpoint:None conv
+  in
+  Alcotest.(check bool) "original request kept" true
+    (string_contains summary "ORIGINAL_REQUEST_SENTINEL");
+  Alcotest.(check bool) "latest request kept" true
+    (string_contains summary "LATEST_REQUEST_SENTINEL");
+  Alcotest.(check bool) "not just a placeholder" true
+    (string_contains summary "no checkpoint yet")
+
 let summary_prefers_task () =
   Alcotest.(check string) "task trimmed" "do X"
     (Par_code_checkpoint.summarize (make_entry ~task:"  do X  " ()))
@@ -470,8 +590,24 @@ let () =
       "context", [
         Alcotest.test_case "token_estimate_basic" `Quick token_estimate_basic;
         Alcotest.test_case "token_estimate_empty" `Quick token_estimate_empty;
+        Alcotest.test_case "token_estimate_cjk_conservative" `Quick
+          token_estimate_cjk_conservative;
         Alcotest.test_case "compact_under_budget" `Quick compact_under_budget;
         Alcotest.test_case "compact_over_budget" `Quick compact_over_budget;
         Alcotest.test_case "compact_too_few" `Quick compact_too_few;
+        Alcotest.test_case "compact_with_overhead_triggers" `Quick
+          compact_with_overhead_triggers;
+        Alcotest.test_case "token_estimate_includes_overhead" `Quick
+          token_estimate_includes_overhead;
+        Alcotest.test_case "request_overhead_counts_prompt_and_tools" `Quick
+          request_overhead_counts_prompt_and_tools;
+      ];
+      "compaction_summary", [
+        Alcotest.test_case "render_entry_brief_full" `Quick
+          render_entry_brief_full;
+        Alcotest.test_case "prefers_checkpoint" `Quick
+          compaction_summary_prefers_checkpoint;
+        Alcotest.test_case "falls_back_to_requests" `Quick
+          compaction_summary_falls_back_to_requests;
       ];
     ]

@@ -1,22 +1,39 @@
 (* par_code_context.mli — Budgeted context injection (v0.4.0).
  *
- * Provides token estimation (chars/4 heuristic) and conversation compaction
+ * Provides token estimation (CJK-aware heuristic) and conversation compaction
  * for long-session continuity. No external tokenizer dependency. *)
 
-val token_estimate : Par.Types.conversation -> int
-(** Estimate token count using chars/4 heuristic. Conservative (over-estimates)
-    so compaction fires early rather than late. *)
+val text_token_estimate : string -> int
+(** Estimate tokens: ASCII at 4 chars/token, non-ASCII codepoints at 2 tokens
+    each (conservative for CJK). *)
+
+val token_estimate : ?overhead_tokens:int -> Par.Types.conversation -> int
+(** Estimate conversation tokens plus [overhead_tokens] (system prompt, tool
+    schemas). Non-ASCII text is sized conservatively so compaction fires early
+    rather than late. *)
+
+val request_overhead_tokens :
+  system_prompt:string -> tools:Par.Types.tool_descriptor list -> int
+(** Estimate tokens spent on the system prompt and tool descriptors, which
+    are resent with every request but are not part of the conversation. *)
+
+val fallback_summary : Par.Types.conversation -> string
+(** Compact summary used when compaction fires before any checkpoint exists:
+    includes the original and latest user requests rather than only
+    "Session in progress". *)
 
 val compact :
   Par.Types.conversation ->
   budget_tokens:int ->
+  ?overhead_tokens:int ->
   summary:string ->
   ?keep_recent:int ->
   unit ->
   Par.Types.conversation
-(** When [token_estimate conv > budget_tokens], replace older messages with
-    [summary] while keeping the last [keep_recent] (default 8) messages verbatim.
-    Returns [conv] unchanged if under budget or too few messages to compact. *)
+(** When [token_estimate ~overhead_tokens conv > budget_tokens], replace older
+    messages with [summary] while keeping the last [keep_recent] (default 8)
+    messages verbatim. Returns [conv] unchanged if under budget or too few
+    messages to compact. *)
 
 val summary_message : string -> Par.Types.message
 (** The system message used by [compact]; exported for tests. *)

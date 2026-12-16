@@ -188,6 +188,19 @@ let join_appendices (parts : string option list) : string option =
   | [] -> None
   | pieces -> Some (String.concat "\n\n" pieces)
 
+(* #74: prefer the full latest checkpoint brief; if there is no usable
+   checkpoint, keep the original/latest user requests from the conversation. *)
+let compaction_summary
+    ~(checkpoint : Par_code_checkpoint.checkpoint_entry option)
+    (conv : Par.Types.conversation) : string =
+  let from_checkpoint =
+    match checkpoint with
+    | Some entry -> Par_code_checkpoint.render_entry_brief entry
+    | None -> ""
+  in
+  if String.trim from_checkpoint <> "" then from_checkpoint
+  else Par_code_context.fallback_summary conv
+
 (* ── Session cost tracking ──────────────────────────────────────────────── *)
 
 type cost_state = {
