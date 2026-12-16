@@ -420,13 +420,96 @@ let add t ~project_id ~kind ~content ~summary ~citations ~source =
   | Ok obj -> Ok obj.Memory_object.id
   | Error e -> Error (`Db_error (Memory_error.to_string e))
 
+(* FTS5's unicode61 tokenizer treats a contiguous CJK run as one token, so a
+   query like 缩进 does not match 项目使用两空格缩进. When the primary hybrid/FTS
+   search returns nothing, fall back to parameterized substring matching so
+   Chinese and partial-word memories remain recallable without embeddings. *)
+let split_whitespace s =
+  let len = String.length s in
+  let is_ws c = c = ' ' || c = '\t' || c = '\r' || c = '\n' in
+  let rec go i acc =
+    if i >= len then List.rev acc
+    else if is_ws s.[i] then go (i + 1) acc
+    else begin
+      let j = ref i in
+      while !j < len && not (is_ws s.[!j]) do incr j done;
+      go !j (String.sub s i (!j - i) :: acc)
+    end
+  in
+  go 0 []
+
+let escape_like s =
+  let buf = Buffer.create (String.length s + 4) in
+  String.iter
+    (fun c ->
+       if c = '\\' || c = '%' || c = '_' then Buffer.add_char buf '\\';
+       Buffer.add_char buf c)
+    s;
+  Buffer.contents buf
+
+let bump_usage t ~id =
+  try
+    let stmt = Sqlite3.prepare t.db
+      "UPDATE memory_entries SET usage_count = usage_count + 1, \
+       last_used_at = ? WHERE ext_id = ?" in
+    ignore (Sqlite3.bind_double stmt 1 (Unix.gettimeofday ()));
+    ignore (Sqlite3.bind_text stmt 2 id);
+    ignore (Sqlite3.step stmt);
+    ignore (Sqlite3.finalize stmt)
+  with _ -> ()
+
+let substring_recall t ~project_id ~query ~limit =
+  let tokens = split_whitespace query in
+  if tokens = [] then Ok []
+  else
+    wrap_sqlite_error (fun () ->
+        let clauses =
+          tokens
+          |> List.map (fun _ ->
+                 " AND (content LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\')")
+          |> String.concat ""
+        in
+        let sql =
+          "SELECT ext_id, scope, categories, content, summary, metadata, \
+           created_at, updated_at, last_used_at, usage_count, source \
+           FROM memory_entries WHERE scope = ?"
+          ^ clauses ^ " ORDER BY usage_count DESC, updated_at DESC LIMIT ?"
+        in
+        let stmt = Sqlite3.prepare t.db sql in
+        Fun.protect
+          ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+          (fun () ->
+             ignore (Sqlite3.bind_text stmt 1 project_id);
+             let p = ref 2 in
+             List.iter
+               (fun token ->
+                  let pattern = "%" ^ escape_like token ^ "%" in
+                  ignore (Sqlite3.bind_text stmt !p pattern); incr p;
+                  ignore (Sqlite3.bind_text stmt !p pattern); incr p)
+               tokens;
+             ignore (Sqlite3.bind_int stmt !p limit);
+             let results = ref [] in
+             let rec loop () =
+               match Sqlite3.step stmt with
+               | Sqlite3.Rc.ROW ->
+                 results := row_to_memory stmt :: !results;
+                 loop ()
+               | Sqlite3.Rc.DONE -> ()
+               | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))
+             in
+             loop ();
+             let rows = List.rev !results in
+             List.iter (fun (m : memory) -> bump_usage t ~id:m.id) rows;
+             rows))
+
 let recall t ~project_id ~query ?(limit = 5) () =
   let* results =
     map_memory_error (Sqlite_memory.search t.mem
       ~scope:project_id ~limit query)
   in
   let memories = List.map memory_of_object results in
-  Ok memories
+  if memories <> [] then Ok memories
+  else substring_recall t ~project_id ~query ~limit
 
 let forget t ~id =
   map_memory_error (Sqlite_memory.delete t.mem id)

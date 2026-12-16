@@ -1176,6 +1176,7 @@ let commands : (string * string) list =
     ("/reset", "Reset conversation");
     ("/checkpoint", "Force a session checkpoint");
     ("/checkpoints", "List session checkpoints");
+    ("/memory", "List, search, forget, or export project memories (/memory help)");
     ("/quit", "Exit") ]
 
 let command_description cmd =
@@ -1187,7 +1188,7 @@ let command_groups : (string * string list) list =
   [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/provider"; "/connect"; "/sessions";
                    "/cost"; "/reset" ]);
     ("Work", [ "/plan"; "/build"; "/goal"; "/max" ]);
-    ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume" ]);
+    ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume"; "/memory" ]);
     ("Skills & tools", [ "/skills"; "/distill"; "/flow"; "/mcp" ]);
     ("Workspace", [ "/undo"; "/snapshots" ]);
     ("Help", [ "/help"; "/quit" ]) ]

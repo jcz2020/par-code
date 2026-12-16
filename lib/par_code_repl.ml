@@ -386,6 +386,107 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       ~body ~options:[ ("y", "discard"); ("n", "cancel") ]
     = Some "y"
   in
+  let memory_find t ~project_id id =
+    match Par_code_memory.resolve_memory_id t ~project_id id with
+    | Error msg -> Error msg
+    | Ok full_id ->
+      (match Par_code_memory.list t ~project_id ~limit:10000 () with
+       | Error (`Db_error msg) -> Error msg
+       | Ok memories ->
+         (match
+            List.find_opt
+              (fun (m : Par_code_memory.memory) -> m.id = full_id)
+              memories
+          with
+          | Some m -> Ok m
+          | None -> Error (Printf.sprintf "memory #%s not found" full_id)))
+  in
+  let handle_memory_command args =
+    match mem_db with
+    | None ->
+      Par_code_ui.render_warning ui "[memory] memory database unavailable"
+    | Some t ->
+      let project_id = Par_code_memory.resolve_project_id () in
+      match Par_code_memory_ui.parse args with
+      | Par_code_memory_ui.Help ->
+        Par_code_ui.render_notice ui Par_code_memory_ui.usage
+      | Par_code_memory_ui.Invalid msg ->
+        Par_code_ui.render_error ui ("[memory] " ^ msg);
+        Par_code_ui.render_notice ui Par_code_memory_ui.usage
+      | Par_code_memory_ui.List limit_opt ->
+        let limit = Option.value ~default:30 limit_opt in
+        (match Par_code_memory.list t ~project_id ~limit () with
+         | Error (`Db_error msg) ->
+           Par_code_ui.render_error ui (Printf.sprintf "[memory] %s" msg)
+         | Ok [] ->
+           Par_code_ui.render_notice ui "No memories found for this project."
+         | Ok memories ->
+           Par_code_ui.render_notice ui
+             (Par_code_memory_ui.format_table memories);
+           Par_code_ui.render_notice ui
+             "Use /memory show <id>, /memory forget <id>, /memory search <query>, or /memory export [path].")
+      | Par_code_memory_ui.Search query ->
+        (match Par_code_memory.recall t ~project_id ~query ~limit:10 () with
+         | Error (`Db_error msg) ->
+           Par_code_ui.render_error ui (Printf.sprintf "[memory] %s" msg)
+         | Ok [] ->
+           Par_code_ui.render_notice ui
+             (Printf.sprintf "No memories matched '%s'." query)
+         | Ok memories ->
+           Par_code_ui.render_notice ui
+             (Par_code_memory_ui.format_table
+                ~title:(Printf.sprintf "Memory search: %s" query) memories))
+      | Par_code_memory_ui.Show id ->
+        (match memory_find t ~project_id id with
+         | Ok m ->
+           Par_code_ui.render_notice ui (Par_code_memory_ui.format_detail m)
+         | Error msg -> Par_code_ui.render_error ui ("[memory] " ^ msg))
+      | Par_code_memory_ui.Forget id ->
+        (match memory_find t ~project_id id with
+         | Error msg -> Par_code_ui.render_error ui ("[memory] " ^ msg)
+         | Ok m ->
+           let body =
+             String.split_on_char '\n'
+               (Par_code_memory_ui.format_table ~title:"Forget memory" [ m ])
+             @ [ "This permanently removes the memory from this project." ]
+           in
+           let answer =
+             Par_code_screen.ask screen ~title:"Forget memory?"
+               ~body ~options:[ ("y", "forget"); ("n", "cancel") ]
+           in
+           if answer = Some "y" then
+             (match Par_code_memory.forget t ~id:m.id with
+              | Ok () ->
+                Par_code_ui.render_success ui
+                  (Printf.sprintf "Forgot memory #%s"
+                     (String.sub m.id 0 (min 8 (String.length m.id))))
+              | Error (`Db_error msg) ->
+                Par_code_ui.render_error ui (Printf.sprintf "[memory] %s" msg))
+           else Par_code_ui.render_notice ui "[memory] cancelled")
+      | Par_code_memory_ui.Export path_opt ->
+        let path = Option.value ~default:"MEMORY.md" path_opt in
+        let md = Par_code_memory.export_markdown t ~project_id in
+        if md = "" then
+          Par_code_ui.render_notice ui "No memories to export."
+        else
+          let dir = Filename.dirname path and base = Filename.basename path in
+          try
+            let tmp = Filename.temp_file ~temp_dir:dir (base ^ ".") ".tmp" in
+            (try
+               let oc = open_out_bin tmp in
+               Fun.protect
+                 ~finally:(fun () -> close_out_noerr oc)
+                 (fun () -> output_string oc md);
+               Sys.rename tmp path
+             with exn ->
+               (try Sys.remove tmp with _ -> ());
+               raise exn);
+            Par_code_ui.render_success ui
+              (Printf.sprintf "Exported project memories to %s" path)
+          with Sys_error msg ->
+            Par_code_ui.render_error ui
+              (Printf.sprintf "[memory] export failed: %s" msg)
+  in
   let discard_orphans ids =
     let remaining, failures =
       Par_code_recovery.discard_all !orphans ~forget:(fun id ->
@@ -2166,7 +2267,15 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               | [] -> "  Instructions: none"
               | _ -> "  Instructions: " ^ String.concat ", " paths)
          | "/reset" -> conv := None; Par_code_ui.render_notice ui "[conversation reset]"
-           | "/checkpoint" ->
+           | "/memory" ->
+           let args =
+             if String.length trimmed > 7 then
+               String.sub trimmed 7 (String.length trimmed - 7)
+             else ""
+           in
+           handle_memory_command args;
+           loop ()
+         | "/checkpoint" ->
              (match mem_db, !conv, !session_id with
               | Some t, Some c, Some sid ->
                 let pid = Par_code_memory.resolve_project_id () in
