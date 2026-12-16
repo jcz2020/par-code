@@ -38,9 +38,9 @@ start_mock() {
 }
 
 write_local_config() {
-  python3 - "$HOME/.par/config.json" "$1" <<'PY'
+  python3 - "$HOME/.par/config.json" "$1" "${2:-}" <<'PY'
 import json, sys
-path, port = sys.argv[1], sys.argv[2]
+path, port, embed_base = sys.argv[1], sys.argv[2], sys.argv[3]
 base = "http://127.0.0.1:%s/v1" % port
 cfg = {
     "provider": "local",
@@ -59,6 +59,8 @@ cfg = {
         "model": "mock-chat",
     }],
 }
+if embed_base:
+    cfg["embedding_base_url"] = embed_base
 open(path, "w").write(json.dumps(cfg))
 PY
 }
@@ -169,8 +171,58 @@ test_ollama_host_finds_embedding_source() {
   cat "$embed_log" | assert_contains 'par embedding probe'
 }
 
+test_embedding_base_url_discovery() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT" chat_log="$MOCK_LOG"
+  start_mock embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=mock-embed"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  write_local_config "$chat_port" "http://127.0.0.1:${embed_port}/v1"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "hello explicit embedding base" 2>&1)" \
+    || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$embed_log" | assert_contains '"path": "/v1/embeddings"'
+  cat "$embed_log" | assert_contains '"model": "mock-embed"'
+  cat "$embed_log" | assert_contains 'par embedding probe'
+  cat "$chat_log" | assert_not_contains '/v1/embeddings'
+  if vec_extension_ready; then
+    cat "$embed_log" | assert_contains 'auth module has a race condition'
+    embedding_state | assert_contains 'mock-embed 8'
+  else
+    printf '%s\n' "$out" | assert_contains 'sqlite-vec is unavailable'
+  fi
+}
+
+test_no_local_source_falls_back_to_fts() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  unset OLLAMA_HOST || true
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  write_local_config "$MOCK_PORT"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "hello no local embedding" 2>&1)" \
+    || fail "par ask failed without local embedding: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  printf '%s\n' "$out" | assert_not_contains 'Warning:'
+  cat "$MOCK_LOG" | assert_contains 'par embedding probe'
+  cat "$MOCK_LOG" | assert_not_contains 'auth module has a race condition'
+  par_cli memory search auth 2>&1 | assert_contains 'auth race'
+}
+
 test_case "auto-detect active local base" test_auto_detects_active_local_base
+test_case "auto-detect explicit embedding_base_url" test_embedding_base_url_discovery
 test_case "auto-detect can be disabled" test_auto_detect_can_be_disabled
 test_case "OLLAMA_HOST embedding source" test_ollama_host_finds_embedding_source
+test_case "no local source falls back to FTS" test_no_local_source_falls_back_to_fts
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
 run_tests "$@"

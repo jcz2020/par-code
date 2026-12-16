@@ -151,9 +151,15 @@ let test_auto_disable_and_status () =
   in
   Alcotest.(check bool) "default enabled" true
     (Par_code_embedding.auto_detect_enabled ~getenv:(env []) ());
-  Alcotest.(check bool) "explicit zero disables" false
+  Alcotest.(check bool) "explicit one enables" true
     (Par_code_embedding.auto_detect_enabled
-       ~getenv:(env [ "PAR_EMBEDDING_AUTO_DETECT", "0" ]) ());
+       ~getenv:(env [ "PAR_EMBEDDING_AUTO_DETECT", "1" ]) ());
+  List.iter
+    (fun value ->
+       Alcotest.(check bool) ("disables on " ^ value) false
+         (Par_code_embedding.auto_detect_enabled
+            ~getenv:(env [ "PAR_EMBEDDING_AUTO_DETECT", value ]) ()))
+    [ "0"; "false"; "off"; "no" ];
   let off = Par_code_embedding.format_status (Off "no local source") in
   Alcotest.(check bool) "off says keyword fallback" true
     (string_contains off "keyword" && string_contains off "no local source");
@@ -181,7 +187,19 @@ let test_auto_disable_and_status () =
     (string_contains auto_unavailable "auto"
      && string_contains auto_unavailable "Ollama"
      && string_contains auto_unavailable "nomic-embed-text"
-     && string_contains auto_unavailable "keyword fallback")
+     && string_contains auto_unavailable "keyword fallback");
+  let sync_failed =
+    Par_code_embedding.format_status
+      (Ready
+         { origin = Auto_local "LM Studio";
+           base_url = "http://127.0.0.1:1234/v1";
+           model = "nomic-embed-text"; dimension = 768;
+           index = Sync_failed "db busy" })
+  in
+  Alcotest.(check bool) "sync failure names reason and fallback" true
+    (string_contains sync_failed "vector index sync failed"
+     && string_contains sync_failed "db busy"
+     && string_contains sync_failed "keyword fallback")
 
 let () =
   Alcotest.run "par_code_embedding"
