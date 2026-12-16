@@ -8,7 +8,7 @@ source "$(dirname "$0")/../lib/harness.sh"
 INSTALLER="$PROJECT_ROOT/scripts/install.sh"
 
 # shellcheck disable=SC1090
-source <(sed -n '1,/^# CLI flags/p' "$INSTALLER")
+eval "$(sed -n '1,/^# CLI flags/p' "$INSTALLER")"
 
 fake_par() {
   local path="$1" version="$2" status="${3:-0}"

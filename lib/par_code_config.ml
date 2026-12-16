@@ -9,6 +9,12 @@
 
 open Par
 
+type memory_consent = {
+  consent_provider : string;
+  consent_base : string;
+  consent_allow : bool;
+}
+
 type config = {
   provider : string;
   api_key : string;
@@ -39,6 +45,9 @@ type config = {
   checkpoint_interval : int;
   context_budget_tokens : int;
   context_window_tokens : int;
+  session_warning_tokens : int option;
+  turn_warning_tokens : int option;
+  language : string;
   default_mode : Par_code_mode.mode;
   judge_enabled : bool;
   judge_model : string option;
@@ -46,6 +55,7 @@ type config = {
   judge_api_key : string option;
   judge_api_base : string option;
   goal_verify_command : string option;
+  goal_verify_timeout_seconds : float;
   goal_max_steps : int;
   goal_auto_chain : bool;
   doom_loop_threshold : int;
@@ -62,6 +72,7 @@ type config = {
   tool_output_retention_days : float;
   max_mode : bool;
   max_candidates : int;
+  memory_provider_consents : memory_consent list;
   (* v0.11.0: MCP servers to start with the runtime. Parsed straight into the
      SDK's own type so there is no second schema to drift. *)
   mcp_servers : Par.Mcp_types.server_config list;
@@ -168,6 +179,9 @@ let default = {
   checkpoint_interval = 10;
   context_budget_tokens = 100000;
   context_window_tokens = 128000;
+  session_warning_tokens = None;
+  turn_warning_tokens = None;
+  language = "auto";
   default_mode = Par_code_mode.Build;
   judge_enabled = true;
   judge_model = None;
@@ -175,6 +189,7 @@ let default = {
   judge_api_key = None;
   judge_api_base = None;
   goal_verify_command = None;
+  goal_verify_timeout_seconds = 120.0;
   goal_max_steps = 50;
   goal_auto_chain = true;
   doom_loop_threshold = 3;
@@ -187,6 +202,7 @@ let default = {
   tool_output_retention_days = 7.0;
   max_mode = false;
   max_candidates = 3;
+  memory_provider_consents = [];
   mcp_servers = [];
   skill_sources = [];
   snapshot_enabled = true;
@@ -205,6 +221,34 @@ let config_dir () =
 
 let config_path () = Filename.concat (config_dir ()) "config.json"
 let db_path () = Filename.concat (config_dir ()) "par.db"
+
+let trim_trailing_slash s =
+  let rec go s =
+    let n = String.length s in
+    if n > 1 && s.[n - 1] = '/' then go (String.sub s 0 (n - 1)) else s
+  in
+  go s
+
+let normalize_base s =
+  String.lowercase_ascii (String.trim s) |> trim_trailing_slash
+
+let effective_base (p : Par_code_providers.profile) =
+  let configured =
+    match p.Par_code_providers.api_base with
+    | Some b when String.trim b <> "" -> String.trim b
+    | _ ->
+      (match Par_code_providers.find_preset p.name with
+       | Some preset -> preset.Par_code_providers.api_base
+       | None -> "")
+  in
+  normalize_base configured
+
+let is_loopback_base base =
+  let b = String.lowercase_ascii base in
+  String.starts_with ~prefix:"http://127.0.0.1" b
+  || String.starts_with ~prefix:"http://localhost" b
+  || String.starts_with ~prefix:"http://[::1]" b
+  || String.starts_with ~prefix:"https://localhost" b
 
 let to_json (cfg : config) : Yojson.Safe.t =
   let opt_str = function Some s -> `String s | None -> `Null in
@@ -235,6 +279,9 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("checkpoint_interval", `Int cfg.checkpoint_interval);
     ("context_budget_tokens", `Int cfg.context_budget_tokens);
     ("context_window_tokens", `Int cfg.context_window_tokens);
+    ("session_warning_tokens", opt_int cfg.session_warning_tokens);
+    ("turn_warning_tokens", opt_int cfg.turn_warning_tokens);
+    ("language", `String cfg.language);
     ("default_mode", `String (Par_code_mode.label cfg.default_mode));
     ("judge_enabled", `Bool cfg.judge_enabled);
     ("judge_model", opt_str cfg.judge_model);
@@ -242,6 +289,7 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("judge_api_key", opt_str cfg.judge_api_key);
     ("judge_api_base", opt_str cfg.judge_api_base);
     ("goal_verify_command", opt_str cfg.goal_verify_command);
+    ("goal_verify_timeout_seconds", `Float cfg.goal_verify_timeout_seconds);
     ("goal_max_steps", `Int cfg.goal_max_steps);
     ("goal_auto_chain", `Bool cfg.goal_auto_chain);
     ("doom_loop_threshold", `Int cfg.doom_loop_threshold);
@@ -254,6 +302,15 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("tool_output_retention_days", `Float cfg.tool_output_retention_days);
     ("max_mode", `Bool cfg.max_mode);
     ("max_candidates", `Int cfg.max_candidates);
+    ("memory_provider_consents",
+     `List
+       (List.map
+          (fun c ->
+             `Assoc
+               [ ("provider", `String c.consent_provider);
+                 ("base", `String c.consent_base);
+                 ("allow", `Bool c.consent_allow) ])
+          cfg.memory_provider_consents));
     ( "mcp_servers"
     , `List (List.map Par.Mcp_types.server_config_to_yojson cfg.mcp_servers) );
     ("snapshot_enabled", `Bool cfg.snapshot_enabled);
@@ -286,10 +343,60 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
       | Some s when String.lowercase_ascii s = "build" -> Par_code_mode.Build
       | _ -> d
     in
+    let provider_val = get_s "provider" in
+    let api_base_val = get_os "api_base" in
+    let consents_present =
+      match json |> member "memory_provider_consents" with
+      | `List _ -> true
+      | _ -> false
+    in
+    let parsed_consents =
+      match json |> member "memory_provider_consents" with
+      | `List items ->
+        List.filter_map
+          (fun item ->
+             let provider =
+               match item |> member "provider" |> to_string_option with
+               | Some p when String.trim p <> "" -> Some (String.trim p)
+               | _ -> None
+             in
+             let base =
+               match item |> member "base" |> to_string_option with
+               | Some b -> normalize_base b
+               | None -> ""
+             in
+             let allow =
+               match item |> member "allow" |> to_bool_option with
+               | Some b -> Some b
+               | None -> None
+             in
+             match provider, allow with
+             | Some p, Some a ->
+               Some { consent_provider = p; consent_base = base;
+                      consent_allow = a }
+             | _ -> None)
+          items
+      | _ -> []
+    in
+    let initial_consents =
+      if consents_present then parsed_consents
+      else if provider_val = "" then []
+      else
+        let base =
+          match api_base_val with
+          | Some b -> normalize_base b
+          | None ->
+            (match Par_code_providers.find_preset provider_val with
+             | Some preset -> normalize_base preset.api_base
+             | None -> "")
+        in
+        [ { consent_provider = provider_val; consent_base = base;
+            consent_allow = true } ]
+    in
     Ok {
-      provider = get_s "provider";
+      provider = provider_val;
       api_key = get_s "api_key";
-      api_base = get_os "api_base";
+      api_base = api_base_val;
       model = get_s "model";
       models =
         (match json |> member "models" with
@@ -319,6 +426,24 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
       checkpoint_interval = get_i "checkpoint_interval" default.checkpoint_interval;
       context_budget_tokens = get_i "context_budget_tokens" default.context_budget_tokens;
       context_window_tokens = get_i "context_window_tokens" default.context_window_tokens;
+      session_warning_tokens =
+        (match json |> member "session_warning_tokens" |> to_int_option with
+         | Some n when n > 0 -> Some n
+         | _ -> None);
+      turn_warning_tokens =
+        (match json |> member "turn_warning_tokens" |> to_int_option with
+         | Some n when n > 0 -> Some n
+         | _ -> None);
+      language =
+        (match json |> member "language" with
+         | `Null -> default.language
+         | `String ("auto" | "en" | "zh-CN" as lang) -> lang
+         | `String other ->
+           failwith
+             (Printf.sprintf
+                "language: invalid value %S (expected auto, en, or zh-CN)"
+                other)
+         | _ -> failwith "language: expected a string");
       default_mode = get_mode "default_mode" default.default_mode;
       judge_enabled = get_b "judge_enabled" default.judge_enabled;
       judge_model = get_os "judge_model";
@@ -326,6 +451,9 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
       judge_api_key = get_os "judge_api_key";
       judge_api_base = get_os "judge_api_base";
       goal_verify_command = get_os "goal_verify_command";
+      goal_verify_timeout_seconds =
+        (let v = get_f "goal_verify_timeout_seconds" default.goal_verify_timeout_seconds in
+         if v > 0.0 then v else default.goal_verify_timeout_seconds);
       goal_max_steps = get_i "goal_max_steps" default.goal_max_steps;
       goal_auto_chain = get_b "goal_auto_chain" default.goal_auto_chain;
       doom_loop_threshold = get_i "doom_loop_threshold" default.doom_loop_threshold;
@@ -363,16 +491,20 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
              default.tool_output_retention_days);
       max_mode = get_b "max_mode" default.max_mode;
       max_candidates = get_i "max_candidates" default.max_candidates;
+      memory_provider_consents = initial_consents;
       mcp_servers =
         (match json |> member "mcp_servers" with
+         | `Null -> []
          | `List items ->
-           List.filter_map
-             (fun item ->
+           List.mapi
+             (fun i item ->
                 match Par.Mcp_types.server_config_of_yojson item with
-                | Ok cfg -> Some cfg
-                | Error _ -> None)
+                | Ok cfg -> cfg
+                | Error e ->
+                  failwith
+                    (Printf.sprintf "mcp_servers[%d]: %s" i e))
              items
-         | _ -> []);
+         | _ -> failwith "mcp_servers: expected an array");
       snapshot_enabled = get_b "snapshot_enabled" default.snapshot_enabled;
       verbosity =
         (let v = get_s "verbosity" in
@@ -386,7 +518,9 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
          | `List items -> List.filter_map Yojson.Safe.Util.to_string_option items
          | _ -> []);
     }
-  with exn -> Error (Printexc.to_string exn)
+  with
+  | Failure msg -> Error msg
+  | exn -> Error (Printexc.to_string exn)
 
 (* v0.20.0: profiles are authoritative once present; a config without them
    (every pre-v0.20.0 file) is treated as one profile built from the legacy
@@ -421,6 +555,42 @@ let active_profile (cfg : config) : Par_code_providers.profile =
   match Par_code_providers.find_profile ps cfg.provider with
   | Some p -> p
   | None -> List.hd ps
+
+let memory_consent_for (cfg : config) (p : Par_code_providers.profile) =
+  let provider = String.lowercase_ascii (String.trim p.Par_code_providers.name) in
+  let base = effective_base p in
+  List.find_opt
+    (fun c ->
+       String.lowercase_ascii (String.trim c.consent_provider) = provider
+       && normalize_base c.consent_base = base)
+    cfg.memory_provider_consents
+
+let memory_allowed_for_profile (cfg : config)
+    (p : Par_code_providers.profile) =
+  match memory_consent_for cfg p with
+  | Some c -> c.consent_allow
+  | None -> is_loopback_base (effective_base p)
+
+let memory_allowed_for_active (cfg : config) =
+  memory_allowed_for_profile cfg (active_profile cfg)
+
+let set_memory_consent (cfg : config)
+    (p : Par_code_providers.profile) (allow : bool) : config =
+  let provider = String.trim p.Par_code_providers.name in
+  let base = effective_base p in
+  let kept =
+    List.filter
+      (fun c ->
+         not
+           (String.lowercase_ascii c.consent_provider
+            = String.lowercase_ascii provider
+            && normalize_base c.consent_base = base))
+      cfg.memory_provider_consents
+  in
+  { cfg with
+    memory_provider_consents =
+      kept @ [ { consent_provider = provider; consent_base = base;
+                 consent_allow = allow } ] }
 
 let replace_profile (ps : Par_code_providers.profile list)
     (p : Par_code_providers.profile) : Par_code_providers.profile list =
@@ -713,6 +883,9 @@ let merge
     checkpoint_interval = Option.value checkpoint_interval ~default:cfg.checkpoint_interval;
     context_budget_tokens = Option.value context_budget_tokens ~default:cfg.context_budget_tokens;
     context_window_tokens = Option.value context_window_tokens ~default:cfg.context_window_tokens;
+    session_warning_tokens = cfg.session_warning_tokens;
+    turn_warning_tokens = cfg.turn_warning_tokens;
+    language = cfg.language;
     default_mode = (match default_mode with Some m -> m | None -> cfg.default_mode);
     judge_enabled = cfg.judge_enabled;
     judge_model = cfg.judge_model;
@@ -720,6 +893,7 @@ let merge
     judge_api_key = cfg.judge_api_key;
     judge_api_base = cfg.judge_api_base;
     goal_verify_command = cfg.goal_verify_command;
+    goal_verify_timeout_seconds = cfg.goal_verify_timeout_seconds;
     goal_max_steps = cfg.goal_max_steps;
     goal_auto_chain = cfg.goal_auto_chain;
     doom_loop_threshold = cfg.doom_loop_threshold;
@@ -735,6 +909,7 @@ let merge
         ~default:cfg.tool_output_retention_days;
     max_mode = cfg.max_mode;
     max_candidates = cfg.max_candidates;
+    memory_provider_consents = cfg.memory_provider_consents;
     mcp_servers = cfg.mcp_servers;
     skill_sources = cfg.skill_sources;
     snapshot_enabled = cfg.snapshot_enabled;
@@ -913,6 +1088,32 @@ let update_field ~field ~value =
        | None ->
          Printf.eprintf "Invalid value for context_window_tokens: expected int, got '%s'\n" value;
          exit 1)
+    | "session_warning_tokens" ->
+      if is_clear value then { cfg with session_warning_tokens = None }
+      else (match int_of_string_opt (String.trim value) with
+        | Some n when n > 0 -> { cfg with session_warning_tokens = Some n }
+        | Some _ ->
+          Printf.eprintf "Invalid value for session_warning_tokens: must be > 0, got '%s'\n" value;
+          exit 1
+        | None ->
+          Printf.eprintf "Invalid value for session_warning_tokens: expected int, got '%s'\n" value;
+          exit 1)
+    | "turn_warning_tokens" ->
+      if is_clear value then { cfg with turn_warning_tokens = None }
+      else (match int_of_string_opt (String.trim value) with
+        | Some n when n > 0 -> { cfg with turn_warning_tokens = Some n }
+        | Some _ ->
+          Printf.eprintf "Invalid value for turn_warning_tokens: must be > 0, got '%s'\n" value;
+          exit 1
+        | None ->
+          Printf.eprintf "Invalid value for turn_warning_tokens: expected int, got '%s'\n" value;
+          exit 1)
+    | "language" ->
+      (match String.trim value with
+       | ("auto" | "en" | "zh-CN" as lang) -> { cfg with language = lang }
+       | other ->
+         Printf.eprintf "Invalid value for language: expected auto|en|zh-CN, got '%s'\n" other;
+         exit 1)
     (* ── Optional int ── *)
     | "max_tokens" ->
       if is_clear value then { cfg with max_tokens = None }
@@ -946,6 +1147,15 @@ let update_field ~field ~value =
     | "goal_verify_command" ->
       let v = String.trim value in
       { cfg with goal_verify_command = if is_clear v then None else Some v }
+    | "goal_verify_timeout_seconds" ->
+      (match float_of_string_opt (String.trim value) with
+       | Some f when f > 0.0 -> { cfg with goal_verify_timeout_seconds = f }
+       | Some _ ->
+         Printf.eprintf "Invalid value for goal_verify_timeout_seconds: must be > 0, got '%s'\n" value;
+         exit 1
+       | None ->
+         Printf.eprintf "Invalid value for goal_verify_timeout_seconds: expected float, got '%s'\n" value;
+         exit 1)
     (* ── Required int with validation ── *)
     | "goal_max_steps" ->
       (match int_of_string_opt (String.trim value) with
@@ -1082,11 +1292,13 @@ let update_field ~field ~value =
           "embedding_base_url"; "embedding_dimension"; "embedding_model";
           "event_retention_days";
           "goal_auto_chain"; "goal_max_steps"; "goal_verify_command";
+          "goal_verify_timeout_seconds";
           "judge_api_base"; "judge_api_key";
           "judge_enabled"; "judge_model"; "judge_provider";
           "max_iterations"; "max_tokens"; "model"; "models";
           "parallel_tool_execution"; "persistence"; "planner_max_iterations";
           "provider"; "snapshot_enabled"; "verbosity"; "mouse_drag";
+          "language"; "session_warning_tokens"; "turn_warning_tokens";
           "system_prompt"; "temperature"; "top_p" ];
       exit 1
   in
@@ -1189,6 +1401,11 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "checkpoint_interval:" (string_of_int cfg.checkpoint_interval);
     line "context_budget_tokens:" (string_of_int cfg.context_budget_tokens);
     line "context_window_tokens:" (string_of_int cfg.context_window_tokens);
+    line "session_warning_tokens:"
+      (match cfg.session_warning_tokens with Some n -> string_of_int n | None -> "<none>");
+    line "turn_warning_tokens:"
+      (match cfg.turn_warning_tokens with Some n -> string_of_int n | None -> "<none>");
+    line "language:" cfg.language;
     line "default_mode:" (Par_code_mode.label cfg.default_mode);
     line "system_prompt:" (if cfg.system_prompt = default.system_prompt then "<default>" else "<custom>");
     line "judge_enabled:" (string_of_bool cfg.judge_enabled);
@@ -1197,6 +1414,8 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "judge_api_key:" (match cfg.judge_api_key with Some k -> mask_api_key k | None -> "<inherit>");
     line "judge_api_base:" (match cfg.judge_api_base with Some s -> mask_url s | None -> "<inherit>");
     line "goal_verify_command:" (match cfg.goal_verify_command with Some s -> s | None -> "<none>");
+    line "goal_verify_timeout_seconds:"
+      (Printf.sprintf "%.1f" cfg.goal_verify_timeout_seconds);
     line "goal_max_steps:" (string_of_int cfg.goal_max_steps);
     line "goal_auto_chain:" (string_of_bool cfg.goal_auto_chain);
     line "doom_bash_retries:" (string_of_int cfg.doom_bash_retries);
@@ -1209,6 +1428,8 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
       (Printf.sprintf "%.1f" cfg.tool_output_retention_days);
     line "max_mode:" (string_of_bool cfg.max_mode);
     line "max_candidates:" (string_of_int cfg.max_candidates);
+    line "memory_provider_consents:"
+      (Printf.sprintf "%d endpoint(s)" (List.length cfg.memory_provider_consents));
     line "snapshot_enabled:" (string_of_bool cfg.snapshot_enabled);
     line "verbosity:" cfg.verbosity;
     line "mouse_drag:" cfg.mouse_drag;

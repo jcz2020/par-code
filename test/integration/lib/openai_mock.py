@@ -19,6 +19,8 @@ LOCK = threading.Lock()
 EMBED_MODEL = os.environ.get("MOCK_EMBED_MODEL", "mock-embed")
 EMBED_DIM = int(os.environ.get("MOCK_EMBED_DIM", "8"))
 CHAT_ONLY = os.environ.get("MOCK_CHAT_ONLY", "") in ("1", "true", "yes")
+MOCK_TOOL_PATH = os.environ.get("MOCK_TOOL_PATH", "")
+MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
 
 
 def embed_vector(text, dim):
@@ -152,31 +154,73 @@ class Handler(BaseHTTPRequestHandler):
                 "interfaces": ["compact_interface_sentinel"],
                 "open_threads": ["compact_thread_sentinel"],
             })
+        has_tool_result = any(
+            m.get("role") in ("tool", "function") for m in messages
+        )
+        tool_call = None
+        if MOCK_TOOL_PATH and not has_tool_result:
+            tool_call = {
+                "id": "call_mock_write_1",
+                "type": "function",
+                "function": {
+                    "name": "write",
+                    "arguments": json.dumps({
+                        "path": MOCK_TOOL_PATH,
+                        "content": MOCK_TOOL_CONTENT,
+                        "create_dirs": False,
+                    }),
+                },
+            }
         if body.get("stream"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
-            for piece in [text[:4], text[4:]]:
+            if tool_call is not None:
                 chunk = {
                     "id": "chatcmpl-mock",
                     "object": "chat.completion.chunk",
                     "model": model,
-                    "choices": [
-                        {"index": 0, "delta": {"content": piece}, "finish_reason": None}
-                    ],
+                    "choices": [{
+                        "index": 0,
+                        "delta": {"tool_calls": [{
+                            "index": 0,
+                            "id": tool_call["id"],
+                            "type": "function",
+                            "function": tool_call["function"],
+                        }]},
+                        "finish_reason": None,
+                    }],
                 }
                 self.wfile.write(
                     ("data: " + json.dumps(chunk) + "\n\n").encode("utf-8")
                 )
                 self.wfile.flush()
+            else:
+                for piece in [text[:4], text[4:]]:
+                    chunk = {
+                        "id": "chatcmpl-mock",
+                        "object": "chat.completion.chunk",
+                        "model": model,
+                        "choices": [
+                            {"index": 0, "delta": {"content": piece}, "finish_reason": None}
+                        ],
+                    }
+                    self.wfile.write(
+                        ("data: " + json.dumps(chunk) + "\n\n").encode("utf-8")
+                    )
+                    self.wfile.flush()
             done = {
                 "id": "chatcmpl-mock",
                 "object": "chat.completion.chunk",
                 "model": model,
                 "choices": [
-                    {"index": 0, "delta": {}, "finish_reason": "stop"}
+                    {
+                        "index": 0,
+                        "delta": {},
+                        "finish_reason": "tool_calls" if tool_call else "stop",
+                    }
                 ],
                 "usage": {
                     "prompt_tokens": 3,
@@ -190,6 +234,15 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
             return
+        message = {"role": "assistant", "content": text}
+        finish_reason = "stop"
+        if tool_call is not None:
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [tool_call],
+            }
+            finish_reason = "tool_calls"
         self._json(200, {
             "id": "chatcmpl-mock",
             "object": "chat.completion",
@@ -197,8 +250,8 @@ class Handler(BaseHTTPRequestHandler):
             "choices": [
                 {
                     "index": 0,
-                    "message": {"role": "assistant", "content": text},
-                    "finish_reason": "stop",
+                    "message": message,
+                    "finish_reason": finish_reason,
                 }
             ],
             "usage": {

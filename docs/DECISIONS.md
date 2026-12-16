@@ -4316,3 +4316,87 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: 新增 `lib/par_code_embedding.ml|.mli`、`vendor/sqlite-vec/`、`test/test_par_code_embedding.ml`、`test/integration/cli/embedding_auto_test.sh`、`test/integration/repl/embedding_health_test.sh`；`lib/par_code_setup.ml`、`lib/par_code_repl.ml`、`lib/par_code_memory.ml|.mli`、`bin/dune`、`scripts/install.sh`、`scripts/build-macos.sh`、`scripts/docker/linux-bundle.Dockerfile`、`lib/par_code_upgrade.ml`、`test/test_par_code_memory_eval.ml`、`test/test_par_code.ml`、`test/integration/lib/installer_test.sh`；README/AGENTS/CHANGES 同步；无配置 schema 或版本号变更。
 
 **回退方式**: 删除 `Par_code_embedding` 模块与启动自动探测分支、移除 `vendor/sqlite-vec`/`bin/dune` 编译规则和打包脚本里的 `vec0` 条目；恢复 `open_db`/`sync_embedding_index` 的旧行为并删除 `par_code_embedding_state`（或直接忽略该表，旧库仍可被 FTS 读取）；用户已有配置无需迁移。
+
+## [2026-12-17] 内置本地 embedding 服务前，先补 PAR 的独立 embedding provider
+
+**Tag**: Feature / PAR boundary
+
+**变更前**: PAR v0.21.0-beta.20261214 的 `runtime_config.llm_providers` 把 embedding 配置绑在聊天 LLM provider 上：只有 `Openai` 带 `embedding_model`，`Ollama` 没有 embedding 模型字段，`Anthropic`/`Custom` 也不能作为独立 embedding 来源；配置式初始化从主 LLM provider 派生唯一 embeddings 服务。`Types.embedding_service` 虽是公开 record，但 `Openai_provider` 只导出 `to_llm_service`，没有对应的 embedding service 构造入口，宿主想让聊天和 embedding 使用不同 provider，只能自己另建 provider 并手拼 `{ embed_fn; close_fn }`。同时 `Sqlite_memory` 只保存固定维度，未记录当前 embedding 模型身份，也没有换模型后的重嵌入/重建入口。par-code 若为“内置 embedding 模型服务”把这些都做在宿主侧，会掩盖 SDK 的 provider 与记忆一致性缺口。
+
+**变更后**: 不改 PAR 仓库，也不在 par-code 侧自建替代 provider 或本地推理实现。向 `jcz2020/par` 提交 issue，标题为 “Support independent embedding provider configuration (including local services)”，请求：把 embedding provider 与聊天 LLM provider 解耦，允许独立配置 endpoint/base URL、凭据或静态 headers、模型名与维度；支持 OpenAI-compatible/Ollama 的本地端点，并提供受支持的 embedding service 构造入口；在 `Sqlite_memory` 中记录模型/维度身份并暴露重嵌入或重建路径，保留现有 `Runtime.create ~embeddings` 与 `embedding_fn` 兼容入口。等 PAR 发版并升级 par-code pin 后，再接入宿主的本地模型下载、进程生命周期与配置 UI。
+
+**原因**: 本地模型权重和推理进程可以由 par-code 托管，但 provider 配置、service 构造与向量模型一致性属于 SDK 边界。上游提供独立 embedding provider 后，par-code 只需管理服务生命周期并复用公开接口，不必复制 SDK 抽象或维护自定义迁移逻辑，也符合本项目以 PAR 验证案例定位的约束。
+
+**影响范围**: `docs/DECISIONS.md` 与 `jcz2020/par` issue；本次不改 par-code 代码、不触碰 PAR 仓库。后续上游采纳预计涉及 PAR 的 provider config、Runtime 初始化和 `Sqlite_memory` schema/重建 API，再影响 par-code 的 `lib/par_code_config.ml`、`lib/par_code_setup.ml` 与 `lib/par_code_memory.ml|.mli`。
+
+**回退方式**: 删除本 decisions 条目即可撤回记录，PAR 仓库无改动。后续实现按独立提交回退，不迁移现有 memory 数据。
+
+## [2026-12-17] 普通用户可用性计划：安全、工作流、输入与可观测性
+
+**Tag**: Feature / Safety / UX
+
+**变更前**: 交互启动可落在 `$HOME` 或 `/`，一次性模式在无 TTY 时仍允许编辑；连接向导只按 provider 平铺，不优先本地模型或环境密钥，失败时也不验证连接；没有宿主全量成本账本、图片输入、受控 URL 读取、中英切换和分级编辑审查；Goal 验证命令绕过统一超时/输出上限；`/undo` 只能整工作区回滚。
+
+**变更后**: `--workspace`/TTY 判定与工作区门禁拒绝 `/`、`$HOME` 及祖先目录，保护 `~/.par/` 和常见凭据；`ask`/管道默认禁止写工具，`--allow-edits` 先建快照。`Par_code_cost` 订阅 `Llm_request_sent`/`Llm_response_received` 并持久化到宿主表 `par_code_session_cost`，只告警不擅自停任务。连接向导改为本地/云/高级三层，本地端点短超时探测，模型列表以 provider 返回项优先，失败支持重试、修改、未验证保存或取消。宿主新增轻量 i18n、Goal 验证受控执行、PNG/JPEG/WebP 图片输入（`--image`、`/image`，单图 5 MiB、单回合 10 MiB，历史只存文件名占位）、`fetch_url`（域名确认、私网阻断、5 次重定向、15s、512 KiB、会话缓存、不可信标记）、按文件/hunk 的部分编辑接受、下一轮拒绝附录和 `/undo [n] file <path>`。README 的 MCP/workflow/permissions 示例由测试解析；Intel macOS 加入原生 x64 构建与安装映射。`/help` 默认只显示核心命令，`par session show/export` 与 `/sessions` 使用真实首条用户消息标题。
+
+**原因**: 普通用户首先需要“不误读家目录、不丢输入、看得懂失败、知道花了多少、能只撤销一个文件”；这些能力必须由宿主闭环，不能靠终端兼容性、用户手改 SQLite 或隐含人工判断。硬 token 配额、SDK 会话删除和原生 Windows 属于 PAR 公共契约，par-code 不在宿主绕开。
+
+**影响范围**: `lib/par_code_{workspace,cost,goal_verify,i18n,image,fetch_url,edit_review}.*`、`lib/par_code_{setup,repl,repl_io,config,connect,ui,screen,session,snapshot,approvals}.*`、`bin/{main,cli_args}.ml`、`scripts/{install.sh,build-macos.sh}`、`.github/workflows/{ci,release}.yml`、README、`test/test_par_code_{workspace,cost,goal_verify,i18n,image,fetch_url,edit_review,docs,config,snapshot}.ml` 与相关既有测试；SQLite 只新增宿主 `par_code_session_cost` 表，不改 SDK schema/版本号。
+
+**回退方式**: 新配置字段均为可选，旧 `config.json` 可继续读取；可逐模块移除新命令/工具与 UI 入口，保留成本表不影响旧版本。安全门禁、非交互写保护、`.par/` Git 排除和上游 Windows 门禁不做静默放宽。
+
+## [2026-12-17] 会话树（#61）：采纳推荐项 A，暂缓完整树
+
+**Tag**: Decision / Sessions / #61
+
+**变更前**: issue #61 讨论是否投入完整会话树；仓库已有线性 session、fork、checkpoint 与 `/undo`，但尚无真实的普通用户需求证明需要树形 UI 和跨分支合并模型。
+
+**变更后**: 采纳推荐项 A：暂缓完整会话树，继续保留 fork、线性 session、checkpoint 和 `/undo`；先完成本次普通用户可用性、存储性能与真实用户测试，再依据实际需求开最小切片，不提前建设树状导航和分支合并。issue #61 以该决策闭环，若后续出现可验证的普通用户需求再重新打开。
+
+**原因**: 会话树增加持久化模型、UI 导航和合并语义的复杂度，而当前风险更高的是首次连接、上下文连续性、撤销和跨平台可用性；没有用户证据的树形投入会挤压这些高频问题。
+
+**影响范围**: `docs/DECISIONS.md` 与 `jcz2020/par-code#61`；不改代码、SDK schema 或现有会话格式。
+
+**回退方式**: 无需代码回退；重新打开 #61，按届时的真实需求单独提交最小切片设计。
+
+## [2026-12-17] Token 配额执行需由 PAR 提供真实 `resource_quota`
+
+**Tag**: PAR boundary / Cost / Safety
+
+**变更前**: par-code 可以统计请求和 token，但 PAR 的 `resource_quota` 尚未在所有调用路径真正执行 `max_tokens_*` 限制；宿主若在每次调用前自行拦截，会覆盖主对话、后台提取、judge、workflow、delegate、max 和 selector，并形成与 SDK 冲突的第二套预算语义。
+
+**变更后**: 宿主侧先交付全量成本账本、会话/回合 80%/100% 告警和“仅告警，尚未自动停止”文案，不伪称硬预算；按项目规则向 `jcz2020/par` 提交 issue，要求 `resource_quota` 统一覆盖所有 invoke、异步生成、judge、workflow、delegate、Best-of-N 和 selector，并提供可观测的拒绝原因与剩余额度。PAR 发版并升级 pin 后，par-code 再启用硬停止 UI 与回归测试。
+
+**原因**: 成本执行属于 Runtime/Engine 的统一资源边界；只在宿主抽样拦截会漏掉后台调用，也会让真实余额与用户看到的停止状态不一致。
+
+**影响范围**: `docs/DECISIONS.md`、`jcz2020/par` issue，以及已有宿主 `lib/par_code_cost.ml`/`lib/par_code_repl.ml` 的告警文案；本次不改 PAR 仓库。
+
+**回退方式**: 删除本条目和上游 issue 不影响已交付的账本与告警；未来硬预算实现以独立配置开关回退为告警模式，不删除账本。
+
+## [2026-12-17] 会话删除需由 PAR 提供级联删除 API
+
+**Tag**: PAR boundary / Sessions / Data
+
+**变更前**: 宿主没有公开的会话删除 API，`conversations`、`conversation_messages`、事件和 SDK checkpoint 均由 PAR persistence 拥有。宿主直接 `DELETE` SDK 表会破坏搜索索引、恢复状态和未来迁移，也会在没有事务保证时留下孤儿数据。
+
+**变更后**: 暂不在宿主直删 SDK 表；先向 `jcz2020/par` 提交 issue，要求公开按 session ID 原子删除会话、消息、事件/索引和 SDK checkpoint 的 API，并返回可清理的宿主扩展记录或删除钩子。API 发布后 par-code 再实现 `par session delete`、TUI 删除入口，并联动清理 `par_code_session_cost`、宿主 checkpoint、成本与同意记录；失败时保持会话可恢复。
+
+**原因**: 会话数据所有权和索引一致性属于 SDK persistence；宿主绕过会造成隐蔽的数据损坏，也无法满足“删除失败可回滚”的验收。
+
+**影响范围**: `docs/DECISIONS.md`、`jcz2020/par` issue；本次不新增删除命令、不改 SQLite schema。
+
+**回退方式**: 删除本条目即可；未来实现以 SDK API 为边界，可移除宿主命令而保留会话数据，无需迁移既有库。
+
+## [2026-12-17] 原生 Windows 支持作为 v1.0 GA 门禁
+
+**Tag**: PAR boundary / Platform / Release gate
+
+**变更前**: PAR 当前缺少经过验证的原生 Windows 进程、管道、信号/取消、文件、网络和 SQLite 组合能力；par-code 若用 WSL、Git Bash 或宿主 shim 伪装 Windows 支持，会掩盖 SDK 缺口并给普通用户不完整的审批/取消/撤销体验。
+
+**变更后**: 向 `jcz2020/par` 提交原生 Windows 支持 issue，要求进程/管道/信号取消、路径与权限、终端和 SQLite/vec0 打包在 Windows 上通过 smoke test，并有 CI；在 PAR 发布前 par-code 不宣称支持 Windows、不加 shim、不生成 Windows release artifact，继续发布 macOS（arm64/x64）与 Linux（x64/arm64）。Windows 原生 smoke test 通过并进入 release 流水线后，才允许发布 `v1.0`。
+
+**原因**: Windows 是普通用户覆盖面最大的未满足平台，但正确性必须由 PAR 的公共运行时与 CI 证明；宿主 shim 会把平台缺陷变成长期的不可维护兼容层。
+
+**影响范围**: `docs/DECISIONS.md`、`jcz2020/par` issue、README 平台表与 release 门禁说明；本次不改 PAR 仓库、不改变版本号或发布流程。
+
+**回退方式**: 删除本条目即可；未来 Windows 实现按独立 PAR 发布与 par-code artifact 上线，可只移除 Windows artifact 而保留其他平台。

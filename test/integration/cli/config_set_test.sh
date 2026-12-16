@@ -280,7 +280,7 @@ PY
 test_connect_rejects_blank_model() {
   setup_home; trap teardown_home EXIT
   local output rc=0
-  output=$(printf '18\nhttp://127.0.0.1:9/v1\nopenai\nsk-fake\n\n' | par_cli connect 2>&1) || rc=$?
+  output=$(printf '3\ncustom\nhttp://127.0.0.1:9/v1\nopenai\nsk-fake\n\n' | par_cli connect 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "connect with a blank model should fail"
   echo "$output" | assert_contains 'needs a model'
 }
@@ -288,14 +288,14 @@ test_connect_rejects_blank_model() {
 test_connect_custom_requires_base() {
   setup_home; trap teardown_home EXIT
   local output rc=0
-  output=$(printf '18\n\nopenai\nsk-fake\nm\n' | par_cli connect 2>&1) || rc=$?
+  output=$(printf '3\ncustom\n\nopenai\nsk-fake\nm\n' | par_cli connect 2>&1) || rc=$?
   [ "$rc" -ne 0 ] || fail "custom connect with a blank base should fail"
   echo "$output" | assert_contains 'needs an API base'
 }
 
 test_connect_custom_preset_asks_protocol() {
   setup_home; trap teardown_home EXIT
-  printf '18\nhttp://127.0.0.1:9/v1\nanthropic\nsk-fake\nm\n' \
+  printf '3\ncustom\nhttp://127.0.0.1:9/v1\nanthropic\nsk-fake\nm\nu\n' \
     | par_cli connect >/dev/null 2>&1 || fail "custom connect failed"
   python3 - "$HOME/.par/config.json" <<'PY'
 import json, sys

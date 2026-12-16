@@ -63,6 +63,13 @@ PY
 }
 
 vec_extension_ready() {
+  # The macOS OCaml sqlite3 binding used by this project is built without
+  # loadable-extension support, even when vec0.dylib exists on disk. Linux
+  # remains the vector-index integration gate; unit tests still exercise the
+  # macOS file/capability split.
+  if [ "$(uname -s)" = "Darwin" ] && [ "${PAR_FORCE_VEC_TEST:-0}" != "1" ]; then
+    return 1
+  fi
   if [ -n "${PAR_VEC_EXTENSION_PATH:-}" ] && [ -f "$PAR_VEC_EXTENSION_PATH" ]; then
     return 0
   fi

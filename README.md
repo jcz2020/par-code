@@ -194,6 +194,36 @@ work that can run in parallel. File-defined workflows live in
 seven-stage `compose-seven` flow (plan → execute → review → tdd → debug →
 verify → merge) is included.
 
+Minimal project flow at `.par/flows/review-one.json`:
+
+<!-- workflow-example:start -->
+```json
+{
+  "id": "review-one",
+  "name": "One-step review",
+  "version": 1,
+  "steps": [
+    "Sequential",
+    [[
+      "Agent_call",
+      {
+        "agent_id": "explore",
+        "prompt_template": "Review this request and list concrete findings: {{spec}}",
+        "response_schema": null
+      }
+    ]]
+  ],
+  "variables": [["spec", "Review src/"]],
+  "failure_policy": ["Continue_on_failure"],
+  "parallel_limit": 1,
+  "timeout": 120
+}
+```
+<!-- workflow-example:end -->
+
+Run it with `/flow run review-one src/`. If the file is invalid, the error
+names the JSON field; `/flow` links back to this section.
+
 ### Custom skills
 
 Repeated workflows become skills: `./.par/skills/<id>/skill.md` in a project or
@@ -208,6 +238,37 @@ Connect Model Context Protocol servers over stdio or HTTP; their tools become
 available to the agent, and `/mcp reload` picks up changed commands, URLs, new
 servers, and removed ones without restarting the session.
 
+Add entries to `mcp_servers` in `~/.par/config.json` (keep existing keys):
+
+<!-- mcp-example:start -->
+```json
+{
+  "mcp_servers": [
+    {
+      "type": "stdio",
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."],
+      "env": {},
+      "cwd": null,
+      "startup_timeout": 15.0
+    },
+    {
+      "type": "http",
+      "name": "local-docs",
+      "url": "http://127.0.0.1:3000/mcp",
+      "headers": {},
+      "startup_timeout": 10.0
+    }
+  ]
+}
+```
+<!-- mcp-example:end -->
+
+After editing, run `/mcp reload`. An empty `/mcp` view means no servers are
+configured yet; it points back to this example rather than asking for a
+process restart.
+
 ### Permissions and undo
 
 Two rule files — `~/.par/permissions.json` and `./.par/permissions.json` — hold
@@ -215,13 +276,32 @@ ordered `allow` / `ask` / `deny` rules matched against tool names and command or
 path substrings; the first match wins, and user-level rules are read before
 project ones. Bash approval has three modes (`ask`, `auto_project`, `always`).
 Whole-workspace snapshots live under `.par/snapshot.git`, so `/undo [n]` and
-`/snapshots` can roll back a bad edit.
+`/snapshots` can roll back a bad edit. `/undo [n] file <path>` restores one
+regular file and prints which files differed. Partial edit acceptance records
+rejected hunks so the next model turn knows they were not applied.
+
+<!-- permissions-example:start -->
+```json
+{
+  "rules": [
+    {"tool": "bash", "match": "git push", "action": "deny"},
+    {"tool": "bash", "match": "rm -rf", "action": "deny"},
+    {"tool": "write", "match": ".env", "action": "ask"},
+    {"tool": "read", "action": "allow"}
+  ]
+}
+```
+<!-- permissions-example:end -->
 
 ### Sessions
 
 Conversations persist locally. `par session list|show|fork` works from the
 shell, `/sessions` picks one from inside the interface, and partial IDs are
 enough to resume.
+
+Deleting an SDK-owned conversation remains gated on a public atomic PAR API
+([jcz2020/par#55](https://github.com/jcz2020/par/issues/55)); par-code does not
+write SDK tables directly.
 
 ## Install
 
@@ -252,8 +332,8 @@ Release archives ship a `checksums.txt`.
 | Linux x86_64 (glibc >= 2.28) | ✅ Pre-built binary | Debian 11+, Ubuntu 20.04+, RHEL/Alma 8+, Fedora |
 | Linux arm64 (aarch64) | ✅ Pre-built binary | Raspberry Pi 4/5, AWS Graviton |
 | macOS arm64 (Apple Silicon) | ✅ Pre-built binary | Native |
-| macOS x86_64 (Intel) | ✅ Source compile | Installer and `par upgrade` compile from source |
-| Windows x86_64 | ❌ Not yet | Blocked upstream on process support |
+| macOS x86_64 (Intel) | ✅ Pre-built binary | Native x64 runner; `darwin-x64` zip and checksum |
+| Windows x86_64 | ❌ Not yet | Blocked on native PAR process/signal support ([jcz2020/par#57](https://github.com/jcz2020/par/issues/57)) |
 | Alpine / musl | ❌ Not yet | Static musl build is a stretch goal |
 
 Binaries bundle SQLite (FTS5, vector extension) and GMP, so they run without
@@ -270,15 +350,16 @@ dune exec -- par
 
 ## Configuration
 
-`par connect` writes `~/.par/config.json`: it lists the built-in providers,
-asks for an API key **without echoing it**, accepts the preset endpoint with
-Enter, then asks the provider's `/models` endpoint for the available models and
-shows a numbered picker for the default model. A first run is therefore one
-choice, one key, and a model pick — the way opencode's `/connect` and `auth
-login` work. `par connect list`, `par connect use <name>` and `par connect
-remove <name>` manage the saved profiles. If the model endpoint is unavailable,
-the flow says so and lets you enter a model as a fallback; it never silently
-saves an empty or guessed model.
+`par connect` writes `~/.par/config.json`. Its first screen offers local
+models, cloud providers, and more options. Local mode probes loopback Ollama,
+LM Studio, llama.cpp, and vLLM with a short timeout and never installs a
+server. Cloud mode lists providers with an existing environment API key first,
+then three recommended presets; advanced mode holds the rest plus raw protocol
+and endpoint setup. Before saving, par-code fetches the model list and runs a
+minimal chat verification; failure keeps the form so you can retry, modify,
+save explicitly as unverified, or cancel. Keys are read without echo.
+`par connect list`, `par connect use <name>` and `par connect remove <name>`
+manage saved profiles.
 
 Model catalogs are cached in `~/.par/models-cache.json`. On every interactive
 start par-code launches a detached background refresh for the configured
@@ -320,6 +401,10 @@ and continues with keyword memory search. Typical fields:
 | `max_candidates` | Default Best-of-N width |
 | `verbosity` | Transcript density: `minimal` (one line per tool block), `normal`, or `high` (never fold); `/verbosity` changes it live |
 | `mouse_drag` | Plain left-drag behaviour: `select` (default) selects text so a real mouse can copy; `scroll` keeps drag-to-scroll for terminals that report finger drags as mouse drags. Ctrl-X and Shift always select |
+| `language` | `auto` (default), `en`, or `zh-CN`; host prompts such as connect, approvals, Goal, `/help`, `/cost`, and memory use the selected language |
+| `session_warning_tokens`, `turn_warning_tokens` | Optional warning thresholds; par-code warns once at 80% and 100% but does not stop automatically until PAR enforces quotas ([jcz2020/par#56](https://github.com/jcz2020/par/issues/56)) |
+| `goal_verify_timeout_seconds` | Timeout for the Goal verification command (default 120 seconds; output capped at 32 KiB) |
+| `memory_provider_consents` | Per-provider/endpoint consent for sending project memory to a model; new remote endpoints default to off |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |
 | `skill_sources` | URLs to pull remote skills from |
 
@@ -384,8 +469,8 @@ Inside the interface:
 
 | Command | What it does |
 |---|---|
-| `/help` | Command list and key bindings |
-| `/model` | Switch model for the session; `profile/model` also switches provider (saved to config) |
+| `/help`, `/help all`, `/help <command>` | Common commands by default · full catalog · one command |
+| `/model` | Switch model for the session; `profile/model` switches provider only when the prefix is a configured profile |
 | `/provider` | Switch the active provider profile |
 | `/connect` | Add/switch a provider (picker, masked key, Enter defaults) |
 | `/sessions`, `/session` | Pick a saved session · show current session info |
@@ -394,7 +479,8 @@ Inside the interface:
 | `/checkpoints`, `/checkpoint` | List · force a session checkpoint |
 | `/memory` | List, search, show, forget (with confirmation), or export project memories; `/memory help` for forms |
 | `/resume` | Continue, restore, or discard an interrupted run |
-| `/undo [n]`, `/snapshots` | Roll the workspace back · list snapshots |
+| `/undo [n]`, `/undo [n] file <path>`, `/snapshots` | Roll the workspace or one file back · list snapshots |
+| `/image <path>`, `/image clear` | Attach a PNG/JPEG/WebP to the next turn (5 MiB each, 10 MiB per turn) |
 | `/skills`, `/distill` | List user skills · turn a workflow into one |
 | `/flow run\|status\|cancel\|resume` | Run file-defined workflows |
 | `/mcp`, `/mcp reload` | List MCP servers and tools · reload them |
@@ -402,8 +488,11 @@ Inside the interface:
 | `/verbosity` | Transcript density: `minimal` / `normal` / `high` (cycles with no argument) |
 | `/reset`, `/quit` | Reset conversation · exit |
 
-From the shell: `par`, `par ask "…"`, `par connect`, `par config …`, `par memory …`,
-`par plan …`, `par session …`, `par upgrade …`.
+From the shell: `par [--workspace DIR] [--image PATH]`, `par ask [--workspace DIR]
+[--image PATH] [--allow-edits] "…"`, `par connect`, `par config …`, `par memory …`,
+`par plan …`, `par session list|show|export|fork …`, `par upgrade …`.
+`par ask` refuses file changes by default; `--allow-edits` first creates a
+pre-turn snapshot. Use `par session export ID -o notes.md` for atomic Markdown.
 
 ## How it works
 

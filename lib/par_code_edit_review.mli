@@ -1,0 +1,40 @@
+(** Structured file-change review with per-item partial acceptance. *)
+
+type item = {
+  label : string;
+  lines : (string * Par_code_ui.style) list;
+}
+
+type decision = {
+  input : Yojson.Safe.t;
+  rejected : string list;
+}
+
+type t = {
+  title : string;
+  items : item list;
+  decide : bool list -> decision option;
+}
+
+val prepare :
+  cwd:string ->
+  ?workspace:Par.Workspace.workspace ->
+  tool:string ->
+  input:Yojson.Safe.t ->
+  unit ->
+  t option
+(** Build selectable items and a closure that:
+    - returns [None] when nothing was selected;
+    - returns the original input when everything was selected;
+    - otherwise returns the modified tool input accepted by PAR's
+      [Hook.Modify].
+
+    [edit] selects edit entries, [apply_patch] selects hunks (with new/deleted
+    files kept whole-file), and overwriting [write] selects hunks. *)
+
+val record_rejected : string list -> unit
+(** Queue a concise note for the next model turn. *)
+
+val take_rejected_appendix : unit -> string option
+(** Consume queued notes as an appendix. Empty when no partial rejection was
+    recorded. *)

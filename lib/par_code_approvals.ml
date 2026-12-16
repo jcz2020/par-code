@@ -226,13 +226,23 @@ type command_verdict =
   | Allow
   | Ask of string
 
-let reason_of_class = function
-  | In_project -> "in project"
+let reason_of_class ~argv = function
+  | In_project -> Par_code_i18n.t "approval.project_code"
   | External_path paths ->
-    Printf.sprintf "outside the project: %s" (String.concat ", " paths)
+    let argv0 = match argv with x :: _ -> x | [] -> "" in
+    if List.mem argv0 delete_class_commands then
+      Printf.sprintf "%s (%s)"
+        (Par_code_i18n.t "approval.may_delete")
+        (String.concat ", " paths)
+    else
+      Printf.sprintf "%s: %s"
+        (Par_code_i18n.t "approval.outside")
+        (String.concat ", " paths)
   | Sensitive paths ->
-    Printf.sprintf "touches sensitive path(s): %s" (String.concat ", " paths)
-  | Unknown -> "the command could not be parsed safely"
+    Printf.sprintf "%s: %s"
+      (Par_code_i18n.t "approval.sensitive")
+      (String.concat ", " paths)
+  | Unknown -> Par_code_i18n.t "approval.unparsed"
 
 (** The whole bash approval policy as one pure decision.
 
@@ -260,13 +270,13 @@ let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
   else if List.mem argv0 always_ask_commands then
     Ask (Printf.sprintf "approval required for %s" argv0)
   else if List.mem argv0 shell_interpreters && has_shell_string argv then
-    Ask "a shell string cannot be inspected"
+    Ask (Par_code_i18n.t "approval.unparsed")
   else if find_runs_programs argv then
     Ask "find -exec/-delete runs other programs"
   else if git_runs_outside_or_pushes argv then
     Ask "git option reads/writes outside the project or pushes"
   else if List.exists string_has_shell_meta argv then
-    Ask "the command contains an unresolved shell expansion"
+    Ask (Par_code_i18n.t "approval.unparsed")
   else
     let inspect = List.mem argv0 inspect_commands || is_git_read argv in
     let decide_by_path () =
@@ -275,13 +285,14 @@ let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
       | Some ws ->
         (match classify ws ~argv with
          | In_project -> Allow
-         | other -> Ask (reason_of_class other))
+         | other -> Ask (reason_of_class ~argv other))
     in
     match mode with
     | `Ask ->
       if inspect then decide_by_path ()
-      else Ask "the approval policy requires a human here"
+      else Ask (Par_code_i18n.t "approval.project_code")
     | `Auto_project ->
-      if not has_git_root then Ask "project root is not a git repository"
+      if not has_git_root then
+        Ask (Par_code_i18n.t "approval.outside")
       else decide_by_path ()
     | `Always -> Allow

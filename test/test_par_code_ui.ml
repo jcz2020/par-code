@@ -21,7 +21,7 @@ let modal_receives_the_question () =
   match !seen with
   | None -> Alcotest.fail "modal was never asked"
   | Some (title, body, options) ->
-    Alcotest.(check string) "title" "bash approval" title;
+    Alcotest.(check string) "title" "Command approval" title;
     Alcotest.(check int) "body has rows" 3 (List.length body);
     Alcotest.(check int) "options" 3 (List.length options);
     Alcotest.(check (list string)) "keys" [ "y"; "a"; "n" ]

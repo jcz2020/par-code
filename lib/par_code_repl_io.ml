@@ -53,14 +53,17 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
      | Types.Bash_invoked { task_id; argv; _ }, Some _ ->
        Hashtbl.replace tool_args_buf (Types.Task_id.to_string task_id)
          (String.concat " " argv)
-     | Types.Tool_invoked { task_id; _ }, Some _ ->
-       Hashtbl.replace tool_args_buf (Types.Task_id.to_string task_id) ""
      | Types.Tool_completed { task_id; tool_name; result_preview; _ }, Some d ->
        let tid = Types.Task_id.to_string task_id in
-       let args_str = Hashtbl.find_opt tool_args_buf tid |> Option.value ~default:"" in
+       let args_json =
+         match Hashtbl.find_opt tool_args_buf tid with
+         | Some s -> `String s
+         | None ->
+           Option.value (Par_code_ui.tool_arguments tid) ~default:(`Assoc [])
+       in
        Hashtbl.remove tool_args_buf tid;
        let action = Par_code_doom_loop.record d {
-         tool_name; args_json = `String args_str;
+         tool_name; args_json;
          output = result_preview; failed = false
        } in
        (match action with
@@ -73,10 +76,15 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
         | Continue -> ())
      | Types.Tool_failed { task_id; tool_name; _ }, Some d ->
        let tid = Types.Task_id.to_string task_id in
-       let args_str = Hashtbl.find_opt tool_args_buf tid |> Option.value ~default:"" in
+       let args_json =
+         match Hashtbl.find_opt tool_args_buf tid with
+         | Some s -> `String s
+         | None ->
+           Option.value (Par_code_ui.tool_arguments tid) ~default:(`Assoc [])
+       in
        Hashtbl.remove tool_args_buf tid;
        let action = Par_code_doom_loop.record d {
-         tool_name; args_json = `String args_str;
+         tool_name; args_json;
          output = None; failed = true
        } in
        (match action with
@@ -169,12 +177,19 @@ let load_initial_conv (ui : Par_code_ui.backend) (rt : Runtime.runtime) (target 
         | Error e -> Par_code_ui.render_error ui (Printf.sprintf "Failed to load session %s: %s" sid (Par_code_setup.error_to_string e)); None))
 
 let build_memory_appendix (mem_db : Par_code_memory.t option) =
-  match mem_db with
-  | Some t ->
-    let project_id = Par_code_memory.resolve_project_id () in
-    let index = Par_code_memory.render_index t ~project_id in
-    if index = "" then None else Some ("\n\n## Project Memory\n\n" ^ index)
-  | None -> None
+  let allowed =
+    match Par_code_config.load () with
+    | Some cfg -> Par_code_config.memory_allowed_for_active cfg
+    | None -> false
+  in
+  if not allowed then None
+  else
+    match mem_db with
+    | Some t ->
+      let project_id = Par_code_memory.resolve_project_id () in
+      let index = Par_code_memory.render_index t ~project_id in
+      if index = "" then None else Some ("\n\n## Project Memory\n\n" ^ index)
+    | None -> None
 
 (* #79: user/project instruction files are read every turn so edits to
    AGENTS.md / CLAUDE.md take effect without restarting the session. *)

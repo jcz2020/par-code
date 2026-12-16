@@ -66,6 +66,9 @@ PY
 }
 
 vec_extension_ready() {
+  if [ "$(uname -s)" = "Darwin" ] && [ "${PAR_FORCE_VEC_TEST:-0}" != "1" ]; then
+    return 1
+  fi
   if [ -n "${PAR_VEC_EXTENSION_PATH:-}" ] && [ -f "$PAR_VEC_EXTENSION_PATH" ]; then
     return 0
   fi

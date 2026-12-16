@@ -432,7 +432,7 @@ let format_checkpoints (entries : checkpoint_entry list) : string =
     ) entries;
     Buffer.contents buf
 
-let run_checkpoint ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~turn_number =
+let run_checkpoint_result ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~turn_number =
   (* Synchronous checkpoint path. Used by:
      - Manual /checkpoint REPL command (user explicitly asked; willing to wait
        for verification)
@@ -441,7 +441,7 @@ let run_checkpoint ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~tu
 
      Preserves v0.4.0's ~save:false ~update_current:false isolation. *)
   let transcript = serialize_for_checkpoint conv ~turn_number in
-  if transcript = "" then ()
+  if transcript = "" then Ok `Skipped
   else
     match Runtime.invoke_generate rt
             ~agent_id:checkpoint_writer_agent_id
@@ -449,11 +449,11 @@ let run_checkpoint ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~tu
             ~message:transcript ()
     with
     | Error (err, _) ->
-      ui_error (Printf.sprintf "[checkpoint failed: %s]" (error_to_string err))
+      Error (Printf.sprintf "[checkpoint failed: %s]" (error_to_string err))
     | Ok result ->
       (match parse_checkpoint_response result.Types.text with
        | None ->
-          ui_error "[checkpoint failed: unparseable JSON]"
+          Error "[checkpoint failed: unparseable JSON]"
        | Some entry ->
          let entry =
            { entry with turn_number; timestamp = Unix.gettimeofday () }
@@ -463,13 +463,22 @@ let run_checkpoint ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~tu
             checkpoint is not a request to run an extra LLM extraction. *)
          (match store_checkpoint mem_db ~session_id ~project_id entry with
           | Ok () ->
-            ui_notice (Printf.sprintf "[checkpoint stored at turn %d]" turn_number);
             if extract then
               Par_code_extractor.run_extraction rt mem_db
-                ~project_id conv
-            else ()
+                ~project_id conv;
+            Ok (`Stored turn_number)
           | Error (`Db_error e) ->
-            ui_error (Printf.sprintf "[checkpoint store failed: %s]" e)))
+            Error (Printf.sprintf "[checkpoint store failed: %s]" e)))
+
+let run_checkpoint ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~turn_number =
+  match
+    run_checkpoint_result ~extract ~rt mem_db ~session_id ~project_id conv
+      ~turn_number
+  with
+  | Ok (`Stored n) ->
+    ui_notice (Printf.sprintf "[checkpoint stored at turn %d]" n)
+  | Ok `Skipped -> ()
+  | Error msg -> ui_error msg
 
 let maybe_checkpoint ?(extract = true) ~rt mem_db ~in_flight ~session_id ~project_id conv
     ~turn_number ~enabled ~interval =

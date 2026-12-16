@@ -84,6 +84,11 @@ type modal = {
   mutable m_scroll : int;
   mutable m_total : int;   (* body rows after wrapping *)
   mutable m_visible : int; (* rows the box actually shows *)
+  (* Multi-select review (file/hunk approval). When [m_items] is [None] this
+     is an ordinary key-choice modal. *)
+  m_items : (string * (string * Par_code_ui.style) list) list option;
+  m_selected : bool array;
+  mutable m_cursor : int;
 }
 
 (* v0.15.1: model picker — a list that scrolls, unlike a modal's one-key choice. *)
@@ -3111,15 +3116,45 @@ let frame (t : t) : Notty.image =
       in
       let title_sty = Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true () in
       let title_rows = wrapped_with (m.title, title_sty) in
-      let body_rows = List.concat_map wrapped_with m.body in
+      let review_rows =
+        match m.m_items with
+        | None -> None
+        | Some items ->
+          Some
+            (List.concat
+               (List.mapi
+                  (fun i (label, lines) ->
+                     let mark = if i = m.m_cursor then ">" else " " in
+                     let checked =
+                       if i < Array.length m.m_selected && m.m_selected.(i)
+                       then "[x]" else "[ ]"
+                     in
+                     let header =
+                       (Printf.sprintf "%s %s %s" mark checked label,
+                        Par_code_ui.style ~bold:(i = m.m_cursor) ())
+                     in
+                     header
+                     :: List.map
+                          (fun (line, sty) -> ("      " ^ line, sty))
+                          lines)
+                  items))
+      in
+      let body_rows =
+        match review_rows with
+        | Some rows -> List.concat_map wrapped_with rows
+        | None -> List.concat_map wrapped_with m.body
+      in
       (* v0.18.8: one row per option so a tap can answer, plus a hint row that
          also reports the scroll position of a long body. *)
       let option_rows =
-        List.map
-          (fun (k, label) ->
-             (Printf.sprintf "  [%s] %s" k label,
-              Par_code_ui.style ~bold:true ()))
-          m.options
+        match review_rows with
+        | Some _ -> []
+        | None ->
+          List.map
+            (fun (k, label) ->
+               (Printf.sprintf "  [%s] %s" k label,
+                Par_code_ui.style ~bold:true ()))
+            m.options
       in
       let _, _, _, cap =
         box_capacity ~body_h ~title_h:(List.length title_rows)
@@ -3138,8 +3173,15 @@ let frame (t : t) : Notty.image =
       in
       let shown = take m.m_visible (drop m.m_scroll body_rows) in
       let hint =
-        modal_hint ~total:m.m_total ~visible:m.m_visible ~scroll:m.m_scroll
-          ~shown:(List.length shown)
+        match review_rows with
+        | Some _ ->
+          let selected = Array.fold_left (fun n v -> if v then n + 1 else n) 0 m.m_selected in
+          Printf.sprintf
+            "Space toggle - A all - N none - y apply - s allow session - Enter/Esc/n deny (%d/%d selected)"
+            selected (Array.length m.m_selected)
+        | None ->
+          modal_hint ~total:m.m_total ~visible:m.m_visible ~scroll:m.m_scroll
+            ~shown:(List.length shown)
       in
       let footer =
         option_rows @ [ (hint, Par_code_ui.style ~dim:true ()) ]
@@ -3333,6 +3375,45 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
      | _ -> ())
   end else
   match t.modal, t.search with
+  | Some modal, _ when Option.is_some modal.m_items ->
+    let items = Option.get modal.m_items in
+    let last = max 0 (List.length items - 1) in
+    (match k, mods with
+     | `ASCII c, mods
+       when ((List.mem `Ctrl mods && (c = 'c' || c = 'C'))
+              || c = '\003') ->
+       if t.turn_active || t.busy <> "" then begin
+         t.cancel_requested <- true;
+         note_turn_interrupt t
+       end;
+       answer_modal t None
+     | (`Escape | `Enter), _ -> answer_modal t None
+     | `ASCII 'n', _ -> answer_modal t None
+     | (`Arrow `Up | `ASCII 'k'), _ ->
+       modal.m_cursor <- max 0 (modal.m_cursor - 1)
+     | (`Arrow `Down | `ASCII 'j'), _ ->
+       modal.m_cursor <- min last (modal.m_cursor + 1)
+     | `Page `Up, _ ->
+       modal.m_cursor <- max 0 (modal.m_cursor - 10)
+     | `Page `Down, _ ->
+       modal.m_cursor <- min last (modal.m_cursor + 10)
+     | (`ASCII ' ' | `ASCII '\t'), _ ->
+       if Array.length modal.m_selected > 0 then begin
+         let i = modal.m_cursor in
+         modal.m_selected.(i) <- not modal.m_selected.(i)
+       end
+     | (`ASCII 'A' | `ASCII 'a'), _ ->
+       Array.fill modal.m_selected 0 (Array.length modal.m_selected) true
+     | `ASCII 'N', _ ->
+       Array.fill modal.m_selected 0 (Array.length modal.m_selected) false
+     | (`ASCII 'y' | `ASCII 'Y'), _ ->
+       if Array.exists Fun.id modal.m_selected then begin
+         answer_modal t (Some "y")
+       end
+     | (`ASCII 's' | `ASCII 'S'), _ ->
+       Array.fill modal.m_selected 0 (Array.length modal.m_selected) true;
+       answer_modal t (Some "s")
+     | _ -> ())
   | Some modal, _ ->
     (* A modal owns the keyboard: only its keys, Esc, and Ctrl-C matter. *)
     (match k, mods with
@@ -3380,17 +3461,13 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
     if t.recovery_orphans = [] || t.input <> "" then None
     else
       match k, mods with
-      | `ASCII 'R', _ -> Some Par_code_recovery.Continue
-      | `ASCII 'r', mods when List.mem `Shift mods ->
+      | (`ASCII 'r' | `ASCII 'R'), mods when List.mem `Meta mods ->
         Some Par_code_recovery.Continue
-      | `ASCII 'O', _ -> Some Par_code_recovery.Restore_only
-      | `ASCII 'o', mods when List.mem `Shift mods ->
+      | (`ASCII 'o' | `ASCII 'O'), mods when List.mem `Meta mods ->
         Some Par_code_recovery.Restore_only
-      | `ASCII 'D', _ -> Some Par_code_recovery.Discard
-      | `ASCII 'd', mods when List.mem `Shift mods ->
+      | (`ASCII 'd' | `ASCII 'D'), mods when List.mem `Meta mods ->
         Some Par_code_recovery.Discard
-      | `ASCII 'H', _ -> Some Par_code_recovery.Hide
-      | `ASCII 'h', mods when List.mem `Shift mods ->
+      | (`ASCII 'h' | `ASCII 'H'), mods when List.mem `Meta mods ->
         Some Par_code_recovery.Hide
       | _ -> None
   in
@@ -4338,7 +4415,8 @@ and ask_styled (t : t) ~(title : string)
     ~(options : (string * string) list) : string option =
   t.modal <-
     Some
-      { title; body; options; m_scroll = 0; m_total = 0; m_visible = 0 };
+      { title; body; options; m_scroll = 0; m_total = 0; m_visible = 0;
+        m_items = None; m_selected = [||]; m_cursor = 0 };
   t.modal_option_rows <- [];
   t.modal_answer <- None;
   let rec loop () =
@@ -4348,6 +4426,35 @@ and ask_styled (t : t) ~(title : string)
       | Some k ->
         t.modal_answer <- None;
         Some k
+      | None ->
+        if t.modal = None then None
+        else begin
+          pump t ~tick:(fun _ -> ());
+          loop ()
+        end
+  in
+  loop ()
+
+let ask_multi_select (t : t) ~(title : string)
+    ~(items : (string * (string * Par_code_ui.style) list) list)
+    : (bool list * string) option =
+  let selected = Array.make (List.length items) true in
+  let modal =
+    { title; body = []; options = [];
+      m_scroll = 0; m_total = 0; m_visible = 0;
+      m_items = Some items; m_selected = selected; m_cursor = 0 }
+  in
+  t.modal <- Some modal;
+  t.modal_option_rows <- [];
+  t.modal_answer <- None;
+  let rec loop () =
+    if not t.running then None
+    else
+      match t.modal_answer with
+      | Some action ->
+        t.modal_answer <- None;
+        t.modal <- None;
+        Some (Array.to_list modal.m_selected, action)
       | None ->
         if t.modal = None then None
         else begin

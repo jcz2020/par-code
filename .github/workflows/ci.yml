@@ -23,7 +23,7 @@ jobs:
         # A pull request gets one fast Linux gate; the full platform matrix runs
         # once on main after the merge, so the merged artifact is what gets the
         # expensive arm64/macOS verification.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04","ubuntu-24.04-arm","macos-15"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04"]' || '["ubuntu-22.04","ubuntu-24.04-arm","macos-15","macos-15-intel"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: ocaml/setup-ocaml@v3

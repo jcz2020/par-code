@@ -95,7 +95,8 @@ let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
     ~(cwd : Eio.Fs.dir_ty Eio.Path.t)
     ?(on_line : [ `Stdout | `Stderr ] -> string -> unit = fun _ _ -> ())
     ?(cancelled : unit -> bool = fun () -> false)
-    ?(sleep : float -> unit = fun _ -> Eio.Fiber.yield ()) (argv : string list) :
+    ?(sleep : float -> unit = fun _ -> Eio.Fiber.yield ())
+    ?(max_capture_bytes = max_int) (argv : string list) :
     (int * string * string * bool) option =
   match argv with
   | [] -> None
@@ -103,7 +104,9 @@ let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
     let out = Buffer.create 1024 in
     let err = Buffer.create 256 in
     let feed buf tag (chunk : string) =
-      Buffer.add_string buf chunk;
+      let room = max 0 (max_capture_bytes - Buffer.length buf) in
+      if room > 0 then
+        Buffer.add_substring buf chunk 0 (min room (String.length chunk));
       String.split_on_char '\n' chunk |> List.iter (on_line tag)
     in
     let read_all flow buf tag =

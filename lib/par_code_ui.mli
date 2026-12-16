@@ -214,6 +214,14 @@ val set_styled_modal_hook :
   unit
 (** v0.15.6: modal hook that keeps per-line styles (the edit diff). *)
 
+val set_multi_modal_hook :
+  (title:string ->
+   items:(string * (string * style) list) list ->
+   (bool list * string) option)
+  option ->
+  unit
+(** Install the multi-select edit-review modal. *)
+
 val modal_installed : unit -> bool
 (** Whether a screen is driving the UI; non-interactive runs skip prompts. *)
 
@@ -224,6 +232,15 @@ val prompt_edit :
   unit ->
   string option
 (** Ask before a file-changing tool call; returns y / a / n, or [None]. *)
+
+val prompt_multi_review :
+  ?backend:backend ->
+  title:string ->
+  items:(string * (string * style) list) list ->
+  unit ->
+  (bool list * string) option
+(** Choose individual edits/hunks. The second value is ["y"] for this call or
+    ["s"] when the user also allowed later edits this session. *)
 
 val prompt_permission :
   ?backend:backend ->
@@ -254,15 +271,21 @@ val render_llm_chunk : backend -> Par.Types.llm_response_chunk -> unit
     [Bash_invoked]/[completed].  Other events are no-ops. *)
 val render_tool_event : backend -> Par.Types.event -> unit
 
+val tool_arguments : string -> Yojson.Safe.t option
+(** Arguments remembered by the tool-call hook for [task_id], when available. *)
+
 (** Cost summary for session display. *)
 type cost_summary = {
   llm_calls : int;
+  llm_requests : int;
   prompt_tokens : int;
   completion_tokens : int;
   total_tokens : int;
+  foreground_tokens : int;
   context_tokens : int;
   turn_count : int;
   metrics : (string * int) list;
+  warnings : string list;
 }
 
 val render_cost : backend -> cost_summary -> unit
@@ -285,6 +308,11 @@ val command_groups : (string * string list) list
     {!commands} appears in exactly one group. *)
 
 val render_help : backend -> unit
+(** Render the complete command and key-binding reference. *)
+
+val render_help_core : backend -> unit
+(** Render the ordinary-user essentials; [/help all] keeps the complete
+    reference reachable without overwhelming the first 80x24 screen. *)
 
 (** Simple fixed-width column table renderer. *)
 val render_table : backend -> headers:string list -> rows:string list list -> unit

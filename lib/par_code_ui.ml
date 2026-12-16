@@ -397,10 +397,21 @@ let styled_modal_hooks :
 
 let set_styled_modal_hook f = styled_modal_hooks := f
 
+let multi_modal_hooks :
+  (title:string ->
+   items:(string * (string * style) list) list ->
+   (bool list * string) option)
+  option ref =
+  ref None
+
+let set_multi_modal_hook f = multi_modal_hooks := f
+
 (** True when a screen is driving the UI. Non-interactive entry points
     ([par ask], pipes) have no way to answer a prompt, so the edit approval is
     skipped there instead of blocking on a tty that may not exist. *)
-let modal_installed () = !modal_hooks <> None || !styled_modal_hooks <> None
+let modal_installed () =
+  !modal_hooks <> None || !styled_modal_hooks <> None
+  || !multi_modal_hooks <> None
 
 (** Render + FLUSH + read one line from /dev/tty (stdin fallback), for the CLI
     flows that ask a question outside the frame.
@@ -443,10 +454,11 @@ let prompt_permission ?(backend=create_backend ()) ~(command : string)
   let lines = permission_lines ~command ~reason ~always_pattern in
   match !modal_hooks with
   | Some ask ->
-    ask ~title:"bash approval" ~body:lines
+    ask ~title:(Par_code_i18n.t "approval.title") ~body:lines
       ~options:
-        [ ("y", "run once"); ("a", "always " ^ always_pattern);
-          ("n", "deny") ]
+        [ ("y", Par_code_i18n.t "approval.run_once");
+          ("a", Par_code_i18n.t "approval.allow_project_command");
+          ("n", Par_code_i18n.t "approval.deny") ]
   | None ->
     render_permission backend lines;
     prompt_read ~backend ()
@@ -478,6 +490,23 @@ let prompt_edit ?(backend=create_backend ()) ~(title : string)
       (fun (line, sty) -> render_line backend (text ~style:sty line))
       lines;
     prompt_read ~backend ()
+
+let prompt_multi_review ?(backend=create_backend ()) ~(title : string)
+    ~(items : (string * (string * style) list) list) ()
+    : (bool list * string) option =
+  match !multi_modal_hooks with
+  | Some ask -> ask ~title ~items
+  | None ->
+    let lines =
+      List.concat_map
+        (fun (label, body) ->
+           (label, style ~bold:true ()) :: body)
+        items
+    in
+    (match prompt_edit ~backend ~title ~lines () with
+     | Some "y" -> Some (List.map (fun _ -> true) items, "y")
+     | Some "a" -> Some (List.map (fun _ -> true) items, "s")
+     | _ -> None)
 
 (* B. LLM chunk rendering *)
 
@@ -709,6 +738,9 @@ let note_tool_arguments (name : string) (json : Yojson.Safe.t) =
     Hashtbl.replace awaiting k rest;
     Hashtbl.replace call_args key json
   | _ -> queue_push pending_args k json
+
+let tool_arguments (task_id : string) : Yojson.Safe.t option =
+  Hashtbl.find_opt call_args task_id
 
 (* Called when a call is announced: either the input is already queued (the
    hook ran first) or this task id waits for it. *)
@@ -1025,12 +1057,15 @@ let render_tool_event backend (evt : Par.Types.event) =
 
 type cost_summary = {
   llm_calls : int;
+  llm_requests : int;
   prompt_tokens : int;
   completion_tokens : int;
   total_tokens : int;
+  foreground_tokens : int;
   context_tokens : int;
   turn_count : int;
   metrics : (string * int) list;
+  warnings : string list;
 }
 
 let render_cost backend summary =
@@ -1039,20 +1074,34 @@ let render_cost backend summary =
     List.map (fun (k, v) -> textf "  %-20s %d" k v) summary.metrics
   in
   let image =
-    vcat [
-      text "Session usage:" ~style:(style ~bold:true ());
-      line "LLM calls:" (string_of_int summary.llm_calls);
-      line "Prompt tokens:" (string_of_int summary.prompt_tokens);
-      line "Output tokens:" (string_of_int summary.completion_tokens);
-      line "Total tokens:" (string_of_int summary.total_tokens);
-      line "Context size:"
-        (Printf.sprintf "%d tokens (current)" summary.context_tokens);
-      line "Turns completed:" (string_of_int summary.turn_count);
-      vpad 1 0 (text "Operational metrics:" ~style:(style ~bold:true ()));
+    vcat ([
+      text (Par_code_i18n.t "cost.session_usage")
+        ~style:(style ~bold:true ());
+      line (Par_code_i18n.t "cost.llm_requests")
+        (string_of_int summary.llm_requests);
+      line (Par_code_i18n.t "cost.llm_responses")
+        (string_of_int summary.llm_calls);
+      line (Par_code_i18n.t "cost.prompt_tokens")
+        (string_of_int summary.prompt_tokens);
+      line (Par_code_i18n.t "cost.output_tokens")
+        (string_of_int summary.completion_tokens);
+      line (Par_code_i18n.t "cost.total_tokens")
+        (string_of_int summary.total_tokens);
+      line (Par_code_i18n.t "cost.foreground_tokens")
+        (string_of_int summary.foreground_tokens);
+      line (Par_code_i18n.t "cost.context_size")
+        (Printf.sprintf "%d %s" summary.context_tokens
+           (Par_code_i18n.t "cost.context_value"));
+      line (Par_code_i18n.t "cost.turns_completed")
+        (string_of_int summary.turn_count);
+      vpad 1 0 (text (Par_code_i18n.t "cost.operational_metrics")
+                  ~style:(style ~bold:true ()));
       vcat metrics_lines;
-      vpad 1 0 (text "Note: excludes async checkpoint/extraction calls."
+      vpad 1 0 (text (Par_code_i18n.t "cost.scope_note")
         ~style:(style ~dim:true ()));
-    ]
+    ] @ List.map (fun warning ->
+        text ("Warning: " ^ warning) ~style:(style ~fg:Yellow ()))
+      summary.warnings)
   in
   render_line backend image
 
@@ -1171,7 +1220,8 @@ let commands : (string * string) list =
     ("/resume", "Continue, restore, or discard an interrupted run");
     ("/flow", "Run a file-defined workflow (/flow run|status|cancel|resume)");
     ("/mcp", "List the MCP servers and the tools they expose");
-    ("/undo", "Restore the workspace to an earlier snapshot (/undo [n])");
+    ("/undo", "Restore the workspace or one file (/undo [n] [file PATH])");
+    ("/image", "Attach an image to the next turn (/image PATH, /image clear)");
     ("/snapshots", "List recent workspace snapshots");
     ("/reset", "Reset conversation");
     ("/checkpoint", "Force a session checkpoint");
@@ -1191,6 +1241,7 @@ let command_groups : (string * string list) list =
     ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume"; "/memory" ]);
     ("Skills & tools", [ "/skills"; "/distill"; "/flow"; "/mcp" ]);
     ("Workspace", [ "/undo"; "/snapshots" ]);
+    ("Input", [ "/image" ]);
     ("Help", [ "/help"; "/quit" ]) ]
 
 let render_help backend =
@@ -1248,6 +1299,36 @@ let render_help backend =
           @ List.map key_section key_groups))
   in
   render_line backend image
+
+let render_help_core backend =
+  let item name desc = textf "  %-12s %s" name desc in
+  let core =
+    [ ("/help", Par_code_i18n.t "help.cmd.help");
+      ("/connect", Par_code_i18n.t "help.cmd.connect");
+      ("/model", Par_code_i18n.t "help.cmd.model");
+      ("/sessions", Par_code_i18n.t "help.cmd.sessions");
+      ("/undo", Par_code_i18n.t "help.cmd.undo");
+      ("/memory", Par_code_i18n.t "help.cmd.memory");
+      ("/image", Par_code_i18n.t "help.cmd.image");
+      ("/cost", Par_code_i18n.t "help.cmd.cost");
+      ("/quit", Par_code_i18n.t "help.cmd.quit") ]
+  in
+  let keys =
+    [ ("Enter", Par_code_i18n.t "help.key.enter");
+      ("Alt+Enter", Par_code_i18n.t "help.key.newline");
+      ("Esc", Par_code_i18n.t "help.key.escape");
+      ("Ctrl-P", Par_code_i18n.t "help.key.palette");
+      ("Ctrl-O", Par_code_i18n.t "help.key.tool");
+      ("Ctrl-C twice", Par_code_i18n.t "help.key.exit") ]
+  in
+  render_line backend
+    (vcat
+       ([ text (Par_code_i18n.t "help.essentials") ~style:(style ~bold:true ()) ]
+        @ List.map (fun (k, d) -> item k d) core
+        @ [ text "";
+            text (Par_code_i18n.t "help.keys") ~style:(style ~bold:true ()) ]
+        @ List.map (fun (k, d) -> item k d) keys
+        @ [ text ""; text (Par_code_i18n.t "help.title"); text (Par_code_i18n.t "help.more") ]))
 
 (* F. Table builder *)
 

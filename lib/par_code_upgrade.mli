@@ -82,6 +82,12 @@ val cache_needs_refresh : unit -> bool
     The source-upgrade path pins exactly this version. *)
 val par_requirement : string -> string option
 
+val platform_for_uname :
+  string ->
+  string ->
+  (string * string, [> `Download_failed of string ]) result
+(** Map [uname -s] / [uname -m] to a release platform id and archive suffix. *)
+
 (** Download, verify, and install a new version.
     [~target] overrides the version to install (default: latest).
     Progress lines go to stderr, one per phase.

@@ -74,12 +74,15 @@ let short_id id = String.sub id 0 (min 8 (String.length id))
 let format_table ?title (memories : Par_code_memory.memory list) =
   if memories = [] then
     match title with
-    | None -> "No memories found for this project."
+    | None -> Par_code_i18n.t "memory.none_project"
     | Some t -> t ^ ": none"
   else
     let header =
       match title with
-      | None -> Printf.sprintf "Project memories (%d):" (List.length memories)
+      | None ->
+        Printf.sprintf "%s (%d):"
+          (Par_code_i18n.t "memory.project_memories")
+          (List.length memories)
       | Some t -> Printf.sprintf "%s (%d):" t (List.length memories)
     in
     let rows =
@@ -96,20 +99,28 @@ let format_table ?title (memories : Par_code_memory.memory list) =
 let format_detail (m : Par_code_memory.memory) =
   let source =
     match m.source with
-    | `Manual -> "manual"
-    | `Agent -> "agent"
-    | `Import -> "import"
+    | `Manual -> Par_code_i18n.t "memory.source.manual"
+    | `Agent -> Par_code_i18n.t "memory.source.agent"
+    | `Import -> Par_code_i18n.t "memory.source.import"
   in
+  let field label value = Printf.sprintf "%-12s%s" (label ^ ":") value in
   let lines =
-    [ Printf.sprintf "Memory #%s" m.id;
-      Printf.sprintf "Kind:       %s" (format_kind m.kind);
-      Printf.sprintf "Summary:    %s" m.summary;
-      Printf.sprintf "Content:    %s" m.content ]
+    [ Printf.sprintf "%s #%s"
+        (if Par_code_i18n.current () = Par_code_i18n.Zh_cn
+         then "记忆" else "Memory") m.id;
+      field (Par_code_i18n.t "memory.kind") (format_kind m.kind);
+      field (Par_code_i18n.t "memory.summary") m.summary;
+      field (Par_code_i18n.t "memory.content") m.content ]
     @ (match m.citations with
        | [] -> []
-       | cits -> [ Printf.sprintf "Citations:  %s" (String.concat ", " cits) ])
-    @ [ Printf.sprintf "Source:     %s" source;
-        Printf.sprintf "Used:       %d time%s"
-          m.usage_count (if m.usage_count = 1 then "" else "s") ]
+       | cits ->
+         [ field (Par_code_i18n.t "memory.citations")
+             (String.concat ", " cits) ])
+    @ [ field (Par_code_i18n.t "memory.source") source;
+        field (Par_code_i18n.t "memory.used")
+          (Printf.sprintf "%d %s" m.usage_count
+             (if Par_code_i18n.current () = Par_code_i18n.Zh_cn then
+                Par_code_i18n.t "memory.time"
+              else if m.usage_count = 1 then "time" else "times")) ]
   in
   String.concat "\n" lines

@@ -18,10 +18,11 @@ test_help_command() {
   tmux_wait_for '›' 8
   tmux_send '/help'
   tmux_wait_for '/quit' 5
-  # v0.18.1: /help is grouped and taller than one 50-row pane; page to the top
-  # before asserting the first sections.
-  tmux_key PPage
   tmux_assert_contains '/cost'
+  tmux_assert_contains '/connect'
+  tmux_send '/help all'
+  tmux_wait_for 'While a turn runs' 5
+  tmux_key PPage
   tmux_assert_contains '/plan'
   tmux_assert_contains '/session'
   tmux_kill
@@ -37,6 +38,18 @@ test_session_command() {
   tmux_assert_contains 'Session:'
   tmux_assert_contains 'Turns:'
   tmux_assert_contains 'Messages:'
+  tmux_kill
+}
+
+test_connect_starts_local_first() {
+  setup_home; trap teardown_home EXIT
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send '/connect'
+  tmux_wait_for 'Local model' 8
+  tmux_assert_contains 'Cloud provider'
+  tmux_assert_contains 'More options'
+  tmux_key Escape
   tmux_kill
 }
 
@@ -101,6 +114,7 @@ test_ctrl_c_at_prompt_exits_cleanly() {
 test_case "startup banner"                   test_startup_banner
 test_case "/help lists commands"             test_help_command
 test_case "/session shows info"              test_session_command
+test_case "/connect starts local first"      test_connect_starts_local_first
 test_case "/cost shows token usage"          test_cost_command
 test_case "/quit exits cleanly"              test_quit_command
 test_case "Ctrl+D exits cleanly"             test_ctrl_d_exits_cleanly

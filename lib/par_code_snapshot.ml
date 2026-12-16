@@ -256,3 +256,195 @@ let undo ~root ~(index : int) : (string, string) result =
           Ok
             (Printf.sprintf "restored workspace to snapshot %s (%s)"
                (String.sub target.sha 0 8) target.reason)))
+
+let head ~root =
+  match run_git ~root [ "rev-parse"; "HEAD" ] with
+  | Error e -> Error e
+  | Ok out ->
+    let sha = String.trim out in
+    if sha = "" then Error "snapshot repository has no commits"
+    else Ok sha
+
+let split_nul s =
+  String.split_on_char '\000' s
+  |> List.filter (fun item -> item <> "")
+
+let dedupe_paths paths =
+  let seen = Hashtbl.create (List.length paths) in
+  List.filter
+    (fun p ->
+       if Hashtbl.mem seen p then false
+       else begin Hashtbl.add seen p (); true end)
+    paths
+
+let changed_files_since ~root ~sha () =
+  match
+    run_git ~root
+      [ "diff"; "--name-only"; "-z"; sha; "--" ]
+  with
+  | Error e -> Error e
+  | Ok diff ->
+    (match
+       run_git ~root
+         [ "ls-files"; "--others"; "--exclude-standard"; "-z" ]
+     with
+     | Error e -> Error e
+     | Ok untracked ->
+       Ok
+         (dedupe_paths
+            (split_nul diff @ split_nul untracked)))
+
+let starts_with ~prefix s =
+  String.length s >= String.length prefix
+  && String.sub s 0 (String.length prefix) = prefix
+
+let path_components path =
+  String.split_on_char '/' path
+  |> List.filter (fun part -> part <> "" && part <> ".")
+
+let normalize_target ~root path =
+  let root =
+    try Unix.realpath root
+    with Unix.Unix_error (e, _, _) ->
+      raise (Sys_error (Unix.error_message e))
+  in
+  let raw_components = path_components path in
+  if List.exists (( = ) "..") raw_components then
+    Error "path traversal ('..') is not allowed"
+  else
+    let relative =
+      if Filename.is_relative path then Some (String.concat "/" raw_components)
+      else
+        let absolute =
+          if path = root then ""
+          else if starts_with ~prefix:(root ^ "/") path then
+            String.sub path (String.length root + 1)
+              (String.length path - String.length root - 1)
+          else ""
+        in
+        if absolute = "" then None
+        else Some (String.concat "/" (path_components absolute))
+    in
+    match relative with
+    | None -> Error "path is outside the workspace"
+    | Some rel ->
+      let components = path_components rel in
+      if components = [] then Error "a file path is required"
+      else if
+        List.exists
+          (fun part -> part = ".par" || part = ".git")
+          components
+      then Error "refusing to restore files under .par/ or .git/"
+      else Ok (root, components)
+
+let rec ensure_parent_dirs dir =
+  if dir = "" || dir = "/" || Sys.file_exists dir then ()
+  else begin
+    ensure_parent_dirs (Filename.dirname dir);
+    try Unix.mkdir dir 0o755 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
+  end
+
+let reject_symlinks root components =
+  let rec walk current = function
+    | [] -> Ok current
+    | component :: rest ->
+      let next = Filename.concat current component in
+      (try
+         if (Unix.lstat next).Unix.st_kind = Unix.S_LNK then
+           Error (Printf.sprintf "refusing symlink path %s" next)
+         else walk next rest
+       with Unix.Unix_error (Unix.ENOENT, _, _) ->
+         Ok
+           (List.fold_left Filename.concat next rest))
+  in
+  walk root components
+
+let atomic_write_file path content =
+  ensure_parent_dirs (Filename.dirname path);
+  let mode =
+    try (Unix.lstat path).Unix.st_perm
+    with Unix.Unix_error (Unix.ENOENT, _, _) -> 0o644
+  in
+  let tmp = Printf.sprintf "%s.par-undo-%d" path (Unix.getpid ()) in
+  try
+    let oc =
+      open_out_gen
+        [ Open_wronly; Open_creat; Open_trunc; Open_binary ]
+        mode tmp
+    in
+    Fun.protect
+      ~finally:(fun () -> if Sys.file_exists tmp then (try Sys.remove tmp with _ -> ()))
+      (fun () ->
+         output_string oc content;
+         flush oc;
+         close_out oc;
+         Unix.chmod tmp mode;
+         Unix.rename tmp path);
+    Ok ()
+  with Sys_error e -> Error e
+    | Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
+
+let snapshot_file_at ~root ~sha rel =
+  match run_git ~root [ "ls-tree"; "-z"; sha; "--"; rel ] with
+  | Error e -> Error e
+  | Ok "" -> Ok None
+  | Ok _ ->
+    (match run_git ~root [ "show"; sha ^ ":" ^ rel ] with
+     | Error e -> Error e
+     | Ok content -> Ok (Some content))
+
+let undo_file ~root ~(index : int) ~path
+    : ((string * string list), string) result =
+  match normalize_target ~root path with
+  | Error _ as e -> e
+  | Ok (root, components) ->
+    let rel = String.concat "/" components in
+    (match reject_symlinks root components with
+     | Error _ as e -> e
+     | Ok current_path ->
+       (match capture ~root ~reason:("before undo " ^ rel) with
+        | Error _ as e -> e
+        | Ok captured ->
+          let offset = if captured = "" then index else index + 1 in
+          let entries = list_entries ~root ~limit:(offset + 1) () in
+          (match List.nth_opt entries offset with
+           | None -> Error "no snapshot to restore from"
+           | Some target ->
+             (match
+                snapshot_file_at ~root ~sha:target.sha rel
+              with
+              | Error e -> Error e
+              | Ok snapshot_content ->
+                (match
+                   changed_files_since ~root ~sha:target.sha ()
+                 with
+                 | Error e -> Error e
+                 | Ok changed ->
+                   let result =
+                     match snapshot_content with
+                     | Some content ->
+                       atomic_write_file current_path content
+                     | None ->
+                       (try
+                          if Sys.file_exists current_path then
+                            Unix.unlink current_path;
+                          Ok ()
+                        with
+                        | Unix.Unix_error (Unix.ENOENT, _, _) -> Ok ()
+                        | Unix.Unix_error (e, _, _) ->
+                          Error (Unix.error_message e))
+                   in
+                   (match result with
+                    | Error e ->
+                      Error
+                        (Printf.sprintf
+                           "restore of %s failed (workspace snapshot unchanged): %s"
+                           rel e)
+                    | Ok () ->
+                      Ok
+                        (Printf.sprintf
+                           "restored %s from snapshot %s (%s)"
+                           rel
+                           (String.sub target.sha 0 8)
+                           target.reason,
+                         changed)))))))

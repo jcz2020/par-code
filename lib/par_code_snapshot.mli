@@ -37,6 +37,28 @@ val undo : root:string -> index:int -> (string, string) result
 (** [index = 0] goes back one snapshot (the state before the last turn), [1] two
     turns, and so on. Snapshots the current state first, so it is reversible. *)
 
+val head : root:string -> (string, string) result
+(** Current snapshot commit, or an error when the shadow repository has not
+    been initialized yet. *)
+
+val changed_files_since :
+  root:string ->
+  sha:string ->
+  unit ->
+  (string list, string) result
+(** Workspace-relative files that differ from [sha], including untracked files
+    and excluding snapshot ignores. *)
+
+val undo_file :
+  root:string ->
+  index:int ->
+  path:string ->
+  ((string * string list), string) result
+(** Restore one regular file from the selected snapshot, or remove it when the
+    snapshot did not contain it. Rejects paths outside [root], traversal,
+    symlinks, and [.git]/[.par] internals. Returns the restored-from message
+    and the files that differed from the target snapshot before restore. *)
+
 val restore : root:string -> sha:string -> (unit, string) result
 (** Low-level restore, exposed for tests. Removes files added after [sha] and
     leaves ignored paths (`.par/`, `_build/`, …) alone. *)

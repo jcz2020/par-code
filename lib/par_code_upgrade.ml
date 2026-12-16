@@ -293,6 +293,15 @@ let fetch_latest_tag ?force ?timeout () =
   let clock = Eio.Stdenv.clock env in
   fetch_latest_tag_core ~net ~sw ~clock ?force ?timeout ()
 
+let platform_for_uname os arch =
+  match (String.lowercase_ascii os, String.lowercase_ascii arch) with
+  | ("linux", "x86_64") -> Ok ("linux-x64", "tar.gz")
+  | ("linux", "aarch64") | ("linux", "arm64") -> Ok ("linux-arm64", "tar.gz")
+  | ("darwin", "arm64") | ("darwin", "aarch64") -> Ok ("darwin-arm64", "zip")
+  | ("darwin", "x86_64") | ("darwin", "amd64") -> Ok ("darwin-x64", "zip")
+  | (os, arch) ->
+    Error (`Download_failed (Printf.sprintf "Unsupported platform: %s/%s" os arch))
+
 let detect_platform () =
   let uname_flag =
     try
@@ -308,12 +317,7 @@ let detect_platform () =
       ignore (Unix.close_process_in ic);
       s
     with _ -> "unknown" in
-  match (String.lowercase_ascii uname_flag, String.lowercase_ascii arch_str) with
-  | ("linux", "x86_64") -> Ok ("linux-x64", "tar.gz")
-  | ("linux", "aarch64") | ("linux", "arm64") -> Ok ("linux-arm64", "tar.gz")
-  | ("darwin", "arm64") | ("darwin", "aarch64") -> Ok ("darwin-arm64", "zip")
-  | (os, arch) ->
-    Error (`Download_failed (Printf.sprintf "Unsupported platform: %s/%s" os arch))
+  platform_for_uname uname_flag arch_str
 
 let verify_sha256 ~expected data =
   (* Releases may publish either a bare hash or `sha256sum` output

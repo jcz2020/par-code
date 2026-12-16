@@ -19,7 +19,14 @@ test_status_reflows_after_resize() {
   fi
 
   tmux_resize 100 40
-  tmux_wait_for 'par-code.*main' 5
+  local project
+  project="$(basename "$PROJECT_ROOT")"
+  tmux_wait_for "$project" 5
+  local branch
+  branch="$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -n "$branch" ]; then
+    tmux_assert_contains "$branch"
+  fi
   tmux_kill
 }
 

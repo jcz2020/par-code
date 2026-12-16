@@ -52,12 +52,54 @@ let think_tag_strip_middleware : Types.middleware_hook =
     on_error = None;
   }
 
+let contains_ci ~needle haystack =
+  let haystack = String.lowercase_ascii haystack in
+  let needle = String.lowercase_ascii needle in
+  let hl = String.length haystack and nl = String.length needle in
+  let rec go i =
+    if nl = 0 then true
+    else if i + nl > hl then false
+    else if String.sub haystack i nl = needle then true
+    else go (i + 1)
+  in
+  go 0
+
 let error_to_string (e : Types.error_category) =
   match e with
-  | Types.Timeout -> "Timeout"
+  | Types.Timeout ->
+    "Provider request timed out. Check the network and retry."
+  | Types.Invalid_input s
+    when contains_ci ~needle:"api key" s
+         || contains_ci ~needle:"unauthorized" s ->
+    "Authentication rejected. Check or update the API key with /connect."
+  | Types.Invalid_input s
+    when contains_ci ~needle:"model" s
+         && (contains_ci ~needle:"not found" s
+             || contains_ci ~needle:"unknown" s
+             || contains_ci ~needle:"does not exist" s) ->
+    "The selected model was rejected. Use /model or /connect to choose another."
+  | Types.Invalid_input s when Par_code_image.is_vision_error s ->
+    "This model did not accept the image input. Remove the image or switch to a vision-capable model."
   | Types.Invalid_input s -> Printf.sprintf "Invalid input: %s" s
-  | Types.External_failure s -> Printf.sprintf "External failure: %s" s
-  | Types.Rate_limited -> "Rate limited"
+  | Types.External_failure s when Par_code_image.is_vision_error s ->
+    "This model did not accept the image input. Remove the image or switch to a vision-capable model."
+  | Types.External_failure s
+    when contains_ci ~needle:"network" s
+         || contains_ci ~needle:"connection" s
+         || contains_ci ~needle:"dns" s
+         || contains_ci ~needle:"refused" s
+         || contains_ci ~needle:"tls" s ->
+    "Cannot reach the provider endpoint. Check the API base and network connection."
+  | Types.External_failure s -> Printf.sprintf "Provider request failed: %s" s
+  | Types.Rate_limited ->
+    "Rate limited or quota exceeded. Wait and retry, or check your provider account."
+  | Types.Permission_denied s
+    when contains_ci ~needle:"api key" s
+         || contains_ci ~needle:"unauthorized" s
+         || contains_ci ~needle:"401" s
+         || contains_ci ~needle:"authentication" s
+         || contains_ci ~needle:"forbidden" s ->
+    "Authentication failed. Check or update the API key with /connect."
   | Types.Permission_denied s -> Printf.sprintf "Permission denied: %s" s
   | Types.Internal s -> Printf.sprintf "Internal error: %s" s
   | Types.Embedding_unsupported -> "Embedding unsupported"
@@ -400,8 +442,10 @@ type embedding_selection =
     }
   | Embedding_off of string
 
-let setup_runtime (cfg : Par_code_config.config) ~f =
+let setup_runtime (cfg : Par_code_config.config) ?workspace
+    ?(allow_noninteractive_edits = false) ~f () =
   ensure_rng ();
+  Par_code_i18n.set_config_language cfg.Par_code_config.language;
   Par_code_payload.configure
     ~max_chars:cfg.Par_code_config.tool_output_chars
     ~retention_days:cfg.Par_code_config.tool_output_retention_days
@@ -498,17 +542,36 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
     | Some service -> service
     | None -> disabled_embedding_service ()
   in
+  let workspace =
+    match workspace with
+    | Some ws -> ws
+    | None ->
+      (match Par_code_workspace.runtime_workspace (Sys.getcwd ()) with
+       | Ok ws -> ws
+       | Error e ->
+         ui_render_error (Printf.sprintf "Unsafe workspace: %s" e);
+         exit 1)
+  in
+  let cost_ledger =
+    Par_code_cost.create ~path:(Par_code_config.db_path ())
+  in
+  let event_bus =
+    Par_code_cost.make_event_bus cost_ledger ~switch
+  in
   match
     Runtime.create ~persistence:pers ~llm ~embeddings ~config:runtime_config
+      ~workspace ~event_bus
       ~mcp_servers:cfg.Par_code_config.mcp_servers
       ~mcp_process_mgr:(Eio.Stdenv.process_mgr env)
       ~mcp_net:net ~mcp_clock:(Eio.Stdenv.clock env)
       switch
   with
   | Error e ->
+    Par_code_cost.close cost_ledger;
     ui_render_error (Printf.sprintf "Error creating runtime: %s" (error_to_string e));
     exit 1
   | Ok rt ->
+    Par_code_cost.set_current cost_ledger;
     (* Open the memory database for project memory (v0.3.0). *)
     let memory_embedding_fn : Par_memory.Memory_service.embedding_fn option =
       match embedding_selection with
@@ -585,7 +648,13 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
                     model = s.model; dimension = s.dimension;
                     index = Sync_failed msg })))
      | Embedding_service _, Some _, None -> ());
-    let tools = Builtin_tools.builtin_tools ~switch ~net ~workspace:(Runtime.workspace rt) in
+    let tools =
+      Builtin_tools.builtin_tools ~switch ~net ~workspace:(Runtime.workspace rt)
+      |> List.filter (fun (tb : Types.tool_binding) ->
+             not
+               (List.mem tb.descriptor.name
+                  [ "fetch_url"; "read_webpage"; "web_search" ]))
+    in
     List.iter (fun (tb : Types.tool_binding) ->
       (match Runtime.register_tool rt
          ~name:tb.descriptor.Types.name
@@ -603,6 +672,23 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
          exit 1)
     ) tools;
     let descriptors = ref (List.map (fun (tb : Types.tool_binding) -> tb.descriptor) tools) in
+    let fetch_binding =
+      Par_code_fetch_url.make_tool
+        ~net:(net :> [ `Generic ] Eio.Net.ty Eio.Net.t)
+        ~clock:(Eio.Stdenv.clock env) ~ui:(Lazy.force ui)
+    in
+    (match Runtime.register_tool rt
+             ~name:fetch_binding.Types.descriptor.Types.name
+             ~description:fetch_binding.Types.descriptor.Types.description
+             ~input_schema:fetch_binding.Types.descriptor.Types.input_schema
+             ~handler:(capped_handler fetch_binding)
+             ~timeout:15.0 ()
+     with
+     | Ok _ -> descriptors := fetch_binding.Types.descriptor :: !descriptors
+     | Error e ->
+       ui_render_warning
+         (Printf.sprintf "Warning: fetch_url tool not registered: %s"
+            (error_to_string e)));
     (match mem_db with
      | Some t ->
        let mem_tools = Par_code_memory_tools.tools t in
@@ -1002,37 +1088,91 @@ This is the LAST thing you do. The user will be asked to confirm.
                       every file section MUST start with a `diff --git a/<path> b/<path>` \
                       header; without it the next section's header is read as hunk content.";
     ];
+    Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
+        if List.mem ctx.tool_name [ "recall_memory"; "remember_memory" ] then
+          match Par_code_config.load () with
+          | Some cfg when not (Par_code_config.memory_allowed_for_active cfg) ->
+            Hook.Block
+              { reason =
+                  "project memory is disabled for the active provider endpoint; allow it in /connect or /provider" }
+          | _ -> Hook.Allow
+        else Hook.Allow);
     Runtime.register_tool_call_hook rt
       (Par_code_permissions.hook (Par_code_permissions.load ()));
     (* v0.15.6: a file-changing tool shows what it will do before it does it.
        The hook runs before the handler and sees the full input, so the diff is
        built from the arguments plus the file on disk. *)
     Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
+        let is_editing_tool =
+          List.mem
+            (String.lowercase_ascii ctx.tool_name)
+            [ "write"; "write_file"; "edit"; "str_replace"; "apply_patch" ]
+        in
+        let policy () =
+          match Par_code_config.load () with
+          | Some (c : Par_code_config.config) -> c.edit_approval
+          | None -> "ask"
+        in
+        let decline_without_preview () =
+          if not (Par_code_ui.modal_installed ()) then
+            if allow_noninteractive_edits then Hook.Allow
+            else
+              Hook.Block
+                { reason =
+                    "file changes are disabled in one-shot mode; rerun with --allow-edits to permit reviewed snapshots" }
+          else if not (Par_code_edit_preview.should_ask ~policy:(policy ())) then
+            Hook.Allow
+          else
+            match
+              Par_code_ui.prompt_confirm ~backend:(Lazy.force ui)
+                (Printf.sprintf
+                   "Allow %s to change files without a diff preview?"
+                   ctx.tool_name)
+            with
+            | Some ("y" | "yes") -> Hook.Allow
+            | _ ->
+              Hook.Block
+                { reason = "the user declined this file change" }
+        in
         match
-          Par_code_edit_preview.for_tool ~cwd:(Sys.getcwd ())
-            ~tool:ctx.tool_name ~input:ctx.input
+          Par_code_edit_review.prepare ~cwd:(Sys.getcwd ())
+            ~workspace:(Runtime.workspace rt)
+            ~tool:ctx.tool_name ~input:ctx.input ()
         with
-        | None -> Hook.Allow
-        | Some proposal ->
-          if not (Par_code_ui.modal_installed ()) then Hook.Allow
+        | None when not is_editing_tool -> Hook.Allow
+        | None -> decline_without_preview ()
+        | Some review ->
+          if not (Par_code_ui.modal_installed ()) then
+            if allow_noninteractive_edits then Hook.Allow
+            else
+              Hook.Block
+                { reason =
+                    "file changes are disabled in one-shot mode; rerun with --allow-edits to permit reviewed snapshots" }
           else begin
-            let policy =
-              match Par_code_config.load () with
-              | Some (c : Par_code_config.config) -> c.edit_approval
-              | None -> "ask"
-            in
-            if not (Par_code_edit_preview.should_ask ~policy) then Hook.Allow
+            if not (Par_code_edit_preview.should_ask ~policy:(policy ())) then
+              Hook.Allow
             else
               (match
-                 Par_code_ui.prompt_edit ~backend:(Lazy.force ui)
-                   ~title:proposal.Par_code_edit_preview.title
-                   ~lines:proposal.Par_code_edit_preview.body ()
+                 Par_code_ui.prompt_multi_review ~backend:(Lazy.force ui)
+                   ~title:review.Par_code_edit_review.title
+                   ~items:
+                     (List.map
+                        (fun (item : Par_code_edit_review.item) ->
+                           (item.label, item.lines))
+                        review.items)
+                   ()
                with
-               | Some "y" -> Hook.Allow
-               | Some "a" ->
-                 Par_code_edit_preview.allow_session := true;
-                 Hook.Allow
-               | _ ->
+               | Some (bits, action) ->
+                 if action = "s" then
+                   Par_code_edit_preview.allow_session := true;
+                 (match review.decide bits with
+                  | None ->
+                    Hook.Block { reason = "no proposed edits were selected" }
+                  | Some (decision : Par_code_edit_review.decision) ->
+                    Par_code_edit_review.record_rejected decision.rejected;
+                    if decision.rejected = [] then Hook.Allow
+                    else Hook.Modify { input = decision.input })
+               | None ->
                  Hook.Block
                    { reason = "the user declined this file change" })
           end);
@@ -1042,7 +1182,6 @@ This is the LAST thing you do. The user will be asked to confirm.
     Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
         Par_code_ui.note_tool_arguments ctx.tool_name ctx.input;
         Hook.Allow);
-    let goal_upgrade_notice_shown = ref false in
     (let legacy =
        List.filter
          (fun p -> String.length p > 0 && p.[String.length p - 1] = '*')
@@ -1079,20 +1218,7 @@ This is the LAST thing you do. The user will be asked to confirm.
                | Some Par_code_permissions.Ask -> true
                | _ -> false
              in
-             let effective_mode =
-               let goal_active = match !Par_code_goal.current with
-                 | Some g -> g.Par_code_goal.status = Par_code_goal.Active
-                 | None -> false
-               in
-               if goal_active && cfg.Par_code_config.bash_approval = "ask" then begin
-                 if not !goal_upgrade_notice_shown then begin
-                   goal_upgrade_notice_shown := true;
-                   Par_code_ui.render_warning (Lazy.force ui)
-                     "[approvals] goal active \xe2\x80\x94 ask upgraded to auto_project"
-                 end;
-                 "auto_project"
-               end else cfg.Par_code_config.bash_approval
-             in
+             let effective_mode = cfg.Par_code_config.bash_approval in
              let mode : [ `Ask | `Auto_project | `Always ] =
                if effective_mode = "always" then `Always
                else if effective_mode = "auto_project" then `Auto_project
@@ -1173,6 +1299,19 @@ This is the LAST thing you do. The user will be asked to confirm.
         (List.length registered);
     List.iter (fun (id, reason) ->
       Printf.eprintf "[skills] %s: %s\n" id reason) rejected;
-    f rt mem_db;
-    (match mem_db with Some t -> Par_code_memory.close t | None -> ());
-    ignore (Runtime.close rt)
+    let closed = ref false in
+    let cleanup () =
+      if not !closed then begin
+        closed := true;
+        Par_code_cost.clear_current ();
+        (match mem_db with Some t -> Par_code_memory.close t | None -> ());
+        ignore (Runtime.close rt);
+        Par_code_cost.close cost_ledger
+      end
+    in
+    (try
+       f rt mem_db;
+       cleanup ()
+     with exn ->
+       cleanup ();
+       raise exn)

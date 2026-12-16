@@ -26,7 +26,7 @@ let startup_update_notice () =
 let startup_model_refresh () =
   match Sys.getenv_opt "PAR_NO_MODEL_REFRESH" with
   | Some "1" | Some "true" -> ()
-  | _ when not (try Unix.isatty Unix.stdout with Unix.Unix_error _ -> false) -> ()
+  | _ when not (Par_code_workspace.tty_pair () = (true, true)) -> ()
   | _ ->
     (match Par_code_config.load () with
      | None -> ()
@@ -37,12 +37,86 @@ let startup_model_refresh () =
           exit 0
         | `Ok _ | `Failed -> ()))
 
+let require_chat_config () =
+  match Par_code_config.load () with
+  | Some cfg -> cfg
+  | None ->
+    (match Par_code_config.last_error () with
+     | Some e when Sys.file_exists (Par_code_config.config_path ()) ->
+       Par_code_ui.render_error ui e;
+       exit 1
+     | _ ->
+       let stdin_tty, stdout_tty = Par_code_workspace.tty_pair () in
+       if stdin_tty && stdout_tty then begin
+         Par_code_ui.render_notice ui
+           "No provider configured. Run par connect now? [Y/n]";
+         flush stdout;
+         let answer =
+           try String.lowercase_ascii (String.trim (input_line stdin))
+           with End_of_file -> ""
+         in
+         if answer = "" || answer = "y" || answer = "yes" then begin
+           ignore (Par_code_connect.run ~ui ())
+         end;
+         match Par_code_config.load () with
+         | Some cfg -> cfg
+         | None ->
+           Par_code_ui.render_error ui "Connect a provider first (par connect).";
+           exit 1
+       end else
+         Par_code_config.require_config ())
+
+let load_cli_images workspace paths =
+  let prefixes =
+    workspace.Par.Workspace.policy.Par.Workspace.sensitive_prefixes
+  in
+  List.fold_left
+    (fun acc path ->
+       match Par_code_image.load ~protected_prefixes:prefixes path with
+       | Error e ->
+         Par_code_ui.render_error ui ("[image] " ^ e);
+         exit 1
+       | Ok image ->
+         (match Par_code_image.append_checked acc image with
+          | Ok next -> next
+          | Error e ->
+            Par_code_ui.render_error ui ("[image] " ^ e);
+            exit 1))
+    [] paths
+
+let git_limits_warning ~root =
+  if Par_code_workspace.has_git_repo ~root then None
+  else
+    Some
+      (Par_code_i18n.t "git.limited"
+       ^ " Run `git init` in the project to enable full approval classification and undo.")
+
 let cmd_chat
     provider_opt api_key_opt api_base_opt model_opt
     persistence_opt db_uri_opt temp_opt prompt_opt max_iter_opt
     max_tokens_opt top_p_opt no_parallel_tools retention_days_opt
-    continue_id_opt resume_opt goal_opt max_opt =
-  let cfg = Par_code_config.require_config () in  let cfg =
+    continue_id_opt resume_opt goal_opt max_opt workspace_opt allow_edits
+    image_paths =
+  let stdin_tty, stdout_tty = Par_code_workspace.tty_pair () in
+  if stdin_tty && not stdout_tty then begin
+    Par_code_ui.render_error ui
+      "standard output is not a terminal; use `par ask \"...\"` or pipe stdin";
+    exit 1
+  end;
+  let interactive = stdin_tty && stdout_tty in
+  (match Par_code_config.load () with
+   | Some cfg ->
+     Par_code_i18n.set_config_language cfg.Par_code_config.language
+   | None -> ());
+  let workspace =
+    match Par_code_workspace.prepare ~interactive ?workspace:workspace_opt () with
+    | Ok ws -> ws
+    | Error e ->
+      Par_code_ui.render_error ui e;
+      exit 1
+  in
+  let cfg = require_chat_config () in
+  let cfg =
     Par_code_config.merge cfg
       ~provider:provider_opt ~api_key:api_key_opt ~api_base:api_base_opt
       ~model:model_opt ~persistence:persistence_opt ~db_uri:db_uri_opt
@@ -62,16 +136,23 @@ let cmd_chat
     Par_code_repl_io.resume_target_of_cli ~resume:resume_opt
       ~continue:continue_opt
   in
+  let images = load_cli_images workspace image_paths in
+  let startup_warning =
+    git_limits_warning ~root:(Par.Workspace.root workspace)
+  in
   let update_notice = startup_update_notice () in
   startup_model_refresh ();
-  Par_code_setup.setup_runtime cfg ~f:(fun rt mem_db ->
-    (* No terminal to paint a frame on: treat stdin as the question and answer in
-       plain text (same path as `par ask`), so `echo "…" | par` still works. *)
-    let interactive = try Unix.isatty Unix.stdout with Unix.Unix_error _ -> false in
+  Par_code_setup.setup_runtime cfg ~workspace
+    ~allow_noninteractive_edits:allow_edits ~f:(fun rt mem_db ->
+    (* No terminal pair to paint a frame on: treat stdin as the question and
+       answer in plain text (the same path as `par ask`). *)
     if interactive then
       Par_code_repl.run rt ~mem_db ~resume:resume_target ?goal:goal_opt ?max:max_opt
-        ?update_notice ()
+        ?update_notice ?startup_warning ~initial_images:images ()
     else begin
+      (match startup_warning with
+       | Some msg -> Par_code_ui.render_warning ui msg
+       | None -> ());
       let buf = Buffer.create 4096 in
       (try
          while true do
@@ -80,13 +161,18 @@ let cmd_chat
          done
        with End_of_file -> ());
       let message = String.trim (Buffer.contents buf) in
-      if message = "" then begin
+      if message = "" && images = [] then begin
         Printf.eprintf
           "par needs an interactive terminal; pipe a message in, or use `par ask \"…\"`.\n";
         exit 1
       end;
-      Par_code_repl.run_single_shot rt ~mem_db ~message
+      let message =
+        if message = "" then "Describe and analyze the attached image(s)."
+        else message
+      in
+      Par_code_repl.run_single_shot rt ~mem_db ~message ~allow_edits ~images
     end)
+  ()
 
 let term_chat =
   let open Term in
@@ -96,15 +182,17 @@ let term_chat =
   $ Cli_args.system_prompt_arg $ Cli_args.max_iterations
   $ Cli_args.max_tokens_arg $ Cli_args.top_p_arg $ Cli_args.no_parallel_tools
   $ Cli_args.retention_days $ Cli_args.continue_id_opt $ Cli_args.resume_opt $ Cli_args.goal_opt
-  $ Cli_args.max_opt
+  $ Cli_args.max_opt $ Cli_args.workspace_arg $ Cli_args.allow_edits_arg
+  $ Cli_args.image_arg
 
 let cmd_ask
     question_tokens
     provider_opt api_key_opt api_base_opt model_opt
     persistence_opt db_uri_opt temp_opt prompt_opt max_iter_opt
-    max_tokens_opt top_p_opt no_parallel_tools retention_days_opt =
+    max_tokens_opt top_p_opt no_parallel_tools retention_days_opt
+    workspace_opt allow_edits image_paths =
   let question = String.concat " " question_tokens in
-  let cfg = Par_code_config.require_config () in
+  let cfg = require_chat_config () in
   let cfg =
     Par_code_config.merge cfg
       ~provider:provider_opt ~api_key:api_key_opt ~api_base:api_base_opt
@@ -115,12 +203,28 @@ let cmd_ask
       ~event_retention_days:retention_days_opt
       ()
   in
+  let workspace =
+    match Par_code_workspace.prepare ~interactive:false ?workspace:workspace_opt () with
+    | Ok ws -> ws
+    | Error e ->
+      Par_code_ui.render_error ui e;
+      exit 1
+  in
+  let images = load_cli_images workspace image_paths in
+  let question =
+    if question = "" && images <> [] then
+      "Describe and analyze the attached image(s)."
+    else question
+  in
   if question = "" then begin
-    Par_code_ui.render_error ui "Usage: par ask <question>";
+    Par_code_ui.render_error ui "Usage: par ask [--image PATH] <question>";
     exit 1
   end;
-  Par_code_setup.setup_runtime cfg ~f:(fun rt mem_db ->
-    Par_code_repl.run_single_shot rt ~mem_db ~message:question)
+  Par_code_setup.setup_runtime cfg ~workspace
+    ~allow_noninteractive_edits:allow_edits ~f:(fun rt mem_db ->
+      Par_code_repl.run_single_shot rt ~mem_db ~message:question ~allow_edits
+        ~images)
+  ()
 
 let term_ask =
   let open Term in
@@ -130,7 +234,8 @@ let term_ask =
   $ Cli_args.persistence_arg $ Cli_args.db_uri $ Cli_args.temperature_arg
   $ Cli_args.system_prompt_arg $ Cli_args.max_iterations
   $ Cli_args.max_tokens_arg $ Cli_args.top_p_arg $ Cli_args.no_parallel_tools
-  $ Cli_args.retention_days
+  $ Cli_args.retention_days $ Cli_args.workspace_arg $ Cli_args.allow_edits_arg
+  $ Cli_args.image_arg
 
 let info_ask = Cmd.info "ask" ~doc:"Ask a single question and print the answer"
 
@@ -871,28 +976,6 @@ let cmd_plan =
 
 (* -- Session management ----------------------------------------------------- *)
 
-let extract_session_title (conv : Types.conversation) : string =
-  let rec first_user_text = function
-    | [] -> ""
-    | m :: rest ->
-      if m.Types.role = Types.User then
-        let buf = Buffer.create 64 in
-        List.iter (function
-          | Types.Text_block { text; _ } ->
-            Buffer.add_string buf text;
-            if Buffer.length buf >= 60 then ()
-          | _ -> ()) m.Types.content_blocks;
-        let raw = Buffer.contents buf in
-        let trimmed = String.trim raw in
-        let max_len = 50 in
-        let cut = Par_code_session.truncate_utf8 trimmed max_len in
-        if String.length cut < String.length trimmed then cut ^ "..."
-        else if trimmed = "" then "(empty)"
-        else trimmed
-      else first_user_text rest
-  in
-  first_user_text conv.Types.messages
-
 let cmd_session_list limit =
   match Par_code_session.list_sessions ~limit with
   | Error msg ->
@@ -904,7 +987,7 @@ let cmd_session_list limit =
     let rows =
       List.map (fun s ->
         let short_id = String.sub s.Par_code_session.id 0 (min 8 (String.length s.Par_code_session.id)) in
-        let title = Par_code_session.resolve_title s.Par_code_session.id in
+        let title = s.Par_code_session.title in
         [ short_id;
           title;
           Par_code_session.format_age s.Par_code_session.last_event_at;
@@ -921,7 +1004,23 @@ let cmd_session_list_term =
 
 let info_session_list = Cmd.info "list" ~doc:"List saved sessions"
 
-let cmd_session_show id_or_prefix =
+let write_file_atomic path content =
+  let tmp = Printf.sprintf "%s.tmp.%d" path (Unix.getpid ()) in
+  try
+    let oc =
+      open_out_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o600 tmp
+    in
+    Fun.protect
+      ~finally:(fun () -> if Sys.file_exists tmp then (try Sys.remove tmp with _ -> ()))
+      (fun () ->
+         output_string oc content;
+         close_out oc;
+         Sys.rename tmp path)
+  with Sys_error e ->
+    Par_code_ui.render_error ui (Printf.sprintf "write failed: %s" e);
+    exit 1
+
+let cmd_session_show id_or_prefix full =
   match Par_code_session.resolve_id id_or_prefix with
   | Error msg ->
     Par_code_ui.render_error ui msg;
@@ -932,19 +1031,52 @@ let cmd_session_show id_or_prefix =
       Par_code_ui.render_error ui msg;
       exit 1
     | Ok (Some conv) ->
-      let title = extract_session_title conv in
-      Par_code_ui.render_notice ui (Printf.sprintf "Session %s" sid);
-      Par_code_ui.render_notice ui (Printf.sprintf "Title: %s" title);
-      Par_code_ui.render ui (Par_code_ui.text "")
+      let transcript =
+        Par_code_session.render_transcript ~session_id:sid ~full conv
+      in
+      Par_code_ui.render ui (Par_code_ui.text transcript)
     | Ok None ->
       Par_code_ui.render_error ui (Printf.sprintf "Session not found: %s" sid);
       exit 1
 
 let cmd_session_show_term =
   let open Term in
-  const cmd_session_show $ Cli_args.session_id_arg
+  const cmd_session_show $ Cli_args.session_id_arg $ Cli_args.session_full_arg
 
 let info_session_show = Cmd.info "show" ~doc:"Show session details by ID or prefix"
+
+let cmd_session_export id_or_prefix output full =
+  match Par_code_session.resolve_id id_or_prefix with
+  | Error msg ->
+    Par_code_ui.render_error ui msg;
+    exit 1
+  | Ok sid ->
+    (match Par_code_session.load sid with
+     | Error msg ->
+       Par_code_ui.render_error ui msg;
+       exit 1
+     | Ok None ->
+       Par_code_ui.render_error ui (Printf.sprintf "Session not found: %s" sid);
+       exit 1
+     | Ok (Some conv) ->
+       let markdown =
+         Par_code_session.export_markdown ~session_id:sid ~full conv
+       in
+       if output = "stdout" then
+         Par_code_ui.render ui (Par_code_ui.text markdown)
+       else begin
+         write_file_atomic output markdown;
+         Par_code_ui.render_success ui
+           (Printf.sprintf "Exported session %s to %s" sid output)
+       end)
+
+let cmd_session_export_term =
+  let open Term in
+  const cmd_session_export $ Cli_args.session_id_arg
+  $ Cli_args.session_output_arg $ Cli_args.session_full_arg
+
+let info_session_export =
+  Cmd.info "export" ~doc:"Export a session as Markdown"
 
 let cmd_session_fork id_or_prefix =
   match Par_code_session.resolve_id id_or_prefix with
@@ -973,7 +1105,8 @@ let cmd_session =
     (Cmd.info "session" ~doc:"List, inspect, and manage saved sessions")
     [ Cmd.v info_session_list cmd_session_list_term;
       Cmd.v info_session_show cmd_session_show_term;
-      Cmd.v info_session_fork cmd_session_fork_term; ]
+      Cmd.v info_session_fork cmd_session_fork_term;
+      Cmd.v info_session_export cmd_session_export_term; ]
 
 let cmd =
   Cmd.group ~default:term_chat

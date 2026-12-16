@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 #
-# build-macos.sh — build par-code for darwin-arm64 and bundle dylibs.
+# build-macos.sh — build par-code for darwin-arm64 or darwin-x64 and bundle dylibs.
 #
-# Run on a `macos-15` GitHub Actions runner (Apple Silicon). Produces
-# `par-v<ver>-darwin-arm64.zip` containing:
-#   par-darwin-arm64-<ver>/
+# Run on a native macOS runner (`macos-15` arm64 or `macos-15-intel` x64).
+# The output architecture follows the host unless PAR_TARGET_ARCH is set.
+# Produces `par-v<ver>-darwin-<arm64|x64>.zip` containing:
+#   par-darwin-<arch>-<ver>/
 #     par                       ← the binary
 #     libsqlite3.0.dylib        ← bundled (par links sqlite3-ocaml)
 #     libgmp.10.dylib           ← bundled (par links mirage-crypto-rng → libgmp)
@@ -41,6 +42,14 @@ error()   { printf '\033[31m[error]\033[0m %s\n' "$*" >&2; }
 success() { printf '\033[32m[success]\033[0m %s\n' "$*" >&2; }
 die()     { error "$*"; exit 1; }
 
+_raw_arch="${PAR_TARGET_ARCH:-$(uname -m)}"
+case "$_raw_arch" in
+    arm64|aarch64) MACOS_ARCH="arm64"; CLANG_ARCH="arm64" ;;
+    x86_64|amd64)  MACOS_ARCH="x64";   CLANG_ARCH="x86_64" ;;
+    *) die "unsupported macOS target architecture: $_raw_arch" ;;
+esac
+info "target architecture: darwin-$MACOS_ARCH"
+
 # --- sqlite3 amalgamation build ----------------------------------------------
 build_sqlite3_amalgamation() {
     local ver_file="scripts/sqlite-amalgamation.version"
@@ -69,9 +78,9 @@ build_sqlite3_amalgamation() {
     local src_dir="$out_dir/sqlite-amalgamation-${sqlite_ver}"
     [ -f "$src_dir/sqlite3.c" ] || die "sqlite3.c not found in amalgamation zip"
 
-    info "compiling sqlite3 amalgamation → libsqlite3.0.dylib (arm64, FTS5+JSON1) ..."
+    info "compiling sqlite3 amalgamation → libsqlite3.0.dylib ($MACOS_ARCH, FTS5+JSON1) ..."
     clang -O2 -fPIC -dynamiclib \
-        -arch arm64 \
+        -arch "$CLANG_ARCH" \
         -install_name @rpath/libsqlite3.0.dylib \
         -DSQLITE_ENABLE_FTS5 \
         -DSQLITE_DEFAULT_FILE_PERMISSIONS=0600 \
@@ -178,7 +187,7 @@ info "gmp dylib:     $GMP_DYLIB"
 
 # --- stage -------------------------------------------------------------------
 
-PKG_DIR="par-darwin-arm64-$VER"
+PKG_DIR="par-darwin-$MACOS_ARCH-$VER"
 STAGING="/tmp/$PKG_DIR"
 info "staging into $STAGING ..."
 rm -rf "$STAGING"
@@ -251,7 +260,7 @@ otool -l par | grep -A 2 LC_RPATH | grep -q '@loader_path' \
 
 # --- package -----------------------------------------------------------------
 
-ZIP_NAME="par-v$VER-darwin-arm64.zip"
+ZIP_NAME="par-v$VER-darwin-$MACOS_ARCH.zip"
 info "packaging $ZIP_NAME ..."
 rm -f "/tmp/$ZIP_NAME"
 cd /tmp

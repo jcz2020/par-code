@@ -1,0 +1,304 @@
+type language = En | Zh_cn
+
+let of_code code =
+  match String.lowercase_ascii (String.trim code) with
+  | "zh" | "zh-cn" | "zh_cn" | "zh-hans" -> Zh_cn
+  | _ -> En
+
+let locale_is_chinese value =
+  let value = String.lowercase_ascii (String.trim value) in
+  String.starts_with ~prefix:"zh" value
+
+let detect ?(config_language = "auto")
+    ?(getenv = Sys.getenv_opt) () =
+  match String.lowercase_ascii (String.trim config_language) with
+  | "zh-cn" | "zh_cn" | "zh" -> Zh_cn
+  | "en" -> En
+  | _ ->
+    let locale =
+      List.find_map getenv [ "LC_ALL"; "LC_MESSAGES"; "LANG" ]
+      |> Option.value ~default:""
+    in
+    if locale_is_chinese locale then Zh_cn else En
+
+let configured_language = ref None
+
+let set_config_language value =
+  configured_language := Some (detect ~config_language:value ())
+
+let current () =
+  match !configured_language with
+  | Some language -> language
+  | None -> detect ~config_language:"auto" ()
+
+let catalog lang key =
+  match lang, key with
+  | En, _ -> None
+  | Zh_cn, "workspace.choose_project" ->
+    Some "选择项目目录（留空退出）："
+  | Zh_cn, "workspace.no_project" ->
+    Some "未选择项目目录"
+  | Zh_cn, "connect.choose" ->
+    Some "选择连接方式"
+  | Zh_cn, "connect.choice.local" ->
+    Some "本地模型（自动探测 Ollama、LM Studio、llama.cpp、vLLM）"
+  | Zh_cn, "connect.choice.cloud" ->
+    Some "云供应商"
+  | Zh_cn, "connect.choice.more" ->
+    Some "更多选项（其他供应商、自定义协议与端点）"
+  | Zh_cn, "connect.choice.cancel" ->
+    Some "取消"
+  | Zh_cn, "connect.cancelled" ->
+    Some "已取消连接"
+  | Zh_cn, "connect.local.none" ->
+    Some "没有发现可用的本地模型服务。请先启动 Ollama、LM Studio、llama.cpp 或 vLLM，然后重试；par-code 不会自动安装服务。"
+  | Zh_cn, "connect.local.retry" ->
+    Some "重试 [r]、返回 [b] 或取消 [c]"
+  | Zh_cn, "connect.verifying" ->
+    Some "正在验证连接..."
+  | Zh_cn, "connect.verify_retry" ->
+    Some "重试验证 [r]、保存为未验证 [u] 或取消 [c]"
+  | Zh_cn, "approval.title" ->
+    Some "命令审批"
+  | Zh_cn, "approval.run_once" ->
+    Some "仅运行一次"
+  | Zh_cn, "approval.run_once_plain" ->
+    Some "本次允许"
+  | Zh_cn, "approval.allow_project_command" ->
+    Some "在本项目允许这条完整命令"
+  | Zh_cn, "approval.deny" ->
+    Some "拒绝"
+  | Zh_cn, "approval.allow_edits_session" ->
+    Some "本次会话允许后续编辑"
+  | Zh_cn, "approval.project_code" ->
+    Some "运行项目代码"
+  | Zh_cn, "approval.outside" ->
+    Some "访问项目外路径"
+  | Zh_cn, "approval.may_delete" ->
+    Some "可能删除文件"
+  | Zh_cn, "approval.sensitive" ->
+    Some "访问敏感文件"
+  | Zh_cn, "approval.unparsed" ->
+    Some "无法安全解析该 shell 语法"
+  | Zh_cn, "help.title" ->
+    Some "常用命令（完整列表：/help all）"
+  | Zh_cn, "help.more" ->
+    Some "查看单个命令：/help <命令>"
+  | Zh_cn, "help.essentials" ->
+    Some "常用命令"
+  | Zh_cn, "help.keys" ->
+    Some "按键"
+  | Zh_cn, "help.cmd.help" ->
+    Some "显示帮助；查看全部使用 /help all"
+  | Zh_cn, "help.cmd.connect" ->
+    Some "设置本地或云端模型"
+  | Zh_cn, "help.cmd.model" ->
+    Some "切换模型或供应商"
+  | Zh_cn, "help.cmd.sessions" ->
+    Some "打开已保存会话"
+  | Zh_cn, "help.cmd.undo" ->
+    Some "恢复修改前的工作区"
+  | Zh_cn, "help.cmd.memory" ->
+    Some "查看或删除项目记忆"
+  | Zh_cn, "help.cmd.image" ->
+    Some "给下一回合附加图片或截图"
+  | Zh_cn, "help.cmd.cost" ->
+    Some "查看 token 使用量与告警"
+  | Zh_cn, "help.cmd.quit" ->
+    Some "退出"
+  | Zh_cn, "help.key.enter" ->
+    Some "发送"
+  | Zh_cn, "help.key.newline" ->
+    Some "换行"
+  | Zh_cn, "help.key.escape" ->
+    Some "清空输入或停止当前回合"
+  | Zh_cn, "help.key.palette" ->
+    Some "打开命令面板"
+  | Zh_cn, "help.key.tool" ->
+    Some "展开工具详情"
+  | Zh_cn, "help.key.exit" ->
+    Some "空闲时按两次退出"
+  | Zh_cn, "cost.warning_only" ->
+    Some "仅告警，尚未自动停止"
+  | Zh_cn, "cost.session_usage" ->
+    Some "会话用量（包含所有模型调用）："
+  | Zh_cn, "cost.llm_requests" ->
+    Some "模型请求数"
+  | Zh_cn, "cost.llm_responses" ->
+    Some "模型响应数"
+  | Zh_cn, "cost.prompt_tokens" ->
+    Some "输入 token"
+  | Zh_cn, "cost.output_tokens" ->
+    Some "输出 token"
+  | Zh_cn, "cost.total_tokens" ->
+    Some "总 token"
+  | Zh_cn, "cost.foreground_tokens" ->
+    Some "当前回合 token"
+  | Zh_cn, "cost.context_size" ->
+    Some "上下文大小"
+  | Zh_cn, "cost.context_value" ->
+    Some "tokens（当前）"
+  | Zh_cn, "cost.turns_completed" ->
+    Some "已完成回合"
+  | Zh_cn, "cost.operational_metrics" ->
+    Some "运行指标："
+  | Zh_cn, "cost.scope_note" ->
+    Some "包含主对话、后台生成、评审与委派模型调用，不再排除异步调用。"
+  | Zh_cn, "goal.set" ->
+    Some "目标已设置"
+  | Zh_cn, "goal.starting" ->
+    Some "开始自主执行 — Ctrl+C 暂停，再按一次退出"
+  | Zh_cn, "goal.verify_approve" ->
+    Some "Goal 验证需要运行项目代码"
+  | Zh_cn, "goal.verify_timeout" ->
+    Some "Goal 验证超时，已停止"
+  | Zh_cn, "session.none" ->
+    Some "没有找到会话"
+  | Zh_cn, "memory.none" ->
+    Some "没有找到记忆"
+  | Zh_cn, "memory.project_memories" ->
+    Some "项目记忆"
+  | Zh_cn, "memory.none_project" ->
+    Some "没有找到项目记忆。"
+  | Zh_cn, "memory.kind" ->
+    Some "类型"
+  | Zh_cn, "memory.summary" ->
+    Some "摘要"
+  | Zh_cn, "memory.content" ->
+    Some "内容"
+  | Zh_cn, "memory.citations" ->
+    Some "引用"
+  | Zh_cn, "memory.source" ->
+    Some "来源"
+  | Zh_cn, "memory.used" ->
+    Some "使用"
+  | Zh_cn, "memory.time" ->
+    Some "次"
+  | Zh_cn, "memory.source.manual" ->
+    Some "手动"
+  | Zh_cn, "memory.source.agent" ->
+    Some "代理"
+  | Zh_cn, "memory.source.import" ->
+    Some "导入"
+  | Zh_cn, "common.retry" ->
+    Some "重试"
+  | Zh_cn, "common.back" ->
+    Some "返回"
+  | Zh_cn, "common.cancel" ->
+    Some "取消"
+  | Zh_cn, "common.yes" ->
+    Some "是"
+  | Zh_cn, "common.no" ->
+    Some "否"
+  | Zh_cn, "git.not_repo" ->
+    Some "当前目录不是 Git 仓库。"
+  | Zh_cn, "git.init_prompt" ->
+    Some "现在初始化 Git 仓库吗？[Y/n]"
+  | Zh_cn, "git.init_failed" ->
+    Some "Git 初始化失败；审批和撤销能力将受限。"
+  | Zh_cn, "git.limited" ->
+    Some "未检测到 Git 仓库；审批分类和撤销能力可能受限。"
+  | _ -> None
+
+let english_default key =
+  match key with
+  | "workspace.choose_project" -> "Choose a project folder (blank to quit): "
+  | "workspace.no_project" -> "no workspace selected"
+  | "connect.choose" -> "How do you want to connect?"
+  | "connect.choice.local" ->
+    "Local model (probe Ollama, LM Studio, llama.cpp, vLLM)"
+  | "connect.choice.cloud" -> "Cloud provider"
+  | "connect.choice.more" ->
+    "More options (other providers, custom protocol or endpoint)"
+  | "connect.choice.cancel" -> "Cancel"
+  | "connect.cancelled" -> "connect cancelled"
+  | "connect.local.none" ->
+    "No local model server was found. Start Ollama, LM Studio, llama.cpp, or vLLM and retry; par-code does not install servers automatically."
+  | "connect.local.retry" -> "Retry [r], back [b], or cancel [c]"
+  | "connect.verifying" -> "Verifying connection..."
+  | "connect.verify_retry" ->
+    "Retry verification [r], save as unverified [u], or cancel [c]"
+  | "approval.title" -> "Command approval"
+  | "approval.run_once" -> "run once"
+  | "approval.run_once_plain" -> "allow this time"
+  | "approval.allow_project_command" ->
+    "allow this exact command in this project"
+  | "approval.deny" -> "deny"
+  | "approval.allow_edits_session" -> "allow edits this session"
+  | "approval.project_code" -> "runs project code"
+  | "approval.outside" -> "accesses paths outside the project"
+  | "approval.may_delete" -> "may delete files"
+  | "approval.sensitive" -> "touches sensitive files"
+  | "approval.unparsed" -> "shell syntax cannot be parsed safely"
+  | "help.title" -> "Common commands (full list: /help all)"
+  | "help.more" -> "Inspect one command: /help <command>"
+  | "help.essentials" -> "Essentials"
+  | "help.keys" -> "Keys"
+  | "help.cmd.help" -> "show this help; /help all for everything"
+  | "help.cmd.connect" -> "set up a local or cloud model"
+  | "help.cmd.model" -> "switch model or provider"
+  | "help.cmd.sessions" -> "open a saved conversation"
+  | "help.cmd.undo" -> "restore the workspace after a change"
+  | "help.cmd.memory" -> "review or forget project memory"
+  | "help.cmd.image" -> "attach an image or screenshot to the next turn"
+  | "help.cmd.cost" -> "show token usage and warnings"
+  | "help.cmd.quit" -> "exit"
+  | "help.key.enter" -> "send"
+  | "help.key.newline" -> "new line"
+  | "help.key.escape" -> "clear the line or stop a turn"
+  | "help.key.palette" -> "command palette"
+  | "help.key.tool" -> "tool details"
+  | "help.key.exit" -> "exit when idle"
+  | "cost.warning_only" -> "warning only; no automatic stop"
+  | "cost.session_usage" -> "Session usage (all model calls):"
+  | "cost.llm_requests" -> "LLM requests"
+  | "cost.llm_responses" -> "LLM responses"
+  | "cost.prompt_tokens" -> "Prompt tokens"
+  | "cost.output_tokens" -> "Output tokens"
+  | "cost.total_tokens" -> "Total tokens"
+  | "cost.foreground_tokens" -> "Foreground turn tokens"
+  | "cost.context_size" -> "Context size"
+  | "cost.context_value" -> "tokens (current)"
+  | "cost.turns_completed" -> "Turns completed"
+  | "cost.operational_metrics" -> "Operational metrics:"
+  | "cost.scope_note" ->
+    "Includes foreground, background, judge and delegated model calls."
+  | "goal.set" -> "Goal set"
+  | "goal.starting" ->
+    "Starting autonomous chain - Ctrl+C pauses, second Ctrl+C exits"
+  | "goal.verify_approve" -> "Goal verification runs project code"
+  | "goal.verify_timeout" -> "Goal verification timed out and was stopped"
+  | "session.none" -> "No sessions found."
+  | "memory.none" -> "No memories found."
+  | "memory.project_memories" -> "Project memories"
+  | "memory.none_project" -> "No memories found for this project."
+  | "memory.kind" -> "Kind"
+  | "memory.summary" -> "Summary"
+  | "memory.content" -> "Content"
+  | "memory.citations" -> "Citations"
+  | "memory.source" -> "Source"
+  | "memory.used" -> "Used"
+  | "memory.time" -> "time"
+  | "memory.source.manual" -> "manual"
+  | "memory.source.agent" -> "agent"
+  | "memory.source.import" -> "import"
+  | "common.retry" -> "Retry"
+  | "common.back" -> "Back"
+  | "common.cancel" -> "Cancel"
+  | "common.yes" -> "Yes"
+  | "common.no" -> "No"
+  | "git.not_repo" -> "This folder is not a Git repository."
+  | "git.init_prompt" -> "Initialize Git now? [Y/n]"
+  | "git.init_failed" ->
+    "Git initialization failed; approvals and undo will be limited."
+  | "git.limited" ->
+    "No Git repository detected; approval classification and undo may be limited."
+  | _ -> key
+
+let t ?language key =
+  let lang = Option.value language ~default:(current ()) in
+  match catalog lang key with
+  | Some s -> s
+  | None -> english_default key
+
+let tf ?language key f = f (t ?language key)

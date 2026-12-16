@@ -75,6 +75,17 @@ val run_checkpoint :
     command passes false so saving does not also run memory extraction.
     Non-fatal on error. *)
 
+val run_checkpoint_result :
+  ?extract:bool ->
+  rt:Par.Runtime.runtime ->
+  Par_code_memory.t ->
+  session_id:string -> project_id:string ->
+  Par.Types.conversation -> turn_number:int ->
+  ([ `Stored of int | `Skipped ], string) result
+(** Same synchronous checkpoint operation, returning the outcome without
+    writing through a fresh UI backend. Used by the REPL to render progress,
+    success and failure in the active screen. *)
+
 val maybe_checkpoint :
   ?extract:bool ->
   rt:Par.Runtime.runtime ->

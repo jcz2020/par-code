@@ -15,6 +15,18 @@ let prompt ?default ui label =
   | None -> ""
   | Some s -> if String.trim s = "" then Option.value default ~default:"" else String.trim s
 
+let prompt_action ?default ui label =
+  let text =
+    match default with
+    | Some d when String.trim d <> "" -> Printf.sprintf "%s [%s]: " label d
+    | _ -> Printf.sprintf "%s: " label
+  in
+  match Par_code_ui.read_line ui ~prompt:(Par_code_ui.text text) with
+  | None -> "cancel"
+  | Some s ->
+    let s = String.trim s in
+    if s = "" then Option.value default ~default:"cancel" else s
+
 let prompt_secret ui label =
   match Par_code_ui.read_secret ui ~prompt:(Par_code_ui.text (label ^ ": ")) with
   | None -> ""
@@ -30,40 +42,6 @@ let parse_choice ~(count : int) (s : string) : choice =
   match int_of_string_opt s with
   | Some n when n >= 1 && n <= count -> `Index n
   | _ -> `Name s
-
-let print_choices ui =
-  let open Par_code_ui in
-  render_line ui (text "Available providers:") ;
-  List.iter
-    (fun (n, (p : Par_code_providers.preset)) ->
-       let note =
-         match p.note with
-         | Some note -> "  (" ^ note ^ ")"
-         | None -> ""
-       in
-       render_line ui
-         (textf "  %2d) %-28s %-9s %s%s" n p.label
-            (Par_code_providers.string_of_api p.api) p.api_base note))
-    (provider_choices ());
-  render_line ui (text "  (a number or a provider id; blank cancels)")
-
-let resolve_choice (s : string) :
-    [ `Preset of Par_code_providers.preset | `Custom of string | `Cancel ] =
-  let choices = provider_choices () in
-  match parse_choice ~count:(List.length choices) s with
-  | `Index n ->
-    (match List.assoc_opt n choices with
-     | Some preset when preset.Par_code_providers.id = "custom" ->
-       `Custom preset.id
-     | Some preset -> `Preset preset
-     | None -> `Cancel)
-  | `Name name ->
-    if name = "" then `Cancel
-    else
-      (match Par_code_providers.find_preset name with
-       | Some preset when preset.Par_code_providers.id = "custom" -> `Custom preset.id
-       | Some preset -> `Preset preset
-       | None -> `Custom (String.trim name))
 
 let needs_explicit_base (name : string) : bool =
   match Par_code_providers.find_preset name with
@@ -113,8 +91,8 @@ let validate_profile (p : Par_code_providers.profile) : (unit, string) result =
   if String.trim p.Par_code_providers.model = "" then
     Error
       (Printf.sprintf
-         "%s needs a model; choose one with `/model %s/<model>`"
-         p.name p.name)
+         "%s needs a model; choose one with /connect or /model"
+         p.name)
   else
     match validate_base p with
     | Error e -> Error e
@@ -129,28 +107,84 @@ let dedupe_models (models : string list) : string list =
   in
   go [] models
 
-let fetch_models_with_net ~net ~clock
-    (p : Par_code_providers.profile) : string list =
+let fetch_models_result_with_net ?(timeout = 8.0) ~net ~clock
+    (p : Par_code_providers.profile) : (string list, string) result =
   match validate_base p with
-  | Error _ -> []
+  | Error e -> Error e
   | Ok () ->
     (try
        match
-         Eio.Time.with_timeout_exn clock 8.0 (fun () ->
+         Eio.Time.with_timeout_exn clock timeout (fun () ->
              Par_code_providers.list_models_for_profile ~net p)
        with
-       | Ok models -> dedupe_models models
-       | Error _ -> []
-     with _ -> [])
+       | Ok models -> Ok (dedupe_models models)
+       | Error e -> Error e
+     with
+     | Eio.Time.Timeout -> Error "provider model listing timed out"
+     | exn -> Error (Printexc.to_string exn))
 
-(* A connected provider's catalog is fetched before choosing the default.
-   Presets and the profile's previous list are only fallbacks. *)
-let fetch_models (p : Par_code_providers.profile) : string list =
+let fetch_models_with_net ~net ~clock (p : Par_code_providers.profile) : string list =
+  match fetch_models_result_with_net ~net ~clock p with
+  | Ok models -> models
+  | Error _ -> []
+
+let fetch_models_result (p : Par_code_providers.profile) :
+    (string list, string) result =
   try
     Eio_main.run @@ fun env ->
-    fetch_models_with_net ~net:(Eio.Stdenv.net env)
+    fetch_models_result_with_net ~net:(Eio.Stdenv.net env)
       ~clock:(Eio.Stdenv.clock env) p
-  with _ -> []
+  with exn -> Error (Printexc.to_string exn)
+
+let verify_connection_with_net ~net ~clock
+    (p : Par_code_providers.profile) : (unit, string) result =
+  match validate_profile p with
+  | Error e -> Error e
+  | Ok () ->
+    let p = { p with model = String.trim p.model } in
+    let active = ref p.name in
+    let profiles = ref [ p ] in
+    let service =
+      Par_code_providers.make_llm_service ~active ~profiles net
+    in
+    Fun.protect
+      ~finally:(fun () -> service.close_fn ())
+      (fun () ->
+         let message role text : Par.Types.message =
+           { role;
+             content_blocks =
+               [ Par.Types.Text_block { text; cache_control = None } ];
+             tool_calls = None;
+             tool_call_id = None;
+             name = None }
+         in
+         let conv : Par.Types.conversation =
+           { messages =
+               [ message Par.Types.System "Reply with OK.";
+                 message Par.Types.User "OK?" ];
+             metadata = [] }
+         in
+         let mc =
+           Par_code_providers.model_config ~temperature:0.0
+             ~max_tokens:(Some 4) ~top_p:None p p.model
+         in
+         try
+           match
+             Eio.Time.with_timeout_exn clock 10.0 (fun () ->
+                 service.complete_fn mc [] conv)
+           with
+           | Ok _ -> Ok ()
+           | Error e -> Error (Par.Types.string_of_error_category e)
+         with
+         | Eio.Time.Timeout -> Error "connection check timed out"
+         | exn -> Error (Printexc.to_string exn))
+
+let verify_connection (p : Par_code_providers.profile) : (unit, string) result =
+  try
+    Eio_main.run @@ fun env ->
+    verify_connection_with_net ~net:(Eio.Stdenv.net env)
+      ~clock:(Eio.Stdenv.clock env) p
+  with exn -> Error (Printexc.to_string exn)
 
 (* Startup refresh runs in a detached child. Every configured provider is
    attempted independently; one bad endpoint cannot stop the others. *)
@@ -173,10 +207,15 @@ let refresh_all () =
 let merge_model_choices ~(fetched : string list) ~(fallback : string list)
     ~(current : string) : string list =
   let current = String.trim current in
-  let seed = if current = "" then [] else [ current ] in
-  dedupe_models (seed @ fetched @ fallback)
+  let fetched = dedupe_models fetched in
+  let rest = dedupe_models (fallback @ (if current = "" then [] else [ current ])) in
+  if fetched = [] then
+    dedupe_models ((if current = "" then [] else [ current ]) @ rest)
+  else
+    fetched @ List.filter (fun m -> not (List.mem m fetched)) rest
 
-let choose_model ui ~(default : string) (models : string list) : string =
+let choose_model ?(fetched = true) ui ~(default : string)
+    (models : string list) : string =
   let default =
     let d = String.trim default in
     if d <> "" then d
@@ -185,7 +224,10 @@ let choose_model ui ~(default : string) (models : string list) : string =
   if models = [] then
     prompt ~default ui "Model (API list unavailable; enter a model)"
   else begin
-    Par_code_ui.render_line ui (Par_code_ui.text "Models from the provider:");
+    Par_code_ui.render_line ui
+      (Par_code_ui.text
+         (if fetched then "Models from the provider:"
+          else "Fallback model list (provider listing unavailable):"));
     List.iteri
       (fun i m ->
          Par_code_ui.render_line ui
@@ -197,6 +239,103 @@ let choose_model ui ~(default : string) (models : string list) : string =
     | _ -> if answer = "" then default else answer
   end
 
+type local_endpoint = {
+  label : string;
+  base_url : string;
+  models : string list;
+}
+
+let local_endpoints () =
+  Par_code_embedding.candidates ()
+  |> List.filter (fun (c : Par_code_embedding.candidate) ->
+         Par_code_embedding.is_loopback_url c.base_url)
+
+let local_profile_name (c : Par_code_embedding.candidate) =
+  let label = String.lowercase_ascii c.label in
+  if String.starts_with ~prefix:"ollama" label then "ollama-local"
+  else if String.starts_with ~prefix:"lm studio" label then "lm-studio"
+  else if String.starts_with ~prefix:"llama.cpp" label then "llama-cpp"
+  else if String.starts_with ~prefix:"vllm" label then "vllm"
+  else "local"
+
+let local_profile (c : Par_code_embedding.candidate) ~(models : string list)
+    ~(model : string) : Par_code_providers.profile =
+  let api =
+    match c.kind with
+    | Par_code_embedding.Ollama -> Par_code_providers.Ollama
+    | Lm_studio | Openai_compatible -> Par_code_providers.Openai
+  in
+  { name = local_profile_name c;
+    api;
+    api_base = Some c.base_url;
+    api_key = "";
+    models;
+    model;
+    headers = [];
+    session_header = None }
+
+let probe_local_models_with_net ?(timeout = 0.75)
+    ~(net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t)
+    ~clock () : local_endpoint list =
+  List.filter_map
+    (fun (c : Par_code_embedding.candidate) ->
+       let probe = local_profile c ~models:[] ~model:"" in
+       match fetch_models_result_with_net ~timeout ~net ~clock probe with
+       | Ok models when models <> [] ->
+         Some
+           { label = c.label; base_url = c.base_url;
+             models = dedupe_models models }
+       | Ok _ | Error _ -> None)
+    (local_endpoints ())
+
+let probe_local_models ?(timeout = 0.75) () : local_endpoint list =
+  try
+    Eio_main.run @@ fun env ->
+    probe_local_models_with_net ~timeout
+      ~net:(Eio.Stdenv.net env) ~clock:(Eio.Stdenv.clock env) ()
+  with _ -> []
+
+let has_env_key getenv (p : Par_code_providers.preset) =
+  match p.key_env with
+  | Some name ->
+    (match getenv name with
+     | Some v when String.trim v <> "" -> true
+     | _ -> false)
+  | None -> false
+
+let take n xs =
+  let rec go k acc = function
+    | _ when k <= 0 -> List.rev acc
+    | [] -> List.rev acc
+    | x :: rest -> go (k - 1) (x :: acc) rest
+  in
+  go n [] xs
+
+let cloud_choices ?(getenv = Sys.getenv_opt) ()
+    : Par_code_providers.preset list * Par_code_providers.preset list =
+  let cloud =
+    List.filter
+      (fun (p : Par_code_providers.preset) -> p.id <> "ollama")
+      Par_code_providers.presets
+  in
+  let with_env, without_env = List.partition (has_env_key getenv) cloud in
+  let recommended = take 3 without_env in
+  let primary =
+    dedupe_models
+      (List.map (fun (p : Par_code_providers.preset) -> p.id) with_env
+       @ List.map (fun (p : Par_code_providers.preset) -> p.id) recommended)
+    |> List.filter_map Par_code_providers.find_preset
+  in
+  let primary_ids =
+    List.map (fun (p : Par_code_providers.preset) -> p.id) primary
+  in
+  let advanced =
+    List.filter
+      (fun (p : Par_code_providers.preset) -> not (List.mem p.id primary_ids))
+      cloud
+  in
+  (primary, advanced)
+
 let report ui (cfg : Par_code_config.config) =
   let active = Par_code_config.active_profile cfg in
   Par_code_ui.render_success ui
@@ -205,31 +344,81 @@ let report ui (cfg : Par_code_config.config) =
     (Printf.sprintf "active provider is %s; in the TUI use /model to pick another model"
        active.name)
 
+let upsert_profile_with_consent (cfg : Par_code_config.config)
+    (p : Par_code_providers.profile) : Par_code_config.config =
+  let existing =
+    Par_code_providers.find_profile (Par_code_config.profiles cfg) p.name
+  in
+  let inherited =
+    match existing with
+    | Some old
+      when Par_code_config.effective_base old
+           = Par_code_config.effective_base p ->
+      Par_code_config.memory_consent_for cfg old
+    | _ -> None
+  in
+  let cfg = Par_code_config.upsert_profile cfg p in
+  match inherited with
+  | Some consent ->
+    Par_code_config.set_memory_consent cfg p consent.consent_allow
+  | None ->
+    Par_code_config.set_memory_consent cfg p
+      (Par_code_config.is_loopback_base
+         (Par_code_config.effective_base p))
+
 (* Interactive add/update. Returns Error for bad input/IO, never raises for a
    user cancel. *)
 let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
   let cfg = match Par_code_config.load () with Some c -> c | None -> Par_code_config.default in
+  Par_code_i18n.set_config_language cfg.Par_code_config.language;
   let active = Par_code_config.active_profile cfg in
   Par_code_ui.render_line ui
     (Par_code_ui.textf "Current: %s / %s" active.name active.model);
-  print_choices ui;
-  let save (p : Par_code_providers.profile) : (unit, string) result =
+  let save_validated (p : Par_code_providers.profile) : (unit, string) result =
+    let cfg = upsert_profile_with_consent cfg p in
+    Par_code_config.save cfg;
+    report ui cfg;
+    Ok ()
+  in
+  let rec verify_or_save p
+      : [ `Saved | `Modify | `Cancel of string option ] =
     match validate_profile p with
     | Error e ->
       Par_code_ui.render_error ui e;
-      Error e
+      let action =
+        String.lowercase_ascii
+          (prompt_action ~default:"m" ui
+             "Fix the form [m] or cancel [c]")
+      in
+      if action = "c" || action = "cancel" then `Cancel (Some e)
+      else `Modify
     | Ok () ->
-      let cfg = Par_code_config.upsert_profile cfg p in
-      Par_code_config.save cfg;
-      report ui cfg;
-      Ok ()
+      Par_code_ui.render_notice ui (Par_code_i18n.t "connect.verifying");
+      (match verify_connection p with
+       | Ok () -> ignore (save_validated p); `Saved
+       | Error e ->
+         Par_code_ui.render_error ui ("connection check failed: " ^ e);
+         let action =
+           String.lowercase_ascii
+             (prompt_action ~default:"r" ui
+                (Par_code_i18n.t "connect.verify_retry"))
+         in
+         match action with
+         | "r" | "" -> verify_or_save p
+         | "m" | "modify" -> `Modify
+         | "u" | "unverified" ->
+           ignore (save_validated p); `Saved
+         | _ -> `Cancel None)
   in
-  let answer = prompt ui "Provider" in
-  match resolve_choice answer with
-  | `Cancel ->
-    Par_code_ui.render_notice ui "connect cancelled";
-    Ok ()
-  | `Preset preset ->
+  let probe_models (p : Par_code_providers.profile) =
+    match fetch_models_result p with
+    | Ok models -> models
+    | Error e ->
+      Par_code_ui.render_warning ui
+        ("[connect] provider model listing failed: " ^ e);
+      []
+  in
+  let rec connect_preset (preset : Par_code_providers.preset) () =
     let existing =
       Par_code_providers.find_profile (Par_code_config.profiles cfg) preset.id
     in
@@ -277,15 +466,18 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
         headers;
         session_header }
     in
-    let fetched = fetch_models probe in
+    let fetched = probe_models probe in
     let default_model =
-      if String.trim default_model <> "" then default_model
+      if fetched <> [] then List.hd fetched
+      else if String.trim default_model <> "" then default_model
       else match seed_models with m :: _ -> m | [] -> ""
     in
     let models =
       merge_model_choices ~fetched ~fallback:seed_models ~current:default_model
     in
-    let model = choose_model ui ~default:default_model models in
+    let model =
+      choose_model ~fetched:(fetched <> []) ui ~default:default_model models
+    in
     let profile : Par_code_providers.profile =
       { name = preset.id;
         api = preset.api;
@@ -299,8 +491,14 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
     if fetched <> [] then
       Par_code_model_cache.update ~name:profile.name ~base:profile.api_base
         fetched;
-    save profile
-  | `Custom name ->
+    match verify_or_save profile with
+    | `Saved -> Ok ()
+    | `Cancel None ->
+      Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
+      Ok ()
+    | `Cancel (Some e) -> Error e
+    | `Modify -> connect_preset preset ()
+  and connect_custom name () =
     let existing =
       Par_code_providers.find_profile (Par_code_config.profiles cfg) name
     in
@@ -344,16 +542,19 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
         session_header =
           Par_code_providers.infer_session_header ~id:name base_opt }
     in
-    let fetched = fetch_models probe in
+    let fetched = probe_models probe in
     let default_model =
-      match existing with
-      | Some p when p.model <> "" -> p.model
-      | _ -> (match seed_models with m :: _ -> m | [] -> "")
+      if fetched <> [] then List.hd fetched
+      else match existing with
+        | Some p when p.model <> "" -> p.model
+        | _ -> (match seed_models with m :: _ -> m | [] -> "")
     in
     let models =
       merge_model_choices ~fetched ~fallback:seed_models ~current:default_model
     in
-    let model = choose_model ui ~default:default_model models in
+    let model =
+      choose_model ~fetched:(fetched <> []) ui ~default:default_model models
+    in
     let profile : Par_code_providers.profile =
       { name; api; api_base = base_opt; api_key = key; models; model;
         headers = (match existing with Some p -> p.headers | None -> []);
@@ -363,7 +564,180 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
     if fetched <> [] then
       Par_code_model_cache.update ~name:profile.name ~base:profile.api_base
         fetched;
-    save profile
+    match verify_or_save profile with
+    | `Saved -> Ok ()
+    | `Cancel None ->
+      Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
+      Ok ()
+    | `Cancel (Some e) -> Error e
+    | `Modify -> connect_custom name ()
+  in
+  let print_presets ?(show_env = false) presets =
+    List.iteri
+      (fun i (p : Par_code_providers.preset) ->
+         let env_mark =
+           if show_env && has_env_key Sys.getenv_opt p then " [env key]" else ""
+         in
+         Par_code_ui.render_line ui
+           (Par_code_ui.textf "  %2d) %-28s %-9s %s%s" (i + 1) p.label
+              (Par_code_providers.string_of_api p.api) p.api_base env_mark))
+      presets
+  in
+  let rec local_flow () =
+    Par_code_ui.render_notice ui "Scanning local model services...";
+    match probe_local_models () with
+    | [] ->
+      Par_code_ui.render_warning ui (Par_code_i18n.t "connect.local.none");
+      let action =
+        String.lowercase_ascii
+          (prompt_action ~default:"r" ui
+             (Par_code_i18n.t "connect.local.retry"))
+      in
+      (match action with
+       | "r" | "" -> local_flow ()
+       | "b" | "back" -> `Back
+       | _ -> `Done (Ok ()))
+    | found ->
+      let chosen =
+        match found with
+        | [ one ] -> one
+        | _ ->
+          Par_code_ui.render_notice ui "Local model services found:";
+          List.iteri
+            (fun i (e : local_endpoint) ->
+               Par_code_ui.render_line ui
+                 (Par_code_ui.textf "  %2d) %-14s %s" (i + 1) e.label
+                    e.base_url))
+            found;
+          let answer = prompt ~default:"1" ui "Local service" in
+          match int_of_string_opt answer with
+          | Some n when n >= 1 && n <= List.length found ->
+            List.nth found (n - 1)
+          | _ -> List.hd found
+      in
+      let candidate =
+        local_endpoints ()
+        |> List.find_opt (fun (c : Par_code_embedding.candidate) ->
+               c.base_url = chosen.base_url && c.label = chosen.label)
+      in
+      let candidate =
+        Option.value candidate
+          ~default:
+            { Par_code_embedding.base_url = chosen.base_url;
+              label = chosen.label; kind = Par_code_embedding.Openai_compatible }
+      in
+      let model =
+        choose_model ~fetched:true ui
+          ~default:(match chosen.models with m :: _ -> m | [] -> "")
+          chosen.models
+      in
+      let profile = local_profile candidate ~models:chosen.models ~model in
+      (match verify_or_save profile with
+       | `Saved -> `Done (Ok ())
+       | `Cancel None ->
+         Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
+         `Done (Ok ())
+       | `Cancel (Some e) -> `Done (Error e)
+       | `Modify -> local_flow ())
+  and cloud_menu () =
+    let primary, advanced = cloud_choices () in
+    Par_code_ui.render_line ui
+      (Par_code_ui.text "Cloud providers (environment keys first):");
+    print_presets ~show_env:true primary;
+    Par_code_ui.render_line ui
+      (Par_code_ui.textf "  %2d) More options (%d more + custom)"
+         (List.length primary + 1) (List.length advanced));
+    Par_code_ui.render_line ui
+      (Par_code_ui.text "   b) Back    x) Cancel");
+    let answer = prompt_action ~default:"1" ui "Cloud provider" in
+    let lower = String.lowercase_ascii (String.trim answer) in
+    if lower = "" || lower = "1" then
+      match primary with p :: _ -> `Run (connect_preset p) | [] -> cloud_menu ()
+    else if lower = "m" || lower = "more" then `Menu advanced_menu
+    else if lower = "b" || lower = "back" then `Back
+    else if lower = "x" || lower = "c" || lower = "cancel" then
+      `Done (Ok ())
+    else
+      match int_of_string_opt lower with
+      | Some n when n >= 1 && n <= List.length primary ->
+        `Run (connect_preset (List.nth primary (n - 1)))
+      | Some n when n = List.length primary + 1 -> `Menu advanced_menu
+      | _ ->
+        (match Par_code_providers.find_preset lower with
+         | Some p when p.id <> "ollama" -> `Run (connect_preset p)
+         | _ ->
+           Par_code_ui.render_warning ui
+             "Choose a provider number, name, m for more, b for back, or x to cancel";
+           `Menu cloud_menu)
+  and advanced_menu () =
+    let _, advanced = cloud_choices () in
+    Par_code_ui.render_line ui
+      (Par_code_ui.text "More providers and custom endpoints:");
+    print_presets advanced;
+    let custom_index = List.length advanced + 1 in
+    Par_code_ui.render_line ui
+      (Par_code_ui.textf "  %2d) Custom (raw protocol and endpoint)"
+         custom_index);
+    Par_code_ui.render_line ui
+      (Par_code_ui.text "   b) Back    x) Cancel");
+    let answer = prompt_action ui "Provider" in
+    let lower = String.lowercase_ascii (String.trim answer) in
+    if lower = "b" || lower = "back" then `Menu cloud_menu
+    else if lower = "x" || lower = "c" || lower = "cancel" || lower = "" then
+      `Done (Ok ())
+    else if lower = "custom" then `Run (connect_custom "custom")
+    else
+      match int_of_string_opt lower with
+      | Some n when n >= 1 && n <= List.length advanced ->
+        `Run (connect_preset (List.nth advanced (n - 1)))
+      | Some n when n = custom_index -> `Run (connect_custom "custom")
+      | _ ->
+        (match Par_code_providers.find_preset lower with
+         | Some p when p.id = "custom" -> `Run (connect_custom "custom")
+         | Some p -> `Run (connect_preset p)
+         | None ->
+           if String.trim lower = "" then `Done (Ok ())
+           else `Run (connect_custom lower))
+  in
+  let rec dispatch = function
+    | `Done result -> result
+    | `Run f -> f ()
+    | `Back -> top ()
+    | `Menu f -> dispatch (f ())
+  and top () =
+    Par_code_ui.render_notice ui (Par_code_i18n.t "connect.choose");
+    Par_code_ui.render_line ui
+      (Par_code_ui.textf "  1) %s" (Par_code_i18n.t "connect.choice.local"));
+    Par_code_ui.render_line ui
+      (Par_code_ui.textf "  2) %s" (Par_code_i18n.t "connect.choice.cloud"));
+    Par_code_ui.render_line ui
+      (Par_code_ui.textf "  3) %s" (Par_code_i18n.t "connect.choice.more"));
+    Par_code_ui.render_line ui
+      (Par_code_ui.textf "  x) %s" (Par_code_i18n.t "connect.choice.cancel"));
+    let answer =
+      String.lowercase_ascii
+        (String.trim (prompt_action ~default:"1" ui "Choose"))
+    in
+    match answer with
+    | "" | "1" | "l" | "local" -> dispatch (local_flow ())
+    | "2" | "c" | "cloud" -> dispatch (cloud_menu ())
+    | "3" | "m" | "more" -> dispatch (advanced_menu ())
+    | "0" | "x" | "q" | "quit" | "cancel" ->
+      Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
+      Ok ()
+    | name ->
+      (match int_of_string_opt name with
+       | Some n when n >= 4 && n <= List.length Par_code_providers.presets ->
+         let p = List.nth Par_code_providers.presets (n - 1) in
+         if p.id = "custom" then connect_custom "custom" ()
+         else connect_preset p ()
+       | _ ->
+         (match Par_code_providers.find_preset name with
+          | Some p when p.id = "custom" -> connect_custom "custom" ()
+          | Some p -> connect_preset p ()
+          | None -> connect_custom name ()))
+  in
+  top ()
 
 let list ?(ui=Par_code_ui.create_backend ()) () =
   match Par_code_config.load () with

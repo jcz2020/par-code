@@ -91,6 +91,25 @@ let test_banner_version () =
   Alcotest.(check (option string)) "empty output" None
     (Par_code_upgrade.banner_version "")
 
+let test_platform_for_uname () =
+  Alcotest.(check bool) "darwin arm64"
+    true
+    (Par_code_upgrade.platform_for_uname "Darwin" "arm64"
+     = Ok ("darwin-arm64", "zip"));
+  Alcotest.(check bool) "darwin x64"
+    true
+    (Par_code_upgrade.platform_for_uname "Darwin" "x86_64"
+     = Ok ("darwin-x64", "zip"));
+  Alcotest.(check bool) "linux arm64"
+    true
+    (Par_code_upgrade.platform_for_uname "Linux" "aarch64"
+     = Ok ("linux-arm64", "tar.gz"));
+  Alcotest.(check bool) "unknown is rejected"
+    true
+    (match Par_code_upgrade.platform_for_uname "Plan9" "mips" with
+     | Error (`Download_failed _) -> true
+     | Ok _ -> false)
+
 let test_par_requirement () =
   Alcotest.(check (option string)) "pinned floor"
     (Some "0.18.2-beta.20261212")
@@ -298,6 +317,7 @@ let () =
                    Alcotest.test_case "compare" `Quick test_version_compare;
                    Alcotest.test_case "upgrade decision" `Quick test_upgrade_decision;
                    Alcotest.test_case "banner version" `Quick test_banner_version;
+                   Alcotest.test_case "platform mapping" `Quick test_platform_for_uname;
                    Alcotest.test_case "par requirement" `Quick test_par_requirement ];
       "identity", [ Alcotest.test_case "agent_id" `Quick test_agent_id;
                     Alcotest.test_case "check newer" `Quick check_report_newer;

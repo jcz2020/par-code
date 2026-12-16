@@ -95,18 +95,68 @@ let run_goal_evaluation
     ~(doom_force_judge : bool ref)
     ~(tool_count_before : int)
     ~(skip_ladder : bool)
+    ?(goal_verify_timeout = 120.0)
+    ?goal_verify_approved
+    ?(is_cancelled = fun () -> false)
     () : unit =
+               let verify_approved =
+                 match goal_verify_approved with
+                 | Some r -> r
+                 | None -> ref false
+               in
+               let approve_verify_command cmd =
+                 if !verify_approved then true
+                 else
+                   let mode =
+                     match Par_code_config.load () with
+                     | Some c -> c.Par_code_config.bash_approval
+                     | None -> "ask"
+                   in
+                   let exact =
+                     List.mem cmd (Par_code_approvals.load ())
+                   in
+                   if mode = "always" || exact then begin
+                     verify_approved := true;
+                     true
+                   end else
+                     match
+                       Par_code_ui.prompt_permission ~backend:ui ~command:cmd
+                       ~reason:(Par_code_i18n.t "goal.verify_approve")
+                         ~always_pattern:cmd ()
+                     with
+                     | Some ("y" | "yes" | "a") ->
+                       verify_approved := true;
+                       true
+                     | _ -> false
+               in
+               let run_verify_command cmd =
+                 if cmd = "" then `Ok ""
+                 else if not (approve_verify_command cmd) then
+                   `Denied "verification command was not approved"
+                 else begin
+                   Par_code_ui.render_notice ui
+                     (Printf.sprintf "[goal] running verification: %s" cmd);
+                   match
+                     Par_code_goal_verify.run ~rt ~command:cmd
+                       ~timeout:goal_verify_timeout ~is_cancelled ()
+                   with
+                   | Par_code_goal_verify.Exited (0, out) -> `Ok out
+                   | Exited (code, out) ->
+                     `Failed (Printf.sprintf "verification exited %d\n%s" code out)
+                   | Timed_out msg | Cancelled msg | Unavailable msg ->
+                     `Error msg
+                 end
+               in
                let run_judge g =
                  let verify_result =
                    match goal_verify_cmd with
                    | Some cmd ->
-                     let ic = Unix.open_process_in cmd in
-                     let buf = Buffer.create 256 in
-                     (try while true do
-                        Buffer.add_channel buf ic 256
-                      done with End_of_file -> ());
-                     let _ = Unix.close_process_in ic in
-                     Buffer.contents buf
+                     (match run_verify_command cmd with
+                      | `Ok out | `Failed out -> out
+                      | `Denied msg | `Error msg ->
+                        Par_code_ui.render_warning ui
+                          ("[goal] " ^ msg);
+                        "")
                    | None -> ""
                  in
                  (match Par_code_judge.evaluate_goal ~rt
@@ -209,22 +259,14 @@ let run_goal_evaluation
                     let ran_verify = ref false in
                     let verify_exit_ok = ref false in
                     let verify_output = ref "" in
+                    let verify_blocked = ref None in
                     (match goal_verify_cmd with
                      | Some cmd when (claims_done || triggered_by_done) && cmd <> "" ->
                        ran_verify := true;
-                       let full_cmd =
-                         "sh -c " ^ Filename.quote cmd ^ " 2>&1"
-                       in
-                       let ic = Unix.open_process_in full_cmd in
-                       let buf = Buffer.create 256 in
-                       (try while true do
-                          Buffer.add_channel buf ic 256
-                        done with End_of_file -> ());
-                       let status = Unix.close_process_in ic in
-                       let output = Buffer.contents buf in
-                       verify_output := output;
-                       (match status with
-                        | Unix.WEXITED 0 ->
+                       let outcome = run_verify_command cmd in
+                       (match outcome with
+                        | `Ok output ->
+                          verify_output := output;
                           verify_exit_ok := true;
                           if triggered_by_done then begin
                             Par_code_goal.mark_status Met;
@@ -232,7 +274,8 @@ let run_goal_evaluation
                             Par_code_ui.render_success ui
                               "\xe2\x9c\x93 goal verified by command"
                           end
-                        | _ ->
+                        | `Failed output ->
+                          verify_output := output;
                           let excerpt =
                             if String.length output > 120
                             then String.sub output 0 120 ^ "..."
@@ -246,7 +289,14 @@ let run_goal_evaluation
                           Par_code_ui.render_warning ui
                             (Printf.sprintf
                                "[goal: verify command failed \xe2\x80\x94 blocked]\n%s"
-                               excerpt))
+                               excerpt)
+                        | `Denied msg | `Error msg ->
+                          verify_blocked := Some msg;
+                          Par_code_goal.block_goal ("verify_unavailable: " ^ msg);
+                          goal_feedback := Some
+                            ("Verification could not run: " ^ msg);
+                          Par_code_ui.render_warning ui
+                            ("[goal: verification blocked \xe2\x80\x94 " ^ msg ^ "]"))
                      | _ -> ());
                     let goal_blocked_now =
                       match !Par_code_goal.current with
@@ -254,7 +304,8 @@ let run_goal_evaluation
                         g'.Par_code_goal.status <> Par_code_goal.Active
                       | None -> true
                     in
-                    if goal_blocked_now then ()
+                    if !verify_blocked <> None then ()
+                    else if goal_blocked_now then ()
                     else if !ran_verify && !verify_exit_ok && triggered_by_done
                     then ()
                     else if triggered_by_done || claims_done || step mod 3 = 0
@@ -263,38 +314,40 @@ let run_goal_evaluation
                         if !ran_verify then !verify_output
                         else match goal_verify_cmd with
                         | Some cmd when cmd <> "" ->
-                          let full_cmd =
-                            "sh -c " ^ Filename.quote cmd ^ " 2>&1"
-                          in
-                          let ic = Unix.open_process_in full_cmd in
-                          let buf = Buffer.create 256 in
-                          (try while true do
-                             Buffer.add_channel buf ic 256
-                           done with End_of_file -> ());
-                          let _ = Unix.close_process_in ic in
-                          Buffer.contents buf
+                          (match run_verify_command cmd with
+                           | `Ok out | `Failed out -> out
+                           | `Denied msg | `Error msg ->
+                             verify_blocked := Some msg;
+                             Par_code_goal.block_goal ("verify_unavailable: " ^ msg);
+                             goal_feedback := Some
+                               ("Verification could not run: " ^ msg);
+                             Par_code_ui.render_warning ui
+                               ("[goal: verification blocked \xe2\x80\x94 " ^ msg ^ "]");
+                             "")
                         | _ -> ""
                       in
-                      (match Par_code_judge.evaluate_goal ~rt
-                         ~goal:g.Par_code_goal.objective
-                         ?conv:!conv ~verify_result ()
-                       with
-                       | Ok v when v.goal_met ->
-                         Par_code_goal.mark_status Met;
-                         Par_code_goal.clear_goal ();
-                         Par_code_ui.render_success ui
-                           (Printf.sprintf "Goal verified as complete: %s"
-                              v.reasoning)
-                       | Ok v ->
-                         goal_feedback := Some v.reasoning;
-                         Par_code_ui.render_warning ui
-                           (Printf.sprintf
-                              "[judge: goal not yet met \xe2\x80\x94 %s]"
-                              v.reasoning)
-                       | Error msg ->
-                         Par_code_ui.render_warning ui
-                           (Printf.sprintf "[judge evaluation failed: %s]"
-                              msg))
+                      if !verify_blocked = None then begin
+                        match Par_code_judge.evaluate_goal ~rt
+                          ~goal:g.Par_code_goal.objective
+                          ?conv:!conv ~verify_result ()
+                        with
+                        | Ok v when v.goal_met ->
+                          Par_code_goal.mark_status Met;
+                          Par_code_goal.clear_goal ();
+                          Par_code_ui.render_success ui
+                            (Printf.sprintf "Goal verified as complete: %s"
+                               v.reasoning)
+                        | Ok v ->
+                          goal_feedback := Some v.reasoning;
+                          Par_code_ui.render_warning ui
+                            (Printf.sprintf
+                               "[judge: goal not yet met \xe2\x80\x94 %s]"
+                               v.reasoning)
+                        | Error msg ->
+                          Par_code_ui.render_warning ui
+                            (Printf.sprintf "[judge evaluation failed: %s]"
+                               msg)
+                      end
                     end
                   end
                 | _ -> ())

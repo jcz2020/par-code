@@ -15,7 +15,7 @@ type resume_target = Par_code_repl_io.resume_target =
   | Resume_of of string
 
 let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goal
-    ?max ?update_notice () =
+    ?max ?update_notice ?startup_warning ?(initial_images = []) () =
   (* v0.15.0: the full-screen interface is the only one; [cmd_chat] sends a
      non-TTY run down the one-shot path before it gets here. *)
   let git_branch =
@@ -115,6 +115,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     Par_code_ui.set_styled_modal_hook
       (Some (fun ~title ~body ~options ->
            Par_code_screen.ask_styled s ~title ~body ~options));
+    Par_code_ui.set_multi_modal_hook
+      (Some (fun ~title ~items ->
+           Par_code_screen.ask_multi_select s ~title ~items));
     s
   in
   (* v0.19.0: exactly one fiber may write the terminal. While a turn/shell
@@ -126,6 +129,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         Par_code_screen.append_truncated screen img;
         if !ticker_painters = 0 then Par_code_screen.render screen)
   in
+  let pending_images = ref initial_images in
+  (match startup_warning with
+   | Some msg -> Par_code_ui.render_warning ui msg
+   | None -> ());
+  let protected_image_prefixes () =
+    let ws = Runtime.workspace rt in
+    ws.Par.Workspace.policy.Par.Workspace.sensitive_prefixes
+  in
+  List.iter
+    (fun (image : Par_code_image.t) ->
+       Par_code_ui.render_notice ui
+         ("[image] queued " ^ Par_code_image.label image))
+    initial_images;
   (* v0.15.8: the startup update notice lives in the transcript. It used to be
      printed to stdout before notty took the screen, which wiped it. *)
   (match update_notice with
@@ -614,6 +630,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      on every exit path (Ok/Error/exn) via Fun.protect. *)
   let in_flight_checkpoint = ref false in
   let cost = ref empty_cost in
+  let last_turn_tokens = ref 0 in
+  let turn_commands = ref 0 in
+  let turn_failed_commands = ref 0 in
+  let session_warning_level = ref 0 in
+  let turn_warning_shown = ref false in
   Par_code_screen.set_resize_hook screen
     (Some
        (fun () ->
@@ -680,6 +701,49 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     Par_code_providers.label ~profiles:(Par_code_config.profiles cfg)
       (Par_code_config.active_profile cfg) !model_name
   in
+  let memory_entry_count () =
+    match mem_db with
+    | None -> 0
+    | Some db ->
+      (match
+         Par_code_memory.list db
+           ~project_id:(Par_code_memory.resolve_project_id ()) ~limit:10000 ()
+       with
+       | Ok entries -> List.length entries
+       | Error _ -> 0)
+  in
+  let ensure_memory_consent (cfg : Par_code_config.config)
+      (target : Par_code_providers.profile) : Par_code_config.config option =
+    match Par_code_config.memory_consent_for cfg target with
+    | Some _ -> Some cfg
+    | None ->
+      let base = Par_code_config.effective_base target in
+      if Par_code_config.is_loopback_base base then
+        Some (Par_code_config.set_memory_consent cfg target true)
+      else
+        let count = memory_entry_count () in
+        if count = 0 then
+          Some (Par_code_config.set_memory_consent cfg target false)
+        else
+          match
+            Par_code_screen.ask screen
+              ~title:"Share project memory?"
+              ~body:
+                [ Printf.sprintf
+                    "Switching to %s will send up to %d project memory entries."
+                    target.name count;
+                  Printf.sprintf "Endpoint: %s" base ]
+              ~options:
+                [ ("y", "allow project memory");
+                  ("n", "switch without memory");
+                  ("c", "cancel") ]
+          with
+          | Some "y" ->
+            Some (Par_code_config.set_memory_consent cfg target true)
+          | Some "n" ->
+            Some (Par_code_config.set_memory_consent cfg target false)
+          | _ -> None
+  in
   let apply_model_now ?provider (m : string) : unit =
     let old = current_config () in
     let cfg = old in
@@ -689,32 +753,72 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       | Some p -> (Some p, m)
       | None -> Par_code_providers.parse_model_ref ~profiles m
     in
-    let cfg =
+    let allow_literal =
       match provider with
-      | Some p -> Par_code_config.select_provider cfg p
-      | None -> cfg
+      | Some _ -> true
+      | None ->
+        let known =
+          List.mem (String.trim m) (model_choices [])
+          || List.mem (String.trim m) cfg.models
+        in
+        (match String.index_opt (String.trim m) '/' with
+         | None -> true
+         | Some _ when known -> true
+         | Some i ->
+           let prefix = String.sub (String.trim m) 0 i in
+           if Par_code_providers.find_profile profiles prefix <> None then true
+           else
+             match
+               Par_code_screen.ask screen
+                 ~title:"Use literal model name?"
+                 ~body:
+                   [ Printf.sprintf
+                       "No provider profile is named '%s'." prefix;
+                     Printf.sprintf
+                       "Use '%s' as a literal model on %s?"
+                       (String.trim m) cfg.Par_code_config.provider ]
+                 ~options:[ ("y", "use literal model"); ("n", "cancel") ]
+             with
+             | Some "y" -> true
+             | _ -> false)
     in
-    let cfg = Par_code_config.set_active_model cfg model in
-    (* Persist first: [Par_code_setup.set_model] reads the config from disk so
-       a profile created by this very command is visible to the switch. *)
-    Par_code_config.save cfg;
-    match Par_code_setup.set_model ?provider model with
-    | Error e ->
-      (* The runtime did not move; put the old config back. *)
-      Par_code_config.save old;
-      Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
-    | Ok () ->
-      model_name := model;
-      profile_name := cfg.provider;
-      multi_profile := List.length (Par_code_config.profiles cfg) > 1;
-      models_cache := [];
-      refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
-      let shown =
+    if not allow_literal then begin
+      Par_code_ui.render_cancel ui
+        (Printf.sprintf "[model] unchanged — unknown provider prefix in '%s'" m)
+    end else begin
+      let cfg =
         match provider with
-        | Some p -> Printf.sprintf "%s/%s" p model
-        | None -> model
+        | Some p -> Par_code_config.select_provider cfg p
+        | None -> cfg
       in
-      Par_code_ui.render_success ui (Printf.sprintf "model \xe2\x86\x92 %s" shown)
+      let cfg = Par_code_config.set_active_model cfg model in
+      let target = Par_code_config.active_profile cfg in
+      match ensure_memory_consent cfg target with
+      | None ->
+        Par_code_ui.render_cancel ui "[model] unchanged — provider switch cancelled"
+      | Some cfg ->
+        (* Persist first: [Par_code_setup.set_model] reads the config from disk so
+           a profile created by this very command is visible to the switch. *)
+        Par_code_config.save cfg;
+        (match Par_code_setup.set_model ?provider model with
+         | Error e ->
+           (* The runtime did not move; put the old config back. *)
+           Par_code_config.save old;
+           Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
+         | Ok () ->
+           model_name := model;
+           profile_name := cfg.provider;
+           multi_profile := List.length (Par_code_config.profiles cfg) > 1;
+           models_cache := [];
+           refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
+           let shown =
+             match provider with
+             | Some p -> Printf.sprintf "%s/%s" p model
+             | None -> model
+           in
+           Par_code_ui.render_success ui
+             (Printf.sprintf "model \xe2\x86\x92 %s" shown))
+    end
   in
   let apply_provider_now (name : string) : unit =
     let cfg = current_config () in
@@ -742,10 +846,18 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              "[provider] %s has no model yet; use /model %s/<model>" p.name p.name)
       else apply_model_now ~provider:p.name model
   in
-  let connect_now () =
+  let rec connect_provider ?(cloud = false) () =
     let cfg = current_config () in
-    let choices = Par_code_connect.provider_choices () in
-    let custom_item = "  + custom provider (id + endpoint)" in
+    let choices =
+      if cloud then
+        let primary, _ = Par_code_connect.cloud_choices () in
+        List.mapi (fun i p -> (i + 1, p)) primary
+      else Par_code_connect.provider_choices ()
+    in
+    let custom_item =
+      if cloud then "  More options (other providers, custom protocol/endpoint)"
+      else "  + custom provider (id + endpoint)"
+    in
     let items =
       List.map
         (fun (n, (p : Par_code_providers.preset)) ->
@@ -770,16 +882,23 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       | Ok () ->
       match Par_code_setup.env (), Par_code_setup.clock () with
       | Some env, Some clock ->
-        (try
-           match
-             Eio.Time.with_timeout_exn clock 4.0 (fun () ->
-                 Par_code_providers.list_models_for_profile
-                   ~net:(Eio.Stdenv.net env) p)
-           with
-           | Ok models -> models
-           | Error _ -> []
-         with _ -> [])
+        (match
+           Par_code_connect.fetch_models_result_with_net
+             ~net:(Eio.Stdenv.net env) ~clock p
+         with
+         | Ok models -> models
+         | Error e ->
+           Par_code_ui.render_warning ui
+             ("[connect] provider model listing failed: " ^ e);
+           [])
       | _ -> []
+    in
+    let verify_connection (p : Par_code_providers.profile) =
+      match Par_code_setup.env (), Par_code_setup.clock () with
+      | Some env, Some clock ->
+        Par_code_connect.verify_connection_with_net
+          ~net:(Eio.Stdenv.net env) ~clock p
+      | _ -> Error "runtime is not available"
     in
     let choose_model ~default models =
       let default =
@@ -805,11 +924,35 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       match Par_code_connect.validate_profile p with
       | Error e -> Par_code_ui.render_error ui ("[connect] " ^ e)
       | Ok () ->
-        let cfg = Par_code_config.upsert_profile cfg p in
-        Par_code_config.save cfg;
-        Par_code_ui.render_success ui
-          (Printf.sprintf "[connect] saved %s" p.name);
-        apply_model_now ~provider:p.name model
+        let save () =
+           let cfg = Par_code_connect.upsert_profile_with_consent cfg p in
+           Par_code_config.save cfg;
+           Par_code_ui.render_success ui
+             (Printf.sprintf "[connect] saved %s" p.name);
+           apply_model_now ~provider:p.name model
+        in
+        let rec check () =
+          match verify_connection p with
+          | Ok () -> save ()
+          | Error e ->
+            Par_code_ui.render_error ui
+              ("[connect] connection check failed: " ^ e);
+            (match
+               Par_code_screen.pick screen
+                 ~title:"Connection check failed"
+                 ~items:
+                   [ "Retry verification";
+                     "Edit form";
+                     "Save as unverified";
+                     "Cancel" ]
+                 ~initial:0 ()
+             with
+             | Some "Retry verification" -> check ()
+             | Some "Edit form" -> connect_provider ~cloud ()
+             | Some "Save as unverified" -> save ()
+             | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+        in
+        check ()
     in
     (try
     match Par_code_screen.pick screen ~title:"Connect a provider" ~items ~initial:0 () with
@@ -822,7 +965,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         idx < List.length choices
         && (snd (List.nth choices idx)).Par_code_providers.id = "custom"
       in
-      if idx < List.length choices && not custom_preset then begin
+      if cloud && idx >= List.length choices then
+        connect_provider ()
+      else if idx < List.length choices && not custom_preset then begin
         let _, (preset : Par_code_providers.preset) = List.nth choices idx in
         let existing = existing_for preset.id in
         let key_note =
@@ -870,9 +1015,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         in
         let fetched = fetch_models probe in
         let default_model =
-          match existing with
-          | Some p when p.model <> "" -> p.model
-          | _ -> (match seed_models with m :: _ -> m | [] -> "")
+          if fetched <> [] then List.hd fetched
+          else match existing with
+            | Some p when p.model <> "" -> p.model
+            | _ -> (match seed_models with m :: _ -> m | [] -> "")
         in
         let models =
           Par_code_connect.merge_model_choices ~fetched
@@ -945,9 +1091,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           in
           let fetched = fetch_models probe in
           let default_model =
-            match existing with
-            | Some p when p.model <> "" -> p.model
-            | _ -> (match seed_models with m :: _ -> m | [] -> "")
+            if fetched <> [] then List.hd fetched
+            else match existing with
+              | Some p when p.model <> "" -> p.model
+              | _ -> (match seed_models with m :: _ -> m | [] -> "")
           in
           let models =
             Par_code_connect.merge_model_choices ~fetched
@@ -972,6 +1119,132 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       end
      with Cancel_connect ->
        Par_code_ui.render_notice ui "[connect] cancelled")
+  in
+  let rec connect_now () =
+    let local_item = Par_code_i18n.t "connect.choice.local" in
+    let cloud_item = Par_code_i18n.t "connect.choice.cloud" in
+    let more_item = Par_code_i18n.t "connect.choice.more" in
+    match
+      Par_code_screen.pick screen ~title:(Par_code_i18n.t "connect.choose")
+        ~items:[ local_item; cloud_item; more_item ] ~initial:0 ()
+    with
+    | Some choice when choice = local_item -> connect_local ()
+    | Some choice when choice = cloud_item -> connect_provider ~cloud:true ()
+    | Some _ -> connect_provider ()
+    | None -> Par_code_ui.render_notice ui "[connect] cancelled"
+  and connect_local () =
+    Par_code_ui.render_notice ui "Scanning local model services...";
+    let discovered =
+      match Par_code_setup.env (), Par_code_setup.clock () with
+      | Some env, Some clock ->
+        (try
+           Par_code_connect.probe_local_models_with_net
+             ~net:(Eio.Stdenv.net env) ~clock ()
+         with _ -> [])
+      | _ -> []
+    in
+    match discovered with
+    | [] ->
+      Par_code_ui.render_warning ui (Par_code_i18n.t "connect.local.none");
+      (match
+         Par_code_screen.pick screen ~title:"Local models"
+           ~items:[ "Retry"; "Back"; "Cancel" ] ~initial:0 ()
+       with
+       | Some "Retry" -> connect_local ()
+       | Some "Back" -> connect_now ()
+       | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+    | found ->
+      let label_of (e : Par_code_connect.local_endpoint) =
+        Printf.sprintf "%-14s  %s" e.label e.base_url
+      in
+      let endpoint =
+        match found with
+        | [ one ] -> Some one
+        | _ ->
+          (match
+             Par_code_screen.pick screen ~title:"Local model service"
+               ~items:(List.map label_of found) ~initial:0 ()
+           with
+           | Some label ->
+             List.find_opt (fun e -> label_of e = label) found
+           | None -> None)
+      in
+      (match endpoint with
+       | None -> connect_now ()
+       | Some endpoint ->
+         let model =
+           match
+             Par_code_screen.pick screen ~title:"Local model"
+               ~items:endpoint.models ~initial:0 ~allow_custom:true ()
+           with
+           | Some m -> String.trim m
+           | None -> ""
+         in
+         if model = "" then connect_now ()
+         else begin
+           let candidate =
+             match
+               List.find_opt
+                 (fun (c : Par_code_embedding.candidate) ->
+                    c.base_url = endpoint.base_url && c.label = endpoint.label)
+                 (Par_code_connect.local_endpoints ())
+             with
+             | Some c -> c
+             | None ->
+               { Par_code_embedding.base_url = endpoint.base_url;
+                 label = endpoint.label;
+                 kind = Par_code_embedding.Openai_compatible }
+           in
+           let profile =
+             Par_code_connect.local_profile candidate
+               ~models:endpoint.models ~model
+           in
+           let save () =
+             let cfg = current_config () in
+             let stored =
+               Par_code_connect.upsert_profile_with_consent cfg profile
+             in
+             Par_code_config.save stored;
+             Par_code_model_cache.update
+               ~name:profile.name ~base:profile.api_base endpoint.models;
+             Par_code_ui.render_success ui
+               (Printf.sprintf "[connect] saved %s" profile.name);
+             apply_model_now ~provider:profile.name model
+           in
+           let rec verify () =
+             match Par_code_connect.validate_profile profile with
+             | Error e ->
+               Par_code_ui.render_error ui ("[connect] " ^ e)
+             | Ok () ->
+               let checked =
+                 match Par_code_setup.env (), Par_code_setup.clock () with
+                 | Some env, Some clock ->
+                   Par_code_connect.verify_connection_with_net
+                     ~net:(Eio.Stdenv.net env) ~clock profile
+                 | _ -> Error "runtime is not available"
+               in
+               (match checked with
+                | Ok () -> save ()
+                | Error e ->
+                  Par_code_ui.render_error ui
+                    ("[connect] connection check failed: " ^ e);
+                  match
+                    Par_code_screen.pick screen
+                      ~title:"Connection check failed"
+                      ~items:
+                        [ "Retry verification";
+                          "Edit form";
+                          "Save as unverified";
+                          "Cancel" ]
+                      ~initial:0 ()
+                  with
+                  | Some "Retry verification" -> verify ()
+                  | Some "Edit form" -> connect_local ()
+                  | Some "Save as unverified" -> save ()
+                  | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+           in
+           verify ()
+         end)
   in
   let verbosity_label = function
     | `Minimal -> "minimal"
@@ -1106,6 +1379,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   let goal_max_steps = match loaded_cfg with Some c -> c.Par_code_config.goal_max_steps | None -> 50 in
   let goal_auto_chain = match loaded_cfg with Some c -> c.Par_code_config.goal_auto_chain | None -> true in
   let goal_verify_cmd = match loaded_cfg with Some c -> c.Par_code_config.goal_verify_command | None -> None in
+  let goal_verify_timeout =
+    match loaded_cfg with
+    | Some c -> c.Par_code_config.goal_verify_timeout_seconds
+    | None -> 120.0
+  in
+  let goal_verify_approved = ref false in
   let env_no_ckpt = match Sys.getenv_opt "PAR_NO_CHECKPOINT" with Some "1" | Some "true" -> true | _ -> false in
   (* (unreleased): [auto_extract] now gates the periodic checkpoint's memory
      extraction. It used to gate only the synchronous exit extraction, which
@@ -1222,6 +1501,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   let on_tool_event ev =
     on_tool_event_base ev;
     (match ev with
+     | Types.Bash_completed { exit_code; _ } ->
+       incr turn_commands;
+       if exit_code <> 0 then incr turn_failed_commands
+     | _ -> ());
+    (match ev with
      | Types.Tool_invoked _ | Types.Tool_completed _ | Types.Tool_failed _ ->
        deliver_or_defer (Par_code_screen.take_queued screen)
      | _ -> ())
@@ -1282,6 +1566,22 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     let execute_turn ?(skills : string list option)
         ?(skill_appendix : string option)
         ~(chained : bool) (message : string) : Par_code_chain.turn_outcome =
+      let turn_images =
+        if chained then []
+        else begin
+          let images = !pending_images in
+          pending_images := [];
+          List.iter
+            (fun (image : Par_code_image.t) ->
+               Par_code_ui.render_notice ui
+                 ("[image] attached " ^ Par_code_image.label image))
+            images;
+          images
+        end
+      in
+      turn_commands := 0;
+      turn_failed_commands := 0;
+      turn_warning_shown := false;
       (if
          !max_mode_on && not !max_chain_notice
          && (chained
@@ -1304,6 +1604,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         | Some (c : Par_code_config.config) -> c.snapshot_enabled
         | None -> true
       in
+      let snapshot_ready = ref false in
       (if (not chained) && snapshots_on then
          let reason =
            if String.length message > 80 then String.sub message 0 80 ^ "…"
@@ -1323,15 +1624,18 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            Par_code_screen.set_activity screen "";
            (match snap with
             | Ok (`Captured sha) when sha <> "" ->
+              snapshot_ready := true;
               Par_code_ui.render_notice ui
                 (Printf.sprintf "[snapshot] %s" (String.sub sha 0 8))
+            | Ok (`Captured _) ->
+              snapshot_ready := true
             | Ok (`Skipped msg) | Error msg ->
               Par_code_ui.render_notice ui
-                (Printf.sprintf "[snapshot] skipped: %s" msg)
-            | Ok (`Captured _) -> ())
+                (Printf.sprintf "[snapshot] skipped: %s" msg))
          | _ -> ());
       let max_turn_active () =
         !max_mode_on
+        && turn_images = []
         && (not chained)
         && skills = None
         && !Par_code_mode.current = Par_code_mode.Build
@@ -1428,7 +1732,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               let combined_appendix =
                 join_appendices
                   [ build_instructions_appendix (); memory_appendix;
-                    plan_appendix; goal_appendix ]
+                    plan_appendix; goal_appendix;
+                    Par_code_edit_review.take_rejected_appendix () ]
               in
                let turn_appendix =
                  let rest =
@@ -1470,9 +1775,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                      Par_code_screen.set_turn_active screen false)
                    (fun () ->
                       let single msg =
-                        Runtime.invoke rt
+                        Runtime.invoke_content rt
                           ~agent_id:(Par_code_mode.agent_id_for !Par_code_mode.current)
-                          ~message:msg
+                          ~content:(Par_code_image.content_blocks ~text:msg turn_images)
                           ?conversation:!invoke_conversation
                           ~on_tool_event
                           ~on_chunk:(Some stream_cb)
@@ -1654,6 +1959,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 Par_code_ui.flush_tool_block ();
                let finish_conversation ?(strict = true)
                    (returned : Types.conversation) =
+                 let returned =
+                   Par_code_image.sanitize_conversation ~images:turn_images returned
+                 in
                  let returned = Par_code_payload.sanitize returned in
                  match !compacted_input, !conv with
                  | Some compacted, Some full ->
@@ -1679,7 +1987,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                       | Some g when g.Par_code_goal.status = Par_code_goal.Active ->
                         Par_code_goal.pause_goal ();
                         Par_code_ui.render_notice ui
-                          "[goal paused \xe2\x80\x94 /goal resume to continue]"
+                          (Par_code_i18n.t "goal.set"
+                           ^ " \xe2\x80\x94 /goal resume to continue]")
                       | _ -> Par_code_ui.render_cancel ui "[cancelled by user]")
                    | Par_code_chain.Abort_goal r ->
                      (match !Par_code_goal.current with
@@ -1696,6 +2005,16 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   cancel_pending := false
                 | Error (e, recovered_conv) ->
                    conv := Some (finish_conversation recovered_conv);
+                   (if turn_images <> []
+                       && Par_code_image.is_vision_error
+                            (Par.Types.string_of_error_category e ^ " "
+                             ^ Par_code_setup.error_to_string e)
+                    then begin
+                      Par_code_screen.set_composer_state screen
+                        ~input:message ~cursor:(String.length message);
+                      Par_code_ui.render_warning ui
+                        "The model rejected image input. The text task is back in the composer; remove the image or switch to a vision-capable model."
+                    end);
                   (match e with
                    | Types.Invalid_input s
                      when String.length s > 0 && s.[0] = '{' ->
@@ -1775,7 +2094,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 Par_code_chain.run_goal_evaluation
                   ~rt ~ui ~conv ~goal_feedback ~no_progress_streak
                   ~goal_verify_cmd ~doom_abort ~doom_abort_msg ~doom_force_judge
-                  ~tool_count_before ~skip_ladder:!turn_errored ()
+                  ~tool_count_before ~skip_ladder:!turn_errored
+                  ~goal_verify_timeout ~goal_verify_approved
+                  ~is_cancelled:(fun () -> !cancel_pending) ()
              with ex ->
               turn_exn := true;
               (match ex with
@@ -1837,6 +2158,68 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   ~elapsed:(Unix.gettimeofday () -. !invoke_start_time)
                   ~tokens:(!cost.total_tokens - cost_before_turn)
                   ~outcome:footer_outcome;
+                let changed_count =
+                  if not !snapshot_ready then None
+                  else
+                    match
+                      Par_code_snapshot.head ~root:(Sys.getcwd ())
+                    with
+                    | Error _ -> None
+                    | Ok sha ->
+                      (match
+                         Par_code_snapshot.changed_files_since
+                           ~root:(Sys.getcwd ()) ~sha ()
+                       with
+                       | Ok files -> Some (List.length files)
+                       | Error _ -> None)
+                in
+                Par_code_ui.render_notice ui
+                  (match changed_count with
+                   | Some files ->
+                     Printf.sprintf
+                       "[turn] %d file(s) changed | %d command(s) run | %d failed"
+                       files !turn_commands !turn_failed_commands
+                   | None ->
+                     Printf.sprintf
+                       "[turn] %d command(s) run | %d failed"
+                       !turn_commands !turn_failed_commands);
+                let turn_tokens = !cost.total_tokens - cost_before_turn in
+                last_turn_tokens := turn_tokens;
+                let cfg_now = current_config () in
+                let ledger =
+                  match !session_id with
+                  | Some sid ->
+                    Par_code_cost.current_snapshot ~session_id:sid
+                  | None -> Par_code_cost.empty_snapshot
+                in
+                if ledger.responses = 0 && !cost.llm_calls > 0 then
+                  ();
+                (match cfg_now.Par_code_config.turn_warning_tokens with
+                 | Some limit when limit > 0 && turn_tokens >= limit
+                                  && not !turn_warning_shown ->
+                   turn_warning_shown := true;
+                   Par_code_ui.render_warning ui
+                     (Printf.sprintf
+                        "[budget warning] this turn used %d tokens (warning at %d); warning only, not stopped"
+                        turn_tokens limit)
+                 | _ -> ());
+                (match cfg_now.Par_code_config.session_warning_tokens with
+                 | Some limit when limit > 0 ->
+                   let pct = ledger.total_tokens * 100 / limit in
+                   if pct >= 100 && !session_warning_level < 100 then begin
+                     session_warning_level := 100;
+                     Par_code_ui.render_warning ui
+                       (Printf.sprintf
+                          "[budget warning] session used %d tokens (%d%% of %d); warning only, not stopped"
+                          ledger.total_tokens pct limit)
+                   end else if pct >= 80 && !session_warning_level < 80 then begin
+                     session_warning_level := 80;
+                     Par_code_ui.render_warning ui
+                       (Printf.sprintf
+                          "[budget warning] session used %d tokens (%d%% of %d); warning only, not stopped"
+                          ledger.total_tokens pct limit)
+                   end
+                 | _ -> ());
                 (* v0.7.3 W6: chaining decision — AFTER goal evaluation +
                    plan fallback so verdicts/blocks/switches are applied.
                    should_continue covers goal/mode/auto_chain/doom/cancel/
@@ -1873,34 +2256,74 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      the message as typed; the model receives the text plus <file> sections. *)
   let expand_file_refs (message : string) : string =
     let max_bytes = 200 * 1024 in
-    let words = String.split_on_char ' ' message in
+    let n = String.length message in
+    let is_space = function ' ' | '\t' | '\n' | '\r' -> true | _ -> false in
     let seen = Hashtbl.create 8 in
-    List.fold_left
-      (fun acc w ->
-         if String.length w <= 1 || w.[0] <> '@' then acc
-         else
-           let path = String.sub w 1 (String.length w - 1) in
-           if Hashtbl.mem seen path then acc
-           else begin
-             Hashtbl.add seen path ();
-             match (try Some (open_in_bin path) with Sys_error _ -> None) with
-             | None -> acc
-             | Some ic ->
-               Fun.protect
-                 ~finally:(fun () -> close_in_noerr ic)
-                 (fun () ->
-                    let len = in_channel_length ic in
-                    if len > max_bytes then acc
-                    else begin
-                      let body = really_input_string ic len in
-                      if String.contains body '\000' then acc
-                      else
-                        acc
-                        ^ Printf.sprintf "\n\n<file path=\"%s\">\n%s\n</file>"
-                            path body
-                    end)
-           end)
-      message words
+    let refs = Buffer.create 1024 in
+    let workspace = Par.Runtime.workspace rt in
+    let warn msg = Par_code_ui.render_warning ui msg in
+    let add_file path =
+      if path = "" || Hashtbl.mem seen path then ()
+      else begin
+        Hashtbl.add seen path ();
+        match Par_code_workspace.admit_file workspace path with
+        | Error e ->
+          warn (Printf.sprintf "[file] skipped %s (%s)" path e)
+        | Ok full ->
+          (try
+             let ic = open_in_bin full in
+             Fun.protect
+               ~finally:(fun () -> close_in_noerr ic)
+               (fun () ->
+                  let len = in_channel_length ic in
+                  if len > max_bytes then
+                    warn
+                      (Printf.sprintf
+                         "[file] skipped %s (%d bytes exceeds 200 KiB limit)"
+                         path len)
+                  else begin
+                    let body = really_input_string ic len in
+                    if String.contains body '\000' then
+                      warn (Printf.sprintf "[file] skipped %s (binary file)" path)
+                    else
+                      Buffer.add_string refs
+                        (Printf.sprintf "\n\n<file path=\"%s\">\n%s\n</file>"
+                           path body)
+                  end)
+           with Sys_error e -> warn (Printf.sprintf "[file] skipped %s (%s)" path e))
+      end
+    in
+    let rec scan i =
+      if i >= n then ()
+      else if
+        message.[i] = '@'
+        && (i = 0 || is_space message.[i - 1])
+      then begin
+        let j = i + 1 in
+        if j >= n then ()
+        else
+          let path, next =
+            if message.[j] = '"' || message.[j] = '\'' then begin
+              let quote = message.[j] in
+              let k = ref (j + 1) in
+              while !k < n && message.[!k] <> quote do incr k done;
+              let path =
+                if !k > j + 1 then String.sub message (j + 1) (!k - j - 1)
+                else ""
+              in
+              (path, if !k < n then !k + 1 else n)
+            end else begin
+              let k = ref j in
+              while !k < n && not (is_space message.[!k]) do incr k done;
+              (String.sub message j (!k - j), !k)
+            end
+          in
+          add_file path;
+          scan next
+      end else scan (i + 1)
+    in
+    scan 0;
+    message ^ Buffer.contents refs
   in
   let rec run_chain (message : string) : unit =
      (match with_progress (fun () -> execute_turn ~chained:true message) with
@@ -2000,7 +2423,63 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         let parts = String.split_on_char ' ' trimmed in
         let cmd = match parts with c :: _ -> c | [] -> "" in
         (match cmd with
-         | "/help" -> print_help ui ()
+         | "/help" ->
+           let rest =
+             if String.length trimmed > 5 then
+               String.trim (String.sub trimmed 5 (String.length trimmed - 5))
+             else ""
+           in
+           (if rest = "" then Par_code_ui.render_help_core ui
+            else if rest = "all" then Par_code_ui.render_help ui
+            else
+              let name =
+                if String.length rest > 0 && rest.[0] = '/' then rest else "/" ^ rest
+              in
+              match Par_code_ui.command_description name with
+              | Some desc ->
+                Par_code_ui.render_notice ui (Printf.sprintf "%s — %s" name desc)
+              | None ->
+                Par_code_ui.render_warning ui
+                  (Printf.sprintf "Unknown command help topic '%s'; try /help all" rest));
+           loop ()
+         | "/image" ->
+           let arg =
+             if String.length trimmed > 6 then
+               String.trim
+                 (String.sub trimmed 6 (String.length trimmed - 6))
+             else ""
+           in
+           let lower = String.lowercase_ascii arg in
+           if arg = "" then begin
+             if !pending_images = [] then
+               Par_code_ui.render_notice ui
+                 "/image PATH attaches PNG, JPEG, or WebP; /image clear removes queued images"
+             else begin
+               Par_code_ui.render_notice ui "Images queued for the next turn:";
+               List.iter
+                 (fun (image : Par_code_image.t) ->
+                    Par_code_ui.render_notice ui
+                      ("  " ^ Par_code_image.label image))
+                 !pending_images
+             end
+           end else if lower = "clear" then begin
+             pending_images := [];
+             Par_code_ui.render_notice ui "Queued images cleared"
+           end else begin
+             let protected_prefixes = protected_image_prefixes () in
+             match Par_code_image.load ~protected_prefixes arg with
+             | Error e ->
+               Par_code_ui.render_error ui ("[image] " ^ e)
+             | Ok image ->
+               (match Par_code_image.append_checked !pending_images image with
+                | Error e -> Par_code_ui.render_error ui ("[image] " ^ e)
+                | Ok images ->
+                  pending_images := images;
+                  Par_code_ui.render_success ui
+                    (Printf.sprintf "[image] queued %s (%d queued)"
+                       (Par_code_image.label image) (List.length images)))
+           end;
+           loop ()
          | "/model" ->
            let arg =
              if String.length trimmed > 6 then
@@ -2141,7 +2620,17 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 List.map
                   (fun (s : Par_code_session.session_info) ->
                      let id = String.sub s.id 0 (min 8 (String.length s.id)) in
-                     Printf.sprintf "%s  %s  %d events%s" id
+                     let title = s.title in
+                     let title =
+                       match String.trim title with
+                       | "" | "(unavailable)" | "(empty)" ->
+                         (match List.assoc_opt s.id tasks with
+                          | Some task when String.trim task <> "" ->
+                            Par_code_ui.thinking_title ~max_bytes:32 task
+                          | _ -> "(untitled)")
+                       | t -> Par_code_ui.thinking_title ~max_bytes:32 t
+                     in
+                     Printf.sprintf "%s  %s  %s  %d events%s" id title
                        (Par_code_session.format_age s.last_event_at)
                        s.event_count (snippet s.id))
                   sessions
@@ -2281,15 +2770,25 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              (match mem_db, !conv, !session_id with
               | Some t, Some c, Some sid ->
                 let pid = Par_code_memory.resolve_project_id () in
-                (* Manual /checkpoint is SYNCHRONOUS (v0.4.1 design): user
-                   explicitly asked, willing to wait for verification. Only
-                   the periodic path is async. *)
+                (* Manual /checkpoint is synchronous, but progress and the
+                   final outcome belong to the active TUI backend. *)
+                Par_code_ui.render_notice ui "[checkpoint] saving...";
                 (try
-                   Par_code_checkpoint.run_checkpoint ~rt t
-                     ~session_id:sid ~project_id:pid c ~turn_number:!turn_count
-                     ~extract:false
+                   match
+                     Par_code_checkpoint.run_checkpoint_result ~rt t
+                       ~session_id:sid ~project_id:pid c ~turn_number:!turn_count
+                       ~extract:false
+                   with
+                   | Ok (`Stored n) ->
+                     Par_code_ui.render_success ui
+                       (Printf.sprintf "[checkpoint stored at turn %d]" n)
+                   | Ok `Skipped ->
+                     Par_code_ui.render_notice ui "[checkpoint] nothing to save"
+                   | Error msg -> Par_code_ui.render_error ui msg
                  with exn ->
-                   Par_code_ui.render_error ui (Printf.sprintf "[checkpoint failed: %s]" (Printexc.to_string exn)))
+                   Par_code_ui.render_error ui
+                     (Printf.sprintf "[checkpoint failed: %s]"
+                        (Printexc.to_string exn)))
               | _ ->
                 Par_code_ui.render_warning ui "[checkpoint unavailable \xe2\x80\x94 need active session]");
             loop ()
@@ -2312,10 +2811,60 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 String.trim (String.sub trimmed 5 (String.length trimmed - 5))
               else ""
             in
-            let index = Option.value ~default:0 (Option.map (fun n -> Stdlib.max 0 n) (int_of_string_opt rest)) in
-            (match Par_code_snapshot.undo ~root:(Sys.getcwd ()) ~index with
-             | Ok msg -> Par_code_ui.render_success ui msg
-             | Error e -> Par_code_ui.render_error ui ("[undo] " ^ e));
+            let tokens = Par_code_shell.split_argv rest in
+            let parse_undo tokens =
+              match tokens with
+              | [] -> Some (0, None)
+              | [ n ] ->
+                (match int_of_string_opt n with
+                 | Some i -> Some (Stdlib.max 0 i, None)
+                 | None -> None)
+              | "file" :: path ->
+                if path = [] then None
+                else Some (0, Some (String.concat " " path))
+              | n :: "file" :: path ->
+                (match int_of_string_opt n with
+                 | Some i when path <> [] ->
+                   Some (Stdlib.max 0 i, Some (String.concat " " path))
+                 | _ -> None)
+              | _ -> None
+            in
+            (match parse_undo tokens with
+             | None ->
+               Par_code_ui.render_warning ui
+                 "usage: /undo [n] | /undo [n] file <path>"
+             | Some (index, None) ->
+               (match Par_code_snapshot.undo ~root:(Sys.getcwd ()) ~index with
+                | Ok msg -> Par_code_ui.render_success ui msg
+                | Error e -> Par_code_ui.render_error ui ("[undo] " ^ e))
+             | Some (index, Some path) ->
+               (match
+                  Par_code_workspace.admit_file
+                    (Runtime.workspace rt) path
+                with
+                | Error e ->
+                  Par_code_ui.render_error ui ("[undo] " ^ e)
+                | Ok full_path ->
+                  (match
+                     Par_code_snapshot.undo_file
+                       ~root:(Sys.getcwd ()) ~index ~path:full_path
+                   with
+                   | Error e ->
+                     Par_code_ui.render_error ui ("[undo file] " ^ e)
+                   | Ok (msg, changed) ->
+                     Par_code_ui.render_success ui msg;
+                     if changed <> [] then
+                       Par_code_ui.render_notice ui
+                         (Printf.sprintf
+                            "Changed at the target snapshot: %s%s"
+                            (String.concat ", "
+                               (List.filteri
+                                  (fun i _ -> i < 8)
+                                  changed))
+                            (if List.length changed > 8 then
+                               Printf.sprintf " (+%d more)"
+                                 (List.length changed - 8)
+                             else "")))));
             loop ()
           | "/snapshots" ->
             let entries =
@@ -2355,14 +2904,47 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   ~overhead_tokens:(request_overhead_tokens ()) c
               | None -> 0
             in
+            let cfg_now = current_config () in
+            let sid = match !session_id with Some s -> s | None -> "" in
+            let ledger =
+              if sid = "" then Par_code_cost.empty_snapshot
+              else Par_code_cost.current_snapshot ~session_id:sid
+            in
+            let ledger =
+              if ledger.responses = 0 && !cost.llm_calls > 0 then
+                { Par_code_cost.requests = !cost.llm_calls;
+                  responses = !cost.llm_calls;
+                  prompt_tokens = !cost.prompt_tokens;
+                  completion_tokens = !cost.completion_tokens;
+                  total_tokens = !cost.total_tokens }
+              else ledger
+            in
+            let warnings =
+              (match cfg_now.Par_code_config.session_warning_tokens with
+               | Some limit when limit > 0 && ledger.total_tokens >= limit ->
+                 [ Printf.sprintf
+                     "session token warning reached: %d / %d (warning only; no automatic stop)"
+                     ledger.total_tokens limit ]
+               | _ -> [])
+              @
+              (match cfg_now.Par_code_config.turn_warning_tokens with
+               | Some limit when limit > 0 && !last_turn_tokens >= limit ->
+                 [ Printf.sprintf
+                     "last turn token warning reached: %d / %d (warning only; no automatic stop)"
+                     !last_turn_tokens limit ]
+               | _ -> [])
+            in
             let summary : Par_code_ui.cost_summary = {
-              llm_calls = !cost.llm_calls;
-              prompt_tokens = !cost.prompt_tokens;
-              completion_tokens = !cost.completion_tokens;
-              total_tokens = !cost.total_tokens;
+              llm_calls = ledger.responses;
+              llm_requests = ledger.requests;
+              prompt_tokens = ledger.prompt_tokens;
+              completion_tokens = ledger.completion_tokens;
+              total_tokens = ledger.total_tokens;
+              foreground_tokens = !cost.total_tokens;
               context_tokens;
               turn_count = !turn_count;
               metrics;
+              warnings;
             } in
             Par_code_ui.render_cost ui summary
           | "/plan" ->
@@ -2427,11 +3009,14 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             if rest = "clear" then begin
               Par_code_goal.clear_goal ();
               Par_code_goal.clear_done_signal ();
+              goal_verify_approved := false;
               Par_code_ui.render_notice ui "[goal cleared]"
             end else if rest = "pause" then begin
               Par_code_goal.pause_goal ();
-              Par_code_ui.render_notice ui "[goal paused]"
+              Par_code_ui.render_notice ui
+                (Par_code_i18n.t "goal.set" ^ " paused")
             end else if rest = "resume" then begin
+              goal_verify_approved := false;
               if Par_code_goal.resume_goal () then
                 Par_code_ui.render_notice ui "[goal resumed — agent will continue next turn]"
               else
@@ -2446,9 +3031,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             else begin
               if !Par_code_mode.current = Plan then
                 ignore (Par_code_mode.switch Build);
+              goal_verify_approved := false;
               Par_code_goal.set_goal ~objective:rest ~max_steps:goal_max_steps ();
               Par_code_ui.render_success ui
-                (Printf.sprintf "Goal set: %s\nAgent will be evaluated by the judge after each turn. Use goal_done tool when you believe the goal is met." rest)
+                (Printf.sprintf "%s: %s\nAgent will be evaluated by the judge after each turn. Use goal_done tool when you believe the goal is met."
+                   (Par_code_i18n.t "goal.set") rest)
             end;
             loop ()
           | "/skills" ->
@@ -2786,8 +3373,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             let tools = Runtime.mcp_tool_descriptors rt in
             if !rows = [] then
               Par_code_ui.render_notice ui
-                "No MCP servers. Add \"mcp_servers\" to ~/.par/config.json (stdio \
-                 first: name, command, args, env) and restart par."
+             "No MCP servers. Add \"mcp_servers\" to ~/.par/config.json \
+              (README.md, \"MCP servers\", has copy-paste stdio and HTTP \
+              examples), then run /mcp reload."
             else begin
               Par_code_ui.render_notice ui
                 (Printf.sprintf "MCP servers (%d), tools (%d):" (!rows |> List.length)
@@ -2810,8 +3398,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    Par_code_ui.render_notice ui ("    tool: " ^ td.name))
                 tools;
               Par_code_ui.render_notice ui
-                "Config changes need a restart: the SDK binds MCP tools at \
-                 startup."
+                "Edit ~/.par/config.json, then run /mcp reload to apply changes."
             end
             end;
             loop ()
@@ -2836,7 +3423,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 | [] ->
                   Par_code_ui.render_notice ui
                     "No flows yet. Add .par/flows/<id>.json with a PAR \
-                     workflow_def."
+                     workflow_def; README.md \"Delegation and workflows\" has \
+                     a minimal copy-paste example."
                 | ids ->
                   Par_code_ui.render_notice ui "Flows:";
                   List.iter
@@ -3013,22 +3601,16 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                         (String.length trimmed - String.length cmd))
                  else ""
                in
-               if args = "" then
-                 Par_code_ui.render_notice ui
-                   (Printf.sprintf "usage: /%s <args> \xe2\x80\x94 %s"
-                      entry.Par_code_skills.descriptor.id
-                      entry.Par_code_skills.descriptor.description)
-               else
-                 (match Par_code_skills.read_body entry with
-                  | Error e ->
-                    Par_code_ui.render_error ui
-                      (Printf.sprintf "[skill %s] %s"
-                         entry.Par_code_skills.descriptor.id e)
-                  | Ok body ->
-                    ignore
-                      (execute_turn ~chained:false
-                         ~skills:[entry.Par_code_skills.descriptor.id]
-                         ~skill_appendix:body args)))
+               (match Par_code_skills.read_body entry with
+                | Error e ->
+                  Par_code_ui.render_error ui
+                    (Printf.sprintf "[skill %s] %s"
+                       entry.Par_code_skills.descriptor.id e)
+                | Ok body ->
+                  ignore
+                    (execute_turn ~chained:false
+                       ~skills:[entry.Par_code_skills.descriptor.id]
+                       ~skill_appendix:body args)))
           | _ ->
             Par_code_ui.render_error ui
               (Printf.sprintf "Unknown command: %s (try /help)" cmd)
@@ -3036,9 +3618,38 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
          loop ()
        end else begin
             (* Oracle R3(a): user turn may chain; prompt resumes after. *)
+            let remaining, dropped_images, warnings =
+              Par_code_image.extract_file_uris
+                ~protected_prefixes:(protected_image_prefixes ())
+                trimmed
+            in
+            List.iter
+              (fun warning ->
+                 Par_code_ui.render_warning ui ("[image] " ^ warning))
+              warnings;
+            if dropped_images <> [] then begin
+              let queued = ref !pending_images in
+              List.iter
+                (fun image ->
+                   match Par_code_image.append_checked !queued image with
+                   | Error e -> Par_code_ui.render_error ui ("[image] " ^ e)
+                   | Ok next -> queued := next)
+                dropped_images;
+              pending_images := !queued;
+              List.iter
+                (fun (image : Par_code_image.t) ->
+                   Par_code_ui.render_notice ui
+                     ("[image] queued " ^ Par_code_image.label image))
+                dropped_images
+            end;
+            let remaining =
+              if String.trim remaining = "" && !pending_images <> [] then
+                "Describe and analyze the attached image(s)."
+              else remaining
+            in
             (match
                with_progress (fun () ->
-                 execute_turn ~chained:false (expand_file_refs trimmed))
+                 execute_turn ~chained:false (expand_file_refs remaining))
              with
              | Par_code_chain.Chain_stop -> ()
              | Par_code_chain.Chain_continue next -> run_chain next);
@@ -3049,15 +3660,35 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      handled inside [Par_code_screen]; nothing is registered here any more. *)
   (match goal with
    | Some g when g <> "" ->
+     goal_verify_approved := false;
      Par_code_goal.set_goal ~objective:g ~max_steps:goal_max_steps ();
      Par_code_ui.render_success ui
-       (Printf.sprintf "Goal set: %s\nStarting autonomous chain \xe2\x80\x94 Ctrl+C pauses, second Ctrl+C exits." g);
+       (Printf.sprintf "%s: %s\n%s" (Par_code_i18n.t "goal.set") g
+          (Par_code_i18n.t "goal.starting"));
      run_chain g
    | _ -> ());
   loop ()
 
-let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~message =
+let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
+    ~message ~allow_edits ~images =
   let ui = Par_code_ui.create_backend () in
+  if allow_edits then begin
+    match Par_code_setup.env (), Par_code_setup.clock () with
+    | Some env, Some clock ->
+      (match
+         Par_code_snapshot.capture_eio ~env ~clock ~root:(Sys.getcwd ())
+           ~reason:"before one-shot edits" ()
+       with
+       | Ok (`Captured _) -> ()
+       | Ok (`Skipped msg) | Error msg ->
+         Par_code_ui.render_error ui
+           ("cannot create an undo snapshot; refusing one-shot edits: " ^ msg);
+         exit 1)
+    | _ ->
+      Par_code_ui.render_error ui
+        "cannot create an undo snapshot in this environment; refusing one-shot edits";
+      exit 1
+  end;
   let scope = Par_code_memory.resolve_project_id () in
   let memory_appendix = build_memory_appendix mem_db in
   let system_appendix =
@@ -3066,9 +3697,10 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) 
         build_instructions_appendix (); memory_appendix ]
   in
   let stream_cb, streamed_text = make_stream_cb ui in
-  (match Runtime.invoke rt
+  let content = Par_code_image.content_blocks ~text:message images in
+  (match Runtime.invoke_content rt
      ~agent_id:Par_code_setup.agent_id
-     ~message
+     ~content
      ~on_tool_event:(make_tool_event_callback ui ~rt ())
      ~on_chunk:(Some stream_cb)
      ~enable_handoff:true
@@ -3096,4 +3728,7 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) 
               (Printf.sprintf "[model returned no text%s]" reason))
        end;
       Par_code_ui.render_line ui Par_code_ui.empty;
+      let conv =
+        Par_code_image.sanitize_conversation ~images conv
+      in
       let _ = Runtime.save_conversation rt ~conversation:conv ~scope () in ())

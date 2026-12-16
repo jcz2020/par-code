@@ -64,6 +64,24 @@ let top_p_arg =
     info [ "top-p" ] ~docv:"FLOAT"
       ~doc:"Top-p sampling parameter (0.0-1.0)")
 
+let workspace_arg =
+  let open Cmdliner in
+  Arg.(value & opt (some string) None &
+    info [ "workspace" ] ~docv:"DIR"
+      ~doc:"Run the agent in DIR instead of the current working directory")
+
+let allow_edits_arg =
+  let open Cmdliner in
+  Arg.(value & flag &
+    info [ "allow-edits" ]
+      ~doc:"Allow file changes in one-shot mode after creating a pre-turn snapshot")
+
+let image_arg =
+  let open Cmdliner in
+  Arg.(value & opt_all string [] &
+    info [ "image" ] ~docv:"PATH"
+      ~doc:"Attach a PNG, JPEG, or WebP image (repeatable; 5 MiB each, 10 MiB per turn)")
+
 let no_parallel_tools =
   let open Cmdliner in
   Arg.(value & flag &
@@ -218,3 +236,14 @@ let session_id_arg =
   Arg.(required & pos 0 (some string) None &
     info [] ~docv:"ID"
       ~doc:"Session ID or unique prefix")
+
+let session_full_arg =
+  let open Cmdliner in
+  Arg.(value & flag &
+    info [ "full" ] ~doc:"Include full tool results and system messages")
+
+let session_output_arg =
+  let open Cmdliner in
+  Arg.(value & opt string "stdout" &
+    info [ "o"; "output" ] ~docv:"PATH"
+      ~doc:"Write exported Markdown to PATH (default: stdout)")

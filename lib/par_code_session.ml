@@ -5,6 +5,7 @@ type session_info = {
   event_count : int;
   first_event_at : float;
   last_event_at : float;
+  title : string;
 }
 
 let turn_count_key = "par_code_turn_count"
@@ -103,7 +104,8 @@ let list_sessions_from_db (raw_db : Sqlite3.db) ~(scope : string) ~(limit : int)
       let first_at = Sqlite3.column_double stmt 2 in
       let last_at = Sqlite3.column_double stmt 3 in
       results := { id = sid; event_count = cnt;
-                   first_event_at = first_at; last_event_at = last_at } :: !results;
+                   first_event_at = first_at; last_event_at = last_at;
+                   title = "(unavailable)" } :: !results;
       fetch ()
     | Sqlite3.Rc.DONE -> ()
     | _ -> ()
@@ -133,19 +135,6 @@ let replay_omitted (messages : Types.message list) : int =
        then n + 1
        else n)
     0 messages
-
-let list_sessions ~limit : (session_info list, string) result =
-  let limit = max 1 (min 200 limit) in
-  (* v0.5.5 P0 #2: PAR SDK's [Sqlite_persistence.load_sessions] filters by
-     [events.scope], but events don't carry scope in our pipeline (only
-     conversations do, via [Runtime.save_conversation ~scope ...]). JOIN
-     events with conversations to filter on the column that IS populated.
-     When PAR SDK plumbs scope through the event bus, this can revert to
-     the simpler [Sqlite_persistence.load_sessions]. *)
-  with_persistence (fun db ->
-    let scope = Par_code_memory.resolve_project_id () in
-    let raw_db = Sqlite_persistence.raw_sqlite3_db db in
-    Ok (list_sessions_from_db raw_db ~scope ~limit))
 
 let load (session_id : string) : (Types.conversation option, string) result =
   with_persistence (fun db ->
@@ -230,15 +219,145 @@ let truncate_utf8 (s : string) (max_bytes : int) : string =
     String.sub s 0 prefix_len
   end
 
+let checkpoint_title session_id =
+  with_persistence (fun db ->
+    let raw = Sqlite_persistence.raw_sqlite3_db db in
+    try
+      let stmt =
+        Sqlite3.prepare raw
+          "SELECT checkpoint_json FROM checkpoints WHERE session_id = ? \
+           ORDER BY created_at DESC LIMIT 1"
+      in
+      ignore (Sqlite3.bind_text stmt 1 session_id);
+      let result =
+        match Sqlite3.step stmt with
+        | Sqlite3.Rc.ROW ->
+          (match
+             Par_code_checkpoint.parse_checkpoint_response
+               (Sqlite3.column_text stmt 0)
+           with
+           | Some entry -> Par_code_checkpoint.summarize entry
+           | None -> "")
+        | _ -> ""
+      in
+      ignore (Sqlite3.finalize stmt);
+      Ok result
+    with _ -> Ok "")
+
 let resolve_title (session_id : string) : string =
   match load session_id with
   | Ok (Some conv) ->
     let result = first_user_text conv.Types.messages in
+    let result =
+      if result = "(no user message)" || result = "(empty)" then
+        match checkpoint_title session_id with
+        | Ok title when String.trim title <> "" -> String.trim title
+        | _ -> result
+      else result
+    in
     let max_len = 50 in
     let cut = truncate_utf8 result max_len in
     if String.length cut < String.length result then cut ^ "..."
     else result
   | _ -> "(unavailable)"
+
+let list_sessions ~limit : (session_info list, string) result =
+  let limit = max 1 (min 200 limit) in
+  (* v0.5.5 P0 #2: PAR SDK's [Sqlite_persistence.load_sessions] filters by
+     [events.scope], but events don't carry scope in our pipeline (only
+     conversations do, via [Runtime.save_conversation ~scope ...]). JOIN
+     events with conversations to filter on the column that IS populated.
+     When PAR SDK plumbs scope through the event bus, this can revert to
+     the simpler [Sqlite_persistence.load_sessions]. *)
+  match
+    with_persistence (fun db ->
+        let scope = Par_code_memory.resolve_project_id () in
+        let raw_db = Sqlite_persistence.raw_sqlite3_db db in
+        Ok (list_sessions_from_db raw_db ~scope ~limit))
+  with
+  | Error _ as e -> e
+  | Ok sessions ->
+    Ok
+      (List.map
+         (fun (s : session_info) -> { s with title = resolve_title s.id })
+         sessions)
+
+let role_label = function
+  | Types.System -> "System"
+  | Types.User -> "User"
+  | Types.Assistant -> "Assistant"
+  | Types.Tool -> "Tool"
+
+let clip ~full max_bytes text =
+  if full then text
+  else
+    let text = String.trim text in
+    let cut = truncate_utf8 text max_bytes in
+    if String.length cut < String.length text then cut ^ "..." else cut
+
+let render_content ~full blocks =
+  List.filter_map
+    (function
+      | Types.Text_block { text; _ } ->
+        let text = clip ~full 2000 text in
+        Some text
+      | Types.Image_block { media_type; _ } ->
+        Some (Printf.sprintf "[image %s]" media_type)
+      | Types.Tool_use_block { name; arguments; _ } ->
+        Some
+          (Printf.sprintf "[tool call] %s %s" name
+             (clip ~full 400 (Yojson.Safe.to_string arguments)))
+      | Types.Tool_result_block { content; _ } ->
+        Some (Printf.sprintf "[tool result] %s" (clip ~full 600 content))
+      | Types.Reasoning_block _ | Types.Redacted_reasoning_block _ -> None)
+    blocks
+
+let render_transcript ~session_id ~full (conv : Types.conversation) : string =
+  let title = first_user_text conv.messages in
+  let b = Buffer.create 2048 in
+  Buffer.add_string b (Printf.sprintf "Session %s\n" session_id);
+  Buffer.add_string b (Printf.sprintf "Title: %s\n\n" title);
+  List.iter
+    (fun (m : Types.message) ->
+       if full || m.role <> Types.System then begin
+         let blocks = render_content ~full m.content_blocks in
+         if blocks <> [] then begin
+           Buffer.add_string b
+             (Printf.sprintf "[%s]\n" (role_label m.role));
+           List.iter
+             (fun text ->
+                Buffer.add_string b text;
+                if text = "" || text.[String.length text - 1] <> '\n' then
+                  Buffer.add_char b '\n')
+             blocks;
+           Buffer.add_char b '\n'
+         end
+       end)
+    conv.messages;
+  Buffer.contents b |> String.trim |> fun s -> s ^ "\n"
+
+let export_markdown ~session_id ~full (conv : Types.conversation) : string =
+  let title = first_user_text conv.messages in
+  let b = Buffer.create 2048 in
+  Buffer.add_string b (Printf.sprintf "# Session %s\n\n" session_id);
+  Buffer.add_string b (Printf.sprintf "**Title:** %s\n\n" title);
+  List.iter
+    (fun (m : Types.message) ->
+       if full || m.role <> Types.System then begin
+         let blocks = render_content ~full m.content_blocks in
+         if blocks <> [] then begin
+           Buffer.add_string b (Printf.sprintf "## %s\n\n" (role_label m.role));
+           List.iter
+             (fun text ->
+                Buffer.add_string b text;
+                if text = "" || text.[String.length text - 1] <> '\n' then
+                  Buffer.add_char b '\n')
+             blocks;
+           Buffer.add_char b '\n'
+         end
+       end)
+    conv.messages;
+  Buffer.contents b
 
 let generate_uuid () =
   let seed = int_of_float (Unix.gettimeofday () *. 1000.0) in

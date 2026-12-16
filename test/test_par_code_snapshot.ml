@@ -4,12 +4,14 @@
    a shell command created or deleted, which a mock could not show. *)
 
 let rec rm_rf path =
-  if Sys.file_exists path then
-    if Sys.is_directory path then begin
+  try
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
       Sys.readdir path
       |> Array.iter (fun n -> rm_rf (Filename.concat path n));
       Unix.rmdir path
-    end else Sys.remove path
+    | _ -> Unix.unlink path
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> ()
 
 let write_file path content =
   let oc = open_out path in
@@ -96,6 +98,75 @@ let test_whole_home_guard () =
   Alcotest.(check bool) "a project inside home" false (is "/Users/zhu/code/app");
   Alcotest.(check bool) "a sibling of home" false (is "/Users/z")
 
+let test_changed_files_since () =
+  with_workspace (fun root ->
+      write_file (Filename.concat root "a.txt") "old";
+      (match Par_code_snapshot.capture ~root ~reason:"before" with
+       | Ok _ -> () | Error e -> Alcotest.failf "capture: %s" e);
+      let sha =
+        match Par_code_snapshot.list_entries ~root ~limit:1 () with
+        | e :: _ -> e.Par_code_snapshot.sha
+        | [] -> Alcotest.fail "snapshot missing"
+      in
+      write_file (Filename.concat root "a.txt") "new";
+      write_file (Filename.concat root "new.txt") "created";
+      match
+        Par_code_snapshot.changed_files_since ~root ~sha ()
+      with
+      | Error e -> Alcotest.failf "changed_files_since: %s" e
+      | Ok files ->
+        Alcotest.(check bool) "modified tracked file" true
+          (List.mem "a.txt" files);
+        Alcotest.(check bool) "untracked file" true
+          (List.mem "new.txt" files))
+
+let test_undo_file_restores_only_one () =
+  with_workspace (fun root ->
+      write_file (Filename.concat root "a.txt") "a-old";
+      write_file (Filename.concat root "b.txt") "b-old";
+      (match Par_code_snapshot.capture ~root ~reason:"before" with
+       | Ok _ -> () | Error e -> Alcotest.failf "capture: %s" e);
+      let sha =
+        match Par_code_snapshot.list_entries ~root ~limit:1 () with
+        | e :: _ -> e.Par_code_snapshot.sha
+        | [] -> Alcotest.fail "snapshot missing"
+      in
+      write_file (Filename.concat root "a.txt") "a-new";
+      write_file (Filename.concat root "b.txt") "b-new";
+      write_file (Filename.concat root "c.txt") "c-new";
+      (match
+         Par_code_snapshot.undo_file ~root ~index:0 ~path:"a.txt"
+       with
+       | Error e -> Alcotest.failf "undo_file: %s" e
+       | Ok (_, changed) ->
+         Alcotest.(check bool) "diff list includes b" true
+           (List.mem "b.txt" changed);
+         Alcotest.(check bool) "diff list includes c" true
+           (List.mem "c.txt" changed));
+      Alcotest.(check string) "a restored" "a-old"
+        (read_file (Filename.concat root "a.txt"));
+      Alcotest.(check string) "b untouched" "b-new"
+        (read_file (Filename.concat root "b.txt"));
+      Alcotest.(check string) "c untouched" "c-new"
+        (read_file (Filename.concat root "c.txt"));
+      ignore sha)
+
+let test_undo_file_rejects_unsafe_paths () =
+  with_workspace (fun root ->
+      write_file (Filename.concat root "a.txt") "old";
+      (match Par_code_snapshot.capture ~root ~reason:"before" with
+       | Ok _ -> () | Error e -> Alcotest.failf "capture: %s" e);
+      let bad path =
+        match Par_code_snapshot.undo_file ~root ~index:0 ~path with
+        | Error _ -> ()
+        | Ok _ -> Alcotest.fail ("unsafe path accepted: " ^ path)
+      in
+      bad "../outside.txt";
+      bad ".git/config";
+      let link = Filename.concat root "link.txt" in
+      Unix.symlink (Filename.concat root "a.txt") link;
+      bad "link.txt")
+
 let () =
   Alcotest.run "par_code_snapshot"
     [ "snapshots", [
@@ -104,5 +175,8 @@ let () =
         Alcotest.test_case "no change, no snapshot" `Quick test_no_changes_is_empty;
         Alcotest.test_case "ignored paths survive" `Quick test_ignored_paths_survive;
         Alcotest.test_case "whole home guard" `Quick test_whole_home_guard;
+        Alcotest.test_case "changed files since" `Quick test_changed_files_since;
+        Alcotest.test_case "single file undo" `Quick test_undo_file_restores_only_one;
+        Alcotest.test_case "single file unsafe paths" `Quick test_undo_file_rejects_unsafe_paths;
       ];
     ]

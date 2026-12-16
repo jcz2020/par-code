@@ -52,7 +52,8 @@ ensure_target_writable() {
     }
 }
 
-# detect_platform: uname -s/-m → linux-x64 | darwin-arm64. Falls through to source compile for others.
+# detect_platform: uname -s/-m → linux-{x64,arm64} | darwin-{x64,arm64}.
+# Falls through to source compile for other targets.
 PLATFORM=""
 detect_platform() {
     _os="$(uname -s | tr '[:upper:]' '[:lower:]')"
@@ -67,6 +68,7 @@ detect_platform() {
         darwin)
             case "$_arch" in
                 arm64|aarch64) PLATFORM="darwin-arm64" ;;
+                x86_64|amd64) PLATFORM="darwin-x64" ;;
             esac ;;
     esac
     if [ -n "$PLATFORM" ]; then

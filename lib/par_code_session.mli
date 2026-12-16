@@ -10,6 +10,7 @@ type session_info = {
   event_count : int;
   first_event_at : float;
   last_event_at : float;
+  title : string;
 }
 
 val format_age : float -> string
@@ -29,7 +30,8 @@ val migrate_legacy_scopes : Sqlite3.db -> unit
 
 val list_sessions_from_db : Sqlite3.db -> scope:string -> limit:int -> session_info list
 (** List sessions from an already-open database, newest first. Starts from
-    [conversations] so a forked session with no events still appears. *)
+    [conversations] so a forked session with no events still appears. Title is
+    populated by {!list_sessions}; raw callers get a placeholder. *)
 
 val list_sessions : limit:int -> (session_info list, string) result
 (** List sessions for the current project, newest first.
@@ -61,6 +63,15 @@ val truncate_utf8 : string -> int -> string
 val resolve_title : string -> string
 (** Extract the first user message from a session as its display title.
     Returns "(unavailable)" if the session cannot be loaded. *)
+
+val render_transcript :
+  session_id:string -> full:bool -> Par.Types.conversation -> string
+(** Render a saved conversation as readable text. [full=false] keeps compact
+    tool results; [full=true] includes full tool results and system messages. *)
+
+val export_markdown :
+  session_id:string -> full:bool -> Par.Types.conversation -> string
+(** Render a saved conversation as Markdown for shell export. *)
 
 val fork : string -> (string, string) result
 (** Fork a session: copy its conversation to a new session ID.

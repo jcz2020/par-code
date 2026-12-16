@@ -241,6 +241,15 @@ val set_command_hook : t -> (string -> bool) option -> unit
 (** v0.18.12: handle a slash command typed during a turn immediately. The hook
     returns true when it ran the command; false leaves it for the idle reader. *)
 
+val ask_multi_select :
+  t ->
+  title:string ->
+  items:(string * (string * Par_code_ui.style) list) list ->
+  (bool list * string) option
+(** Edit-review multi-select modal. Space toggles the current item, arrows or
+    j/k move, A selects all, N selects none, y accepts, s accepts and allows
+    later edits this session, while Enter/Esc/n deny. *)
+
 val set_turn_active : t -> bool -> unit
 (** v0.15.6: mark a turn as running. While it is, the input line stays
     editable and Enter queues the line instead of submitting to the REPL

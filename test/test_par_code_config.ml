@@ -1044,11 +1044,15 @@ let test_model_cache_roundtrip () =
            ~name:"alpha" ~base:(Some "http://alpha/v1")))
 
 let test_model_choices_merge () =
-  Alcotest.(check (list string)) "current first + dedupe"
-    [ "beta-style"; "alpha"; "fallback" ]
+  Alcotest.(check (list string)) "provider first + dedupe"
+    [ "alpha"; "beta-style"; "fallback"; "current-only" ]
     (Par_code_connect.merge_model_choices
        ~fetched:[ "alpha"; "beta-style"; "alpha" ]
-       ~fallback:[ "fallback" ] ~current:"beta-style")
+       ~fallback:[ "fallback"; "alpha" ] ~current:"current-only");
+  Alcotest.(check (list string)) "empty fetch falls back cleanly"
+    [ "current"; "fallback" ]
+    (Par_code_connect.merge_model_choices
+       ~fetched:[] ~fallback:[ "fallback"; "current" ] ~current:"current")
 
 let test_connect_choices () =
   let choices = Par_code_connect.provider_choices () in
@@ -1060,6 +1064,130 @@ let test_connect_choices () =
     (Par_code_connect.parse_choice ~count "999" = `Name "999");
   Alcotest.(check bool) "name is trimmed" true
     (Par_code_connect.parse_choice ~count " groq " = `Name "groq")
+
+let test_local_model_discovery_helpers () =
+  let candidates = Par_code_connect.local_endpoints () in
+  Alcotest.(check bool) "loopback endpoints exist" true
+    (List.length candidates >= 1);
+  List.iter
+    (fun (c : Par_code_embedding.candidate) ->
+       Alcotest.(check bool) ("loopback " ^ c.base_url) true
+         (Par_code_embedding.is_loopback_url c.base_url))
+    candidates;
+  let candidate =
+    { Par_code_embedding.base_url = "http://127.0.0.1:1234/v1";
+      label = "LM Studio"; kind = Par_code_embedding.Lm_studio }
+  in
+  let p =
+    Par_code_connect.local_profile candidate ~models:[ "qwen" ] ~model:"qwen"
+  in
+  Alcotest.(check string) "local profile name" "lm-studio" p.name;
+  Alcotest.(check string) "local profile base"
+    "http://127.0.0.1:1234/v1"
+    (Option.value p.api_base ~default:"");
+  Alcotest.(check string) "local profile keyless" "" p.api_key
+
+let test_cloud_provider_order () =
+  let getenv = function
+    | "OPENROUTER_API_KEY" -> Some "present"
+    | _ -> None
+  in
+  let primary, advanced = Par_code_connect.cloud_choices ~getenv () in
+  Alcotest.(check bool) "has cloud choices" true (List.length primary >= 4);
+  Alcotest.(check string) "environment key first" "openrouter"
+    (List.hd primary).Par_code_providers.id;
+  let primary_ids =
+    List.map (fun (p : Par_code_providers.preset) -> p.id) primary
+  in
+  Alcotest.(check bool) "ollama moved to local" false
+    (List.mem "ollama" primary_ids);
+  List.iter
+    (fun (p : Par_code_providers.preset) ->
+       Alcotest.(check bool) ("advanced excludes " ^ p.id) false
+         (List.exists
+            (fun (q : Par_code_providers.preset) -> q.id = p.id)
+            primary))
+    advanced
+
+let sample_profile ~name ~base =
+  { Par_code_providers.name = name;
+    api = Par_code_providers.Openai;
+    api_base = Some base;
+    api_key = "key";
+    models = [ "m" ];
+    model = "m";
+    headers = [];
+    session_header = None }
+
+let test_memory_consent_defaults_and_inheritance () =
+  let remote =
+    sample_profile ~name:"remote-test" ~base:"https://example.invalid/v1"
+  in
+  let cfg =
+    Par_code_connect.upsert_profile_with_consent default remote
+  in
+  Alcotest.(check bool) "remote defaults off" false
+    (Par_code_config.memory_allowed_for_profile cfg remote);
+  let local =
+    sample_profile ~name:"local-test" ~base:"http://127.0.0.1:1234/v1"
+  in
+  let cfg =
+    Par_code_connect.upsert_profile_with_consent cfg local
+  in
+  Alcotest.(check bool) "loopback defaults on" true
+    (Par_code_config.memory_allowed_for_profile cfg local);
+  let allowed = Par_code_config.set_memory_consent cfg remote true in
+  let remote_same_endpoint =
+    { remote with model = "m2" }
+  in
+  let inherited =
+    Par_code_connect.upsert_profile_with_consent allowed remote_same_endpoint
+  in
+  Alcotest.(check bool) "same endpoint keeps consent" true
+    (Par_code_config.memory_allowed_for_profile inherited remote_same_endpoint);
+  let remote_new_endpoint =
+    { remote with api_base = Some "https://other.invalid/v1" }
+  in
+  let changed =
+    Par_code_connect.upsert_profile_with_consent inherited remote_new_endpoint
+  in
+  Alcotest.(check bool) "new endpoint asks again" false
+    (Par_code_config.memory_allowed_for_profile changed remote_new_endpoint)
+
+let test_config_errors_name_file_and_field () =
+  (match
+     of_json (Yojson.Safe.from_string {|{"language":"fr"}|})
+   with
+   | Error msg ->
+     Alcotest.(check bool) "language field named" true
+       (string_contains msg "language")
+   | Ok _ -> Alcotest.fail "invalid language must fail");
+  (match
+     of_json
+       (Yojson.Safe.from_string
+          {|{"mcp_servers":[{"type":"stdio","name":"x"}]}|})
+   with
+   | Error msg ->
+     Alcotest.(check bool) "mcp index named" true
+       (string_contains msg "mcp_servers[0]")
+   | Ok _ -> Alcotest.fail "invalid MCP entry must fail");
+  with_temp_home (fun () ->
+      let dir = config_dir () in
+      if not (Sys.file_exists dir) then Unix.mkdir dir 0o700;
+      let path = config_path () in
+      let oc = open_out path in
+      output_string oc {|{"language":"not-a-language"}|};
+      close_out oc;
+      (match load () with
+       | Some _ -> Alcotest.fail "invalid config file must not load"
+       | None ->
+         (match last_error () with
+          | Some msg ->
+            Alcotest.(check bool) "file path included" true
+              (string_contains msg path);
+            Alcotest.(check bool) "field included" true
+              (string_contains msg "language")
+          | None -> Alcotest.fail "load error should be recorded")))
 
 let () =
   Alcotest.run "par_code_config"
@@ -1183,5 +1311,9 @@ let () =
         Alcotest.test_case "model_cache"               `Quick test_model_cache_roundtrip;
         Alcotest.test_case "model_choices_merge"       `Quick test_model_choices_merge;
         Alcotest.test_case "choices"                   `Quick test_connect_choices;
+        Alcotest.test_case "local helpers"             `Quick test_local_model_discovery_helpers;
+        Alcotest.test_case "cloud ordering"            `Quick test_cloud_provider_order;
+        Alcotest.test_case "memory consent"            `Quick test_memory_consent_defaults_and_inheritance;
+        Alcotest.test_case "config errors"             `Quick test_config_errors_name_file_and_field;
       ];
     ]
