@@ -10,8 +10,10 @@ let string_contains s sub =
   len_sub = 0 || search 0
 
 let rec rm_rf path =
-  if Sys.file_exists path then
-    if Sys.is_directory path then begin
+  match Unix.lstat path with
+  | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+  | st ->
+    if st.Unix.st_kind = Unix.S_DIR then begin
       Array.iter (fun e -> rm_rf (Filename.concat path e)) (Sys.readdir path);
       Unix.rmdir path
     end else Sys.remove path
