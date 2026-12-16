@@ -206,43 +206,71 @@ let make_llm_service (tag : Par_code_config.provider_tag) api_key api_base
        (* As above: the provider's own service carries list_models. *)
        Anthropic_provider.to_llm_service t)
 
-let make_embedding_service (tag : Par_code_config.provider_tag) api_key api_base
-    ?embedding_base_url ?embedding_model ?session_header
-    (net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t) =
+let disabled_embedding_service () : Types.embedding_service =
+  { embed_fn = (fun _msgs -> Error Types.Embedding_unsupported);
+    close_fn = (fun () -> ()) }
+
+(* #71: embedding support is optional memory infrastructure. Creating the
+   client must never exit the process or block chat startup; callers get an
+   error string and fall back to keyword-only memory search. *)
+let make_embedding_service_result (tag : Par_code_config.provider_tag)
+    api_key api_base ?embedding_base_url ?embedding_model ?session_header
+    (net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t) :
+    (Types.embedding_service, string) result =
   let open Types in
   let net_gen = (net :> [ `Generic ] Eio.Net.ty Eio.Net.t) in
-  match tag with
-  | `Anthropic ->
-    { embed_fn = (fun _msgs -> Error Embedding_unsupported);
-      close_fn = ignore }
-  | `Custom _ ->
-    ui_render_error "Error: custom provider embeddings not supported";
-    exit 1
-  | (`Openai | `Ollama) as t ->
-    let base_url =
-      match embedding_base_url with
-      | Some u -> Some u
-      | None -> match t with `Ollama -> Some "http://localhost:11434/v1" | _ -> api_base
-    in
-    let cfg = Openai { api_key; base_url; organization = None;
-                       embedding_model; prompt_cache_key = None } in
-    (match Openai_provider.create cfg with
-     | Error e ->
-       ui_render_error (Printf.sprintf "Error creating embedding provider: %s" (error_to_string e));
-       exit 1
-     | Ok t ->
-       Openai_provider.set_network t net_gen;
-       let session_id =
-         Printf.sprintf "par-embed-%d-%d" (Unix.getpid ())
-           (int_of_float (Unix.gettimeofday () *. 1000.))
+  match embedding_model with
+  | None -> Error "no embedding model configured"
+  | Some model when String.trim model = "" -> Error "no embedding model configured"
+  | Some model ->
+    (match tag with
+     | `Anthropic ->
+       Error "the active Anthropic profile has no embeddings endpoint"
+     | `Custom _ ->
+       Error "custom provider embeddings are not supported"
+     | (`Openai | `Ollama) as t ->
+       let base_url =
+         match embedding_base_url with
+         | Some u when String.trim u <> "" -> String.trim u
+         | _ ->
+           (match t, api_base with
+            | `Ollama, _ -> "http://localhost:11434/v1"
+            | `Openai, Some b when String.trim b <> "" -> String.trim b
+            | `Openai, _ -> "")
        in
-       let call f =
-         match session_header with
-         | Some name -> Par.Http_headers.with_headers [ (name, session_id) ] f
-         | None -> f ()
-       in
-       { embed_fn = (fun msgs -> call (fun () -> Openai_provider.embed t msgs));
-         close_fn = (fun () -> Openai_provider.close t) })
+       if base_url = "" then Error "embedding API base URL is empty"
+       else begin
+         (* PAR's Openai provider rejects an empty key. Local embedding
+            endpoints often ignore Authorization; if they reject it, PAR's
+            hybrid search falls back to FTS at query time. *)
+         let key =
+           match String.trim api_key with
+           | "" -> "par-no-key"
+           | k -> k
+         in
+         let cfg =
+           Openai { api_key = key; base_url = Some base_url;
+                    organization = None; embedding_model = Some model;
+                    prompt_cache_key = None }
+         in
+         match Openai_provider.create cfg with
+         | Error e -> Error (error_to_string e)
+         | Ok client ->
+           Openai_provider.set_network client net_gen;
+           let session_id =
+             Printf.sprintf "par-embed-%d-%d" (Unix.getpid ())
+               (int_of_float (Unix.gettimeofday () *. 1000.))
+           in
+           let call f =
+             match session_header with
+             | Some name ->
+               Par.Http_headers.with_headers [ (name, session_id) ] f
+             | None -> f ()
+           in
+           Ok
+             { embed_fn = (fun msgs -> call (fun () -> Openai_provider.embed client msgs));
+               close_fn = (fun () -> Openai_provider.close client) }
+       end)
 
 let make_runtime_config (cfg : Par_code_config.config) =
   { Types.
@@ -382,14 +410,32 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   let active_ref = ref active_profile.name in
   let llm =
     Par_code_providers.make_llm_service ~active:active_ref ~profiles net in
+  let embedding_service =
+    match cfg.Par_code_config.embedding_model with
+    | Some m when String.trim m <> "" ->
+      (match
+         make_embedding_service_result provider_tag
+           (Par_code_providers.effective_api_key active_profile)
+           active_profile.api_base
+           ?embedding_base_url:cfg.Par_code_config.embedding_base_url
+           ?embedding_model:cfg.Par_code_config.embedding_model
+           ?session_header:active_profile.session_header
+           net
+       with
+       | Ok service -> Some service
+       | Error msg ->
+         ui_render_warning
+           (Printf.sprintf
+              "Warning: semantic memory embeddings disabled (%s); using keyword memory search."
+              msg);
+         None)
+    | _ -> None
+  in
   let embeddings =
-    make_embedding_service provider_tag
-      (Par_code_providers.effective_api_key active_profile)
-      active_profile.api_base
-      ?embedding_base_url:cfg.Par_code_config.embedding_base_url
-      ?embedding_model:cfg.Par_code_config.embedding_model
-      ?session_header:active_profile.session_header
-      net in
+    match embedding_service with
+    | Some service -> service
+    | None -> disabled_embedding_service ()
+  in
   (* v0.11.0: the MCP HTTP transport borrows Http_timeout's module-level clock,
      which the SDK only sets while building a provider HTTP client. Set it here
      so HTTP MCP servers work regardless of provider/order (par#36). *)
@@ -407,12 +453,11 @@ let setup_runtime (cfg : Par_code_config.config) ~f =
   | Ok rt ->
     (* Open the memory database for project memory (v0.3.0). *)
     let memory_embedding_fn : Par_memory.Memory_service.embedding_fn option =
-      match provider_tag, cfg.Par_code_config.embedding_model with
-      | `Anthropic, _ | _, None -> None
-      | _, Some model when String.trim model = "" -> None
-      | _ ->
+      match embedding_service with
+      | None -> None
+      | Some service ->
         Some (fun texts ->
-          match embeddings.Types.embed_fn texts with
+          match service.Types.embed_fn texts with
           | Ok vecs -> Ok vecs
           | Error e -> Error (error_to_string e))
     in

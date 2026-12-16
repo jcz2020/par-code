@@ -317,9 +317,15 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
     match Hashtbl.find_opt clients key with
     | Some svc -> svc
     | None ->
-      let base_url = Some base in
       let api_key = effective_api_key p in
-      let custom = p.headers <> [] || Option.is_some p.session_header in
+      (* #71: PAR's Openai provider rejects an empty api_key, but local
+         OpenAI-compatible servers legitimately need no auth. Route keyless
+         OpenAI/Ollama profiles through the Custom provider with no
+         Authorization header instead of returning an error service. *)
+      let keyless_openai = api_key = "" && p.api <> Anthropic in
+      let custom =
+        p.headers <> [] || Option.is_some p.session_header || keyless_openai
+      in
       let svc =
         if custom then begin
           let request_format =
@@ -366,7 +372,7 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
           match p.api with
           | Openai | Ollama ->
             let cfg = Types.Openai {
-                api_key; base_url; organization = None;
+                api_key; base_url = Some base; organization = None;
                 embedding_model = None; prompt_cache_key = None } in
             (match Openai_provider.create cfg with
              | Error e -> error_service (Types.string_of_error_category e)
@@ -374,7 +380,7 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
                Openai_provider.set_network t net;
                Openai_provider.to_llm_service t)
           | Anthropic ->
-            let cfg = Types.Anthropic { api_key; base_url } in
+            let cfg = Types.Anthropic { api_key; base_url = Some base } in
             (match Anthropic_provider.create cfg with
              | Error e -> error_service (Types.string_of_error_category e)
              | Ok t ->
