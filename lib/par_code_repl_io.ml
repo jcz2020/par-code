@@ -176,6 +176,18 @@ let build_memory_appendix (mem_db : Par_code_memory.t option) =
     if index = "" then None else Some ("\n\n## Project Memory\n\n" ^ index)
   | None -> None
 
+(* #79: user/project instruction files are read every turn so edits to
+   AGENTS.md / CLAUDE.md take effect without restarting the session. *)
+let build_instructions_appendix () =
+  let project_root = Par_code_memory.resolve_project_id () in
+  let config_dir = Par_code_config.config_dir () in
+  Par_code_instructions.render ~project_root ~config_dir ()
+
+let join_appendices (parts : string option list) : string option =
+  match List.filter_map Fun.id parts with
+  | [] -> None
+  | pieces -> Some (String.concat "\n\n" pieces)
+
 (* ── Session cost tracking ──────────────────────────────────────────────── *)
 
 type cost_state = {

@@ -1300,15 +1300,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                     "\n\n## Active Goal\n\nYou are working toward this goal: %s\n\nWork toward this goal. When you believe it is complete, call the goal_done tool with a summary of what you accomplished." g.Par_code_goal.objective)
                 | _ -> None
               in
-              let combined_appendix = match memory_appendix, plan_appendix, goal_appendix with
-                | None, None, None -> None
-                | Some m, None, None -> Some m
-                | None, Some p, None -> Some p
-                | None, None, Some g -> Some g
-                | Some m, Some p, None -> Some (m ^ p)
-                | Some m, None, Some g -> Some (m ^ g)
-                | None, Some p, Some g -> Some (p ^ g)
-                | Some m, Some p, Some g -> Some (m ^ p ^ g)
+              let combined_appendix =
+                join_appendices
+                  [ build_instructions_appendix (); memory_appendix;
+                    plan_appendix; goal_appendix ]
               in
                let turn_appendix =
                  let rest =
@@ -2135,7 +2130,17 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 "[verbosity] usage: /verbosity [minimal|normal|high]"
             | Some v -> apply_verbosity_now v);
            loop ()
-         | "/health" -> format_health ui (Runtime.health rt)
+         | "/health" ->
+           format_health ui (Runtime.health rt);
+           let project_root = Par_code_memory.resolve_project_id () in
+           let config_dir = Par_code_config.config_dir () in
+           let paths =
+             Par_code_instructions.loaded_paths ~project_root ~config_dir ()
+           in
+           Par_code_ui.render_notice ui
+             (match paths with
+              | [] -> "  Instructions: none"
+              | _ -> "  Instructions: " ^ String.concat ", " paths)
          | "/reset" -> conv := None; Par_code_ui.render_notice ui "[conversation reset]"
            | "/checkpoint" ->
              (match mem_db, !conv, !session_id with
@@ -2918,6 +2923,11 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) 
   let ui = Par_code_ui.create_backend () in
   let scope = Par_code_memory.resolve_project_id () in
   let memory_appendix = build_memory_appendix mem_db in
+  let system_appendix =
+    join_appendices
+      [ Some Par_code_setup.bash_tool_contract;
+        build_instructions_appendix (); memory_appendix ]
+  in
   let stream_cb, streamed_text = make_stream_cb ui in
   (match Runtime.invoke rt
      ~agent_id:Par_code_setup.agent_id
@@ -2925,11 +2935,7 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) 
      ~on_tool_event:(make_tool_event_callback ui ~rt ())
      ~on_chunk:(Some stream_cb)
      ~enable_handoff:true
-     ?system_prompt_appendix:
-       (Some
-          (match memory_appendix with
-           | Some m -> Par_code_setup.bash_tool_contract ^ "\n\n" ^ m
-           | None -> Par_code_setup.bash_tool_contract))
+     ?system_prompt_appendix:system_appendix
      ~durable:true
      () with
    | Error (e, _) ->
