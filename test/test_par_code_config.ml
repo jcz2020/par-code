@@ -962,6 +962,73 @@ let test_validate_connect_profile () =
              { base_profile with model = ""; api_base = Some "https://example.test/v1" } with
      | Error _ -> true | Ok () -> false)
 
+let with_env_unset name f =
+  let old = Sys.getenv_opt name in
+  Unix.putenv name "";
+  Fun.protect
+    ~finally:(fun () ->
+      match old with
+      | Some v -> Unix.putenv name v
+      | None -> Unix.putenv name "")
+    f
+
+let test_validate_connect_key () =
+  let base_profile =
+    { Par_code_providers.name = "custom";
+      api = Par_code_providers.Openai;
+      api_base = Some "http://127.0.0.1:1234/v1";
+      api_key = "";
+      models = [ "m" ];
+      model = "m";
+      headers = [];
+      session_header = None }
+  in
+  (match Par_code_providers.find_preset "openai" with
+   | None -> Alcotest.fail "openai preset missing"
+   | Some preset ->
+     with_env_unset "OPENAI_API_KEY" (fun () ->
+         Alcotest.(check bool) "openai default base requires key" true
+           (match
+              Par_code_connect.validate_profile
+                { base_profile with
+                  Par_code_providers.name = "openai";
+                  api_base = Some preset.Par_code_providers.api_base }
+            with
+            | Error msg ->
+              string_contains msg "needs an API key"
+              && string_contains msg "OPENAI_API_KEY"
+            | Ok () -> false);
+         Alcotest.(check bool) "openai custom local base may be keyless" true
+           (match
+              Par_code_connect.validate_profile
+                { base_profile with Par_code_providers.name = "openai" }
+            with
+            | Ok () -> true | Error _ -> false);
+         Unix.putenv "OPENAI_API_KEY" "env-provided-key";
+         Alcotest.(check bool) "openai with env key is valid" true
+           (match
+              Par_code_connect.validate_profile
+                { base_profile with
+                  Par_code_providers.name = "openai";
+                  api_base = Some preset.Par_code_providers.api_base }
+            with
+            | Ok () -> true | Error _ -> false)));
+  Alcotest.(check bool) "custom keyless profile is valid" true
+    (match Par_code_connect.validate_profile base_profile with
+     | Ok () -> true | Error _ -> false);
+  (match Par_code_providers.find_preset "ollama" with
+   | Some preset ->
+     Alcotest.(check bool) "ollama blank key is valid" true
+       (match
+          Par_code_connect.validate_profile
+            { base_profile with
+              Par_code_providers.name = "ollama";
+              api = Par_code_providers.Ollama;
+              api_base = Some preset.Par_code_providers.api_base }
+        with
+        | Ok () -> true | Error _ -> false)
+   | None -> ())
+
 let test_model_cache_roundtrip () =
   with_temp_home (fun () ->
       Par_code_model_cache.update ~name:"alpha"
@@ -1112,6 +1179,7 @@ let () =
         Alcotest.test_case "go_session_from_base"      `Quick test_go_session_from_base;
         Alcotest.test_case "go_session_existing"       `Quick test_go_session_from_existing_base;
         Alcotest.test_case "validate_profile"          `Quick test_validate_connect_profile;
+        Alcotest.test_case "validate_connect_key"      `Quick test_validate_connect_key;
         Alcotest.test_case "model_cache"               `Quick test_model_cache_roundtrip;
         Alcotest.test_case "model_choices_merge"       `Quick test_model_choices_merge;
         Alcotest.test_case "choices"                   `Quick test_connect_choices;

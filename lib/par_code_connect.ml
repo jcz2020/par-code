@@ -86,6 +86,29 @@ let validate_base (p : Par_code_providers.profile) : (unit, string) result =
 (* One place for the CLI and TUI rules: a profile must name a model, and a
    custom/unknown endpoint must name its API base instead of silently falling
    back to OpenAI's default. *)
+let validate_key (p : Par_code_providers.profile) : (unit, string) result =
+  match Par_code_providers.find_preset p.Par_code_providers.name with
+  | Some preset ->
+    (match preset.Par_code_providers.key_env with
+     | Some env ->
+       let base_is_custom =
+         match p.Par_code_providers.api_base with
+         | Some b ->
+           let b = String.trim b in
+           b <> "" && b <> String.trim preset.Par_code_providers.api_base
+         | None -> false
+       in
+       if (not base_is_custom)
+          && String.trim (Par_code_providers.effective_api_key p) = ""
+       then
+         Error
+           (Printf.sprintf
+              "%s needs an API key; enter one or set %s (use the custom preset for a keyless local endpoint)"
+              p.Par_code_providers.name env)
+       else Ok ()
+     | None -> Ok ())
+  | None -> Ok ()
+
 let validate_profile (p : Par_code_providers.profile) : (unit, string) result =
   if String.trim p.Par_code_providers.model = "" then
     Error
@@ -93,7 +116,9 @@ let validate_profile (p : Par_code_providers.profile) : (unit, string) result =
          "%s needs a model; choose one with `/model %s/<model>`"
          p.name p.name)
   else
-    validate_base p
+    match validate_base p with
+    | Error e -> Error e
+    | Ok () -> validate_key p
 
 let dedupe_models (models : string list) : string list =
   let rec go seen = function

@@ -7,8 +7,10 @@ val needs_explicit_base : string -> bool
     carry a user-supplied API base instead of falling back to a built-in one. *)
 
 val validate_profile : Par_code_providers.profile -> (unit, string) result
-(** Shared CLI/TUI rule: a model is required, and a custom/unknown provider
-    requires an explicit API base. *)
+(** Shared CLI/TUI rule: a model is required, a custom/unknown provider
+    requires an explicit API base, and a known preset with a default endpoint
+    requires its API key (entered or via the preset's env var); explicit
+    non-default bases may stay keyless for local servers. *)
 
 val validate_base : Par_code_providers.profile -> (unit, string) result
 (** The API-base half of the rule, usable before a model has been selected
