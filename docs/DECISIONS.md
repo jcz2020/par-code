@@ -4232,3 +4232,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `dune-project`、CI/release/Docker pin、`lib/par_code_setup.ml`、`lib/par_code_recovery.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_screen.ml|.mli`、相关测试与文档。无 DB/config schema 变更；旧 `list_orphaned_invokes` 保持兼容但宿主不再使用。
 
 **回退方式**: 把 PAR pin 和恢复调用回退到 v0.20.0 版本；checkpoint 数据无需迁移。宿主需恢复 persistence-service discard 和旧 warning 路径，Restore only/keep-on-cancel 随之不可用。
+
+## [2026-12-16] v0.20.3 普通用户评估：问题入账并分流 issue
+
+**Tag**: Record / Audit
+
+**变更前**: 2026-12-16 的 v0.20.3 普通用户视角评估发现宿主与 PAR 上游缺陷，只存在于会话报告，没有仓库记录和 GitHub 讨论入口。
+
+**变更后**: 新增 `docs/v0.20.3-ordinary-user-audit.md` 完整记录评估基线、功能/体验缺陷、已验证项、未覆盖范围与 embedding 定位；宿主缺陷提交 par-code #70-#82，上游缺陷提交 PAR #51（流式 EOF 误判成功）与 #52（find/grep 忽略 .gitignore）；现有 #69 只覆盖 MCP 重启提示，本轮文档/配置缺口另立 #81。本轮只记录与立项，不修改代码。
+
+**原因**: 把评估结论变成可追踪的仓库记录与 issue；宿主问题留在 par-code，PAR 上游根因按项目边界只报缺陷，不在宿主绕开或自建替代实现。
+
+**影响范围**: `docs/v0.20.3-ordinary-user-audit.md`（新）、`docs/DECISIONS.md`；无代码、依赖、配置或数据库变更；工作区记录尚未提交。
+
+**回退方式**: 删除新增文档与本节记录即可；已提交的外部 issue 保留为跟踪记录，不随代码回退。
