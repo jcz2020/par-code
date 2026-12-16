@@ -4253,13 +4253,13 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 
 **变更前**: 配置 `api_key: ""` 指向无需鉴权的 OpenAI 兼容本地端点时，`par ask` 在启动阶段报 `Error creating embedding provider: Invalid input: api_key must not be empty` 并退出 1；即使未配置 `embedding_model` 也无条件创建 embedding 服务。OpenAI 兼容 profile 的空 key 会被当作空 Bearer 发送。
 
-**变更后**: `Par_code_providers.make_llm_service` 对空 key 的 OpenAI 兼容 profile 改走 PAR `Custom` transport（不发送 `Authorization` 头，显式 headers/session_header 仍保留）；Ollama 继续用 `ollama` 占位 key 走 Openai 客户端；`Par_code_setup` 的 `make_embedding_service_result` 改为返回 result，`embedding_model` 未配置或创建失败时使用 `disabled_embedding_service`，内存层拿不到 embedding_fn 时只做关键词检索。配置了 embedding 但失败时打印 warning 并继续启动。
+**变更后**: `Par_code_providers.make_llm_service` 对空 key 的 OpenAI 兼容 profile 改走 PAR `Custom` transport（不发送 `Authorization` 头，显式 headers/session_header 仍保留）；Ollama 继续用 `ollama` 占位 key 走 Openai 客户端；`Par_code_connect.validate_profile` 对使用默认端点的已知预设要求 key（输入或预设环境变量），缺失时在保存前报出 provider 与 env var 名称，非默认本地 base 和 `custom` 仍可空 key；`Par_code_setup` 的 `make_embedding_service_result` 改为返回 result，`embedding_model` 未配置或创建失败时使用 `disabled_embedding_service`，内存层拿不到 embedding_fn 时只做关键词检索。配置了 embedding 但失败时打印 warning 并继续启动。
 
 **原因**: 本地模型端点通常不鉴权，聊天启动不应依赖 embedding；语义记忆是增强项，缺 key 或端点不支持时降级为 FTS/子串检索而不是阻断主流程。
 
-**影响范围**: `lib/par_code_providers.ml`、`lib/par_code_setup.ml`、`test/integration/lib/openai_mock.py`、`test/integration/cli/keyless_provider_test.sh`、`test/test_par_code_providers.ml`、`test/test_par_code_setup.ml`；无配置或数据库 schema 变更；Anthropic 仍要求非空 key。
+**影响范围**: `lib/par_code_providers.ml`、`lib/par_code_setup.ml`、`lib/par_code_connect.ml|.mli`、`test/integration/lib/openai_mock.py`、`test/integration/cli/keyless_provider_test.sh`、`test/test_par_code_config.ml`、`test/test_par_code_providers.ml`、`test/test_par_code_setup.ml`；无配置或数据库 schema 变更。
 
-**回退方式**: 恢复 OpenAI 兼容 profile 无条件使用 Openai provider（Ollama 占位 key 行为不变）与启动时强制创建 embedding 的逻辑，删除 keyless 集成测试；已有 profile 配置不变。
+**回退方式**: 恢复 OpenAI 兼容 profile 无条件使用 Openai provider（Ollama 占位 key 行为不变）与启动时强制创建 embedding 的逻辑，删除 `validate_key` 与 keyless 集成测试；已有 profile 配置不变。
 
 ## [2026-12-16] 自动加载用户与项目指令文件（#79）
 

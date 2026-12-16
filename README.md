@@ -283,6 +283,9 @@ the change without a restart). A blank key on an OpenAI-compatible endpoint
 is supported for local servers (LM Studio, llama.cpp, vLLM): those profiles
 route through PAR's `Custom` transport with no `Authorization` header instead
 of sending an empty bearer token; Ollama keeps PAR's `ollama` placeholder key.
+When a named preset uses its hosted default endpoint, `par connect` requires a
+key (entered or from the preset's environment variable) and names the missing
+variable; a non-default local base or the `custom` preset may stay keyless.
 
 `par config` is now a short status + menu (connect / switch / remove /
 advanced / show / quit), not a 40-question interview. `par config show` prints

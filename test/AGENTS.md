@@ -1,8 +1,8 @@
 # test/ — Alcotest unit suite
 
-**Score 12** — 43 files (41 `test_*.ml` + `dune` + this file), ~10k LOC OCaml, 759 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
+**Score 12** — 43 files (41 `test_*.ml` + `dune` + this file), ~10k LOC OCaml, 760 `Alcotest.test_case`. Earned its file: distinct domain (unit-harness conventions); the `integration/` subtree has its own AGENTS.md.
 
-One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 759 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
+One executable per lib module: `test_par_code_<feature>.ml` mirrors `lib/par_code_<feature>.ml`, plus cross-cutting suites (`test_par_code.ml`, `_payload_dump`, `_repl_plan_mode`, `_ui_prompt`). 760 cases total, ~1.1k `Alcotest.(check …)` calls. Tests link the whole `par_code` library, so every lib module is importable.
 
 ## WHERE TO LOOK
 

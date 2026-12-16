@@ -6,7 +6,9 @@
   API key now route through PAR's `Custom` transport with no `Authorization`
   header (no empty bearer token), while Ollama keeps PAR's `ollama` placeholder
   key, so LM Studio, llama.cpp, vLLM and similar local servers work without a
-  dummy key.
+  dummy key. Named presets using their hosted default endpoint now reject a
+  blank key at connect/save time with a message naming the provider and its
+  environment variable; non-default local bases and `custom` stay keyless.
 - **Embedding is optional memory infrastructure**: a configured embedding
   failure no longer exits startup. The runtime uses a disabled embedding
   service and memory keeps working with keyword search, printing a warning
