@@ -50,7 +50,8 @@ jobs:
           "$opam_dir/opam" switch create 5.4.0 ocaml-base-compiler.5.4.0 --yes
           echo "$opam_dir" >> "$GITHUB_PATH"
           echo "OPAMSWITCH=5.4.0" >> "$GITHUB_ENV"
-          echo "OPAMYES=1" >> "$GITHUB_ENV"
+          echo "OPAMCONFIRMLEVEL=unsafe-yes" >> "$GITHUB_ENV"
+          echo "HOMEBREW_NO_AUTO_UPDATE=1" >> "$GITHUB_ENV"
       # PAR SDK is not yet on the public opam repo — pin it from source.
       # Pinned to a release tag, not the branch tip: a branch-tip pin makes
       # every build depend on whatever upstream's main happens to contain.
