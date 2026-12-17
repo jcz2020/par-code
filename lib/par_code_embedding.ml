@@ -82,23 +82,8 @@ let hostport_and_path url =
   | Some i ->
     (String.sub rest 0 i, String.sub rest i (String.length rest - i))
 
-let host_of_hostport hp =
-  let hp = String.trim hp in
-  if hp = "" then ""
-  else if hp.[0] = '[' then
-    match String.index_opt hp ']' with
-    | Some i -> String.sub hp 0 (i + 1)
-    | None -> hp
-  else
-    match String.rindex_opt hp ':' with
-    | Some i -> String.sub hp 0 i
-    | None -> hp
-
 let is_loopback_url url =
-  let hp, _ = hostport_and_path url in
-  let host = String.lowercase_ascii (String.trim (host_of_hostport hp)) in
-  host = "localhost" || host = "::1" || host = "[::1]" || host = "0.0.0.0"
-  || starts_with ~prefix:"127." host
+  Par_code_config.is_loopback_base (with_scheme url)
 
 let normalize_openai_base url =
   let u = trim_trailing_slashes (with_scheme url) in

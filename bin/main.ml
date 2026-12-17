@@ -1005,19 +1005,37 @@ let cmd_session_list_term =
 let info_session_list = Cmd.info "list" ~doc:"List saved sessions"
 
 let write_file_atomic path content =
-  let tmp = Printf.sprintf "%s.tmp.%d" path (Unix.getpid ()) in
+  let tmp = ref None in
+  let cleanup () =
+    match !tmp with
+    | Some p when Sys.file_exists p -> (try Sys.remove p with _ -> ())
+    | _ -> ()
+  in
   try
-    let oc =
-      open_out_gen [ Open_wronly; Open_creat; Open_trunc; Open_binary ] 0o600 tmp
-    in
+    let dir = Filename.dirname path in
+    let prefix = Filename.basename path ^ ".tmp." in
+    let tmp_path = Filename.temp_file ~temp_dir:dir prefix "" in
+    tmp := Some tmp_path;
+    let fd = Unix.openfile tmp_path [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
+    let oc = Unix.out_channel_of_descr fd in
     Fun.protect
-      ~finally:(fun () -> if Sys.file_exists tmp then (try Sys.remove tmp with _ -> ()))
+      ~finally:(fun () -> close_out_noerr oc)
       (fun () ->
          output_string oc content;
-         close_out oc;
-         Sys.rename tmp path)
-  with Sys_error e ->
+         flush oc;
+         Unix.fsync fd);
+    close_out_noerr oc;
+    Sys.rename tmp_path path;
+    tmp := None
+  with
+  | Sys_error e ->
+    cleanup ();
     Par_code_ui.render_error ui (Printf.sprintf "write failed: %s" e);
+    exit 1
+  | Unix.Unix_error (e, _, _) ->
+    cleanup ();
+    Par_code_ui.render_error ui
+      (Printf.sprintf "write failed: %s" (Unix.error_message e));
     exit 1
 
 let cmd_session_show id_or_prefix full =

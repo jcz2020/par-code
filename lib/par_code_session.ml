@@ -244,21 +244,40 @@ let checkpoint_title session_id =
       Ok result
     with _ -> Ok "")
 
+let flatten_title s =
+  let b = Buffer.create (String.length s) in
+  let last_space = ref false in
+  String.iter
+    (fun c ->
+       let space = c = '\n' || c = '\r' || c = '\t' || c = ' ' in
+       if space then begin
+         if not !last_space then Buffer.add_char b ' ';
+         last_space := true
+       end else begin
+         Buffer.add_char b c;
+         last_space := false
+       end)
+    s;
+  String.trim (Buffer.contents b)
+
+let title_for_conversation (session_id : string)
+    (conv : Types.conversation) : string =
+  let result = flatten_title (first_user_text conv.Types.messages) in
+  let result =
+    if result = "(no user message)" || result = "(empty)" || result = "" then
+      match checkpoint_title session_id with
+      | Ok title when String.trim title <> "" -> flatten_title title
+      | _ -> result
+    else result
+  in
+  let max_len = 50 in
+  let cut = truncate_utf8 result max_len in
+  if String.length cut < String.length result then cut ^ "..."
+  else result
+
 let resolve_title (session_id : string) : string =
   match load session_id with
-  | Ok (Some conv) ->
-    let result = first_user_text conv.Types.messages in
-    let result =
-      if result = "(no user message)" || result = "(empty)" then
-        match checkpoint_title session_id with
-        | Ok title when String.trim title <> "" -> String.trim title
-        | _ -> result
-      else result
-    in
-    let max_len = 50 in
-    let cut = truncate_utf8 result max_len in
-    if String.length cut < String.length result then cut ^ "..."
-    else result
+  | Ok (Some conv) -> title_for_conversation session_id conv
   | _ -> "(unavailable)"
 
 let list_sessions ~limit : (session_info list, string) result =
@@ -313,7 +332,7 @@ let render_content ~full blocks =
     blocks
 
 let render_transcript ~session_id ~full (conv : Types.conversation) : string =
-  let title = first_user_text conv.messages in
+  let title = title_for_conversation session_id conv in
   let b = Buffer.create 2048 in
   Buffer.add_string b (Printf.sprintf "Session %s\n" session_id);
   Buffer.add_string b (Printf.sprintf "Title: %s\n\n" title);
@@ -337,7 +356,7 @@ let render_transcript ~session_id ~full (conv : Types.conversation) : string =
   Buffer.contents b |> String.trim |> fun s -> s ^ "\n"
 
 let export_markdown ~session_id ~full (conv : Types.conversation) : string =
-  let title = first_user_text conv.messages in
+  let title = title_for_conversation session_id conv in
   let b = Buffer.create 2048 in
   Buffer.add_string b (Printf.sprintf "# Session %s\n\n" session_id);
   Buffer.add_string b (Printf.sprintf "**Title:** %s\n\n" title);

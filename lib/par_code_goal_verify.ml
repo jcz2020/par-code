@@ -6,6 +6,22 @@ type outcome =
 
 let max_output_bytes = 32 * 1024
 
+let utf8_prefix s max_bytes =
+  if String.length s <= max_bytes then s
+  else
+    let cut = ref (max 0 max_bytes) in
+    while !cut > 0 && Char.code s.[!cut] land 0xC0 = 0x80 do
+      decr cut
+    done;
+    String.sub s 0 !cut
+
+let cap_output s =
+  if String.length s <= max_output_bytes then s
+  else
+    let marker = "\n...[output truncated to 32 KiB]" in
+    let room = max 0 (max_output_bytes - String.length marker) in
+    utf8_prefix s room ^ marker
+
 let run ~rt ~command ~timeout ~is_cancelled () =
   ignore rt;
   match Par_code_setup.env (), Par_code_setup.clock () with
@@ -30,14 +46,18 @@ let run ~rt ~command ~timeout ~is_cancelled () =
           ~cwd:(Eio.Stdenv.cwd env)
           ~cancelled:stop_requested
           ~sleep:(Eio.Time.sleep clock)
-          ~max_capture_bytes:max_output_bytes
+          (* Keep one sentinel byte so a single-stream overflow is still visible
+             to [cap_output] and gets the truncation marker. *)
+          ~max_capture_bytes:(max_output_bytes + 1)
           [ "/bin/sh"; "-c"; command ]
       with _exn -> None
     in
     if !timed_out then
-      Timed_out (Printf.sprintf "verification timed out after %.0fs" timeout)
+      Timed_out
+        (Printf.sprintf "%s (%.0fs)"
+           (Par_code_i18n.t "goal.verify_timeout") timeout)
     else if !cancelled then Cancelled "verification cancelled"
     else
       (match result with
-       | Some (code, out, err, _) -> Exited (code, out ^ err)
+       | Some (code, out, err, _) -> Exited (code, cap_output (out ^ err))
        | None -> Unavailable "could not start verification command")

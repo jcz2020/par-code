@@ -160,8 +160,8 @@ schemas and counts non-ASCII/CJK text conservatively. `/checkpoints` lists them,
 `/checkpoint` forces one, and `/resume` continues a run that a crash
 interrupted. When a recovery point exists, the composer shows an actionable
 `Recovery` strip with its age, stale marker, and estimated context size. Click
-Continue, Restore, Discard, or Hide, or use Shift+R / Shift+O / Shift+D /
-Shift+H / Esc with an empty prompt. Restore adopts the saved conversation
+Continue, Restore, Discard, or Hide, or use Alt+R / Alt+O / Alt+D /
+Alt+H / Esc with an empty prompt. Restore adopts the saved conversation
 without running the model or tools; Continue is cancellable and keeps the
 checkpoint for retry. Discard asks for confirmation and atomically removes the
 checkpoint, approval row, and lease.
@@ -401,8 +401,8 @@ and continues with keyword memory search. Typical fields:
 | `max_candidates` | Default Best-of-N width |
 | `verbosity` | Transcript density: `minimal` (one line per tool block), `normal`, or `high` (never fold); `/verbosity` changes it live |
 | `mouse_drag` | Plain left-drag behaviour: `select` (default) selects text so a real mouse can copy; `scroll` keeps drag-to-scroll for terminals that report finger drags as mouse drags. Ctrl-X and Shift always select |
-| `language` | `auto` (default), `en`, or `zh-CN`; host prompts such as connect, approvals, Goal, `/help`, `/cost`, and memory use the selected language |
-| `session_warning_tokens`, `turn_warning_tokens` | Optional warning thresholds; par-code warns once at 80% and 100% but does not stop automatically until PAR enforces quotas ([jcz2020/par#56](https://github.com/jcz2020/par/issues/56)) |
+| `language` | `auto` (default), `en`, or `zh-CN`; translated host prompts include the connect picker and approval/cost/memory labels. Provider/model-specific messages and some secondary prompts remain English |
+| `session_warning_tokens`, `turn_warning_tokens` | Optional warning thresholds; session warnings fire once at 80% and 100%, turn warnings fire once at their threshold, and neither stops the run automatically until PAR enforces quotas ([jcz2020/par#56](https://github.com/jcz2020/par/issues/56)) |
 | `goal_verify_timeout_seconds` | Timeout for the Goal verification command (default 120 seconds; output capped at 32 KiB) |
 | `memory_provider_consents` | Per-provider/endpoint consent for sending project memory to a model; new remote endpoints default to off |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |

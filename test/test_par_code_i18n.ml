@@ -14,6 +14,11 @@ let test_detect () =
     true
     (Par_code_i18n.detect ~config_language:"zh-CN"
        ~getenv:(env [ "LANG", "en_US.UTF-8" ]) ()
+     = Par_code_i18n.Zh_cn);
+  Alcotest.(check bool) "empty LC_ALL falls back"
+    true
+    (Par_code_i18n.detect ~config_language:"auto"
+       ~getenv:(env [ "LC_ALL", ""; "LANG", "zh_CN.UTF-8" ]) ()
      = Par_code_i18n.Zh_cn)
 
 let test_catalog () =

@@ -24,7 +24,20 @@ let test_unsafe_roots () =
   Alcotest.(check bool) "project inside home" false
     (Option.is_some
        (Par_code_workspace.unsafe_root_reason ~home:"/home/u"
-          "/home/u/project"))
+          "/home/u/project"));
+  Alcotest.(check bool) "home .par" true
+    (Option.is_some
+       (Par_code_workspace.unsafe_root_reason ~home:"/home/u"
+          "/home/u/.par"));
+  Alcotest.(check bool) "home .ssh" true
+    (Option.is_some
+       (Par_code_workspace.unsafe_root_reason ~home:"/home/u"
+          "/home/u/.ssh"));
+  Alcotest.(check bool) "etc root" true
+    (Option.is_some (Par_code_workspace.unsafe_root_reason ~home:"/home/u" "/etc"));
+  Alcotest.(check bool) "var project" true
+    (Option.is_some
+       (Par_code_workspace.unsafe_root_reason ~home:"/home/u" "/var/tmp/project"))
 
 let test_prepare_rejects_unsafe () =
   (match Par_code_workspace.prepare ~workspace:"/" () with

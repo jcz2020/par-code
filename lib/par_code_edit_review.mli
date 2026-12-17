@@ -38,3 +38,7 @@ val record_rejected : string list -> unit
 val take_rejected_appendix : unit -> string option
 (** Consume queued notes as an appendix. Empty when no partial rejection was
     recorded. *)
+
+val take_error : unit -> string option
+(** Consume the reason the latest [decide] returned [None] when the user did
+    make a selection but it could not be applied safely. *)

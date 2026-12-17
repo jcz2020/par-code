@@ -243,12 +243,33 @@ let effective_base (p : Par_code_providers.profile) =
   in
   normalize_base configured
 
+let is_loopback_ipv4 host =
+  match String.split_on_char '.' host with
+  | [ a; b; c; d ] ->
+    (match
+       int_of_string_opt a, int_of_string_opt b,
+       int_of_string_opt c, int_of_string_opt d
+     with
+     | Some a, Some b, Some c, Some d ->
+       List.for_all (fun n -> n >= 0 && n <= 255) [ a; b; c; d ]
+       && (a = 127 || (a = 0 && b = 0 && c = 0 && d = 0))
+     | _ -> false)
+  | _ -> false
+
 let is_loopback_base base =
-  let b = String.lowercase_ascii base in
-  String.starts_with ~prefix:"http://127.0.0.1" b
-  || String.starts_with ~prefix:"http://localhost" b
-  || String.starts_with ~prefix:"http://[::1]" b
-  || String.starts_with ~prefix:"https://localhost" b
+  match Uri.of_string (String.trim base) with
+  | exception _ -> false
+  | uri ->
+    (match
+       Uri.scheme uri |> Option.map String.lowercase_ascii,
+       Uri.userinfo uri,
+       Uri.host uri
+     with
+     | Some ("http" | "https"), None, Some host ->
+       let host = String.lowercase_ascii (String.trim host) in
+       host = "localhost" || host = "::1" || host = "[::1]"
+       || is_loopback_ipv4 host
+     | _ -> false)
 
 let to_json (cfg : config) : Yojson.Safe.t =
   let opt_str = function Some s -> `String s | None -> `Null in

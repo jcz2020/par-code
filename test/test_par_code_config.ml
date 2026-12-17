@@ -1054,6 +1054,30 @@ let test_model_choices_merge () =
     (Par_code_connect.merge_model_choices
        ~fetched:[] ~fallback:[ "fallback"; "current" ] ~current:"current")
 
+let test_connect_default_model () =
+  let profile : Par_code_providers.profile =
+    { name = "p"; api = Par_code_providers.Openai;
+      api_base = Some "http://example.test/v1"; api_key = "";
+      models = []; model = ""; headers = []; session_header = None }
+  in
+  let existing = { profile with model = "saved-model" } in
+  Alcotest.(check string) "existing model wins"
+    "saved-model"
+    (Par_code_connect.pick_default_model ~existing:(Some existing)
+       ~fetched:[ "fresh-model" ] ~seed:[ "seed-model" ]);
+  Alcotest.(check string) "new profile prefers fetched"
+    "fresh-model"
+    (Par_code_connect.pick_default_model ~existing:None
+       ~fetched:[ "fresh-model" ] ~seed:[ "seed-model" ]);
+  Alcotest.(check string) "fallback to seed without fetched"
+    "seed-model"
+    (Par_code_connect.pick_default_model ~existing:None
+       ~fetched:[] ~seed:[ "seed-model" ]);
+  Alcotest.(check string) "no model available"
+    ""
+    (Par_code_connect.pick_default_model ~existing:None
+       ~fetched:[] ~seed:[])
+
 let test_connect_choices () =
   let choices = Par_code_connect.provider_choices () in
   Alcotest.(check bool) "presets listed" true (List.length choices > 0);
@@ -1153,6 +1177,32 @@ let test_memory_consent_defaults_and_inheritance () =
   in
   Alcotest.(check bool) "new endpoint asks again" false
     (Par_code_config.memory_allowed_for_profile changed remote_new_endpoint)
+
+let test_loopback_matching_is_exact () =
+  let cases =
+    [ "http://localhost:11434/v1", true;
+      "https://localhost/v1", true;
+      "http://127.0.0.1:8080/v1", true;
+      "https://127.0.0.1/v1", true;
+      "http://127.0.0.2/v1", true;
+      "http://[::1]:11434/v1", true;
+      "http://localhost.invalid/v1", false;
+      "http://localhost.evil.com/v1", false;
+      "https://localhost.evil.com/v1", false;
+      "http://localhost@evil.com/v1", false;
+      "https://example.com/v1", false ]
+  in
+  List.iter
+    (fun (base, expected) ->
+       Alcotest.(check bool) base expected
+         (Par_code_config.is_loopback_base base))
+    cases;
+  let spoof =
+    sample_profile ~name:"local-spoof" ~base:"http://localhost.invalid/v1"
+  in
+  let cfg = Par_code_connect.upsert_profile_with_consent default spoof in
+  Alcotest.(check bool) "loopback prefix spoof does not auto-consent" false
+    (Par_code_config.memory_allowed_for_profile cfg spoof)
 
 let test_config_errors_name_file_and_field () =
   (match
@@ -1310,10 +1360,12 @@ let () =
         Alcotest.test_case "validate_connect_key"      `Quick test_validate_connect_key;
         Alcotest.test_case "model_cache"               `Quick test_model_cache_roundtrip;
         Alcotest.test_case "model_choices_merge"       `Quick test_model_choices_merge;
+        Alcotest.test_case "connect default model"      `Quick test_connect_default_model;
         Alcotest.test_case "choices"                   `Quick test_connect_choices;
         Alcotest.test_case "local helpers"             `Quick test_local_model_discovery_helpers;
         Alcotest.test_case "cloud ordering"            `Quick test_cloud_provider_order;
         Alcotest.test_case "memory consent"            `Quick test_memory_consent_defaults_and_inheritance;
+        Alcotest.test_case "loopback exact"             `Quick test_loopback_matching_is_exact;
         Alcotest.test_case "config errors"             `Quick test_config_errors_name_file_and_field;
       ];
     ]

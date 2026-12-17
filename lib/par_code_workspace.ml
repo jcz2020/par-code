@@ -46,16 +46,6 @@ let is_under ~prefix path =
   || path = prefix
   || String.starts_with ~prefix:(prefix ^ "/") path
 
-let unsafe_root_reason ?home root =
-  let root = trim_trailing_slash root in
-  let home = match home with Some h -> trim_trailing_slash h | None -> home_dir () in
-  if root = "/" then Some "the filesystem root exposes every readable path"
-  else if home <> "" && root = home then
-    Some "the home directory contains credentials and personal files"
-  else if home <> "" && is_under ~prefix:root home then
-    Some (Printf.sprintf "this folder contains the home directory (%s)" home)
-  else None
-
 let dedupe strings =
   let seen = Hashtbl.create 16 in
   List.filter
@@ -64,21 +54,43 @@ let dedupe strings =
        else begin Hashtbl.add seen s (); true end)
     strings
 
-let policy_for_root () =
+let sensitive_prefixes_for_home home =
   let base = Par.Workspace.default_policy () in
-  let home = home_dir () in
+  let home = if home = "" then "" else trim_trailing_slash home in
   let extras =
     if home = "" then []
     else
       [ Filename.concat home ".par";
         Filename.concat home ".git-credentials";
-        Filename.concat home ".netrc" ]
+        Filename.concat home ".netrc";
+        Filename.concat home ".ssh";
+        Filename.concat home ".aws";
+        Filename.concat home ".gnupg" ]
   in
-  let prefixes =
-    dedupe
-      (List.map trim_trailing_slash
-         (base.Par.Workspace.sensitive_prefixes @ extras))
-  in
+  dedupe
+    (List.map trim_trailing_slash
+       (base.Par.Workspace.sensitive_prefixes @ extras))
+
+let unsafe_root_reason ?home root =
+  let root = trim_trailing_slash root in
+  let home = match home with Some h -> trim_trailing_slash h | None -> home_dir () in
+  if root = "/" then Some "the filesystem root exposes every readable path"
+  else if home <> "" && root = home then
+    Some "the home directory contains credentials and personal files"
+  else if home <> "" && is_under ~prefix:root home then
+    Some (Printf.sprintf "this folder contains the home directory (%s)" home)
+  else
+    match
+      List.find_opt
+        (fun prefix -> is_under ~prefix root)
+        (sensitive_prefixes_for_home home)
+    with
+    | Some prefix ->
+      Some (Printf.sprintf "this folder is inside a protected location (%s)" prefix)
+    | None -> None
+
+let policy_for_root () =
+  let prefixes = sensitive_prefixes_for_home (home_dir ()) in
   Par.Workspace.make_policy ~sensitive_prefixes:prefixes
 
 let runtime_workspace root =

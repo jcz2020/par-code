@@ -92,6 +92,11 @@ let protected path prefixes =
   List.exists
     (fun prefix ->
        let prefix = trim_trailing (String.trim prefix) in
+       let prefix =
+         if prefix = "" then ""
+         else
+           (try Unix.realpath prefix with Unix.Unix_error _ -> prefix)
+       in
        prefix <> ""
        && (path = prefix
            || String.starts_with ~prefix:(prefix ^ "/") path))
@@ -222,6 +227,8 @@ let sanitize_conversation ~images conversation =
     List.map (function
       | Par.Types.Image_block { source = Base64 data; _ } ->
         Par.Types.Text_block { text = placeholder_for data; cache_control = None }
+      | Par.Types.Image_block _ ->
+        Par.Types.Text_block { text = "[image attached]"; cache_control = None }
       | other -> other)
   in
   { conversation with

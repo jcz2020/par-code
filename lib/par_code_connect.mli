@@ -44,6 +44,12 @@ val merge_model_choices :
     by fallback and current values not already present, with duplicates
     removed. *)
 
+val pick_default_model :
+  existing:Par_code_providers.profile option ->
+  fetched:string list -> seed:string list -> string
+(** Default model for the connect form: keep a real existing profile's model,
+    otherwise prefer the fetched provider list, then the fallback seed. *)
+
 type choice = [ `Index of int | `Name of string ]
 
 val parse_choice : count:int -> string -> choice

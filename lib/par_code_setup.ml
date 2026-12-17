@@ -1106,7 +1106,8 @@ This is the LAST thing you do. The user will be asked to confirm.
         let is_editing_tool =
           List.mem
             (String.lowercase_ascii ctx.tool_name)
-            [ "write"; "write_file"; "edit"; "str_replace"; "apply_patch" ]
+            [ "write"; "write_file"; "edit"; "str_replace"; "apply_patch";
+              "write_plan_file"; "plan_submit" ]
         in
         let policy () =
           match Par_code_config.load () with
@@ -1167,7 +1168,11 @@ This is the LAST thing you do. The user will be asked to confirm.
                    Par_code_edit_preview.allow_session := true;
                  (match review.decide bits with
                   | None ->
-                    Hook.Block { reason = "no proposed edits were selected" }
+                    let reason =
+                      Option.value (Par_code_edit_review.take_error ())
+                        ~default:"no proposed edits were selected"
+                    in
+                    Hook.Block { reason }
                   | Some (decision : Par_code_edit_review.decision) ->
                     Par_code_edit_review.record_rejected decision.rejected;
                     if decision.rejected = [] then Hook.Allow
@@ -1235,11 +1240,7 @@ This is the LAST thing you do. The user will be asked to confirm.
                in
                find_git (Sys.getcwd ())
              in
-             let workspace =
-               match Workspace.of_cwd () with
-               | Ok ws -> Some ws
-               | Error _ -> None
-             in
+             let workspace = Some (Runtime.workspace rt) in
              let patterns = Par_code_approvals.load () in
              let strict_fallback =
                match Sys.getenv_opt "PAR_APPROVAL_STRICT" with
@@ -1270,7 +1271,16 @@ This is the LAST thing you do. The user will be asked to confirm.
               with
               | Par_code_approvals.Allow -> true
               | Par_code_approvals.Ask reason ->
-                ask_user ~suffix:(" \xe2\x80\x94 " ^ reason) ())))
+                if (not (Par_code_ui.modal_installed ()))
+                   && not allow_noninteractive_edits
+                   && Par_code_approvals.command_may_write argv
+                then begin
+                  Par_code_ui.render_warning (Lazy.force ui)
+                    ("[approval] " ^ reason
+                     ^ " \xe2\x80\x94 file changes are disabled in one-shot mode; rerun with --allow-edits to permit reviewed snapshots");
+                  false
+                end else
+                  ask_user ~suffix:(" \xe2\x80\x94 " ^ reason) ())))
       Runtime.default_bash_confirm);
     (* SDK demo skills are registered dormant: their Auto trigger ran every
        turn and their Keyword triggers fire on ordinary words ("audit",

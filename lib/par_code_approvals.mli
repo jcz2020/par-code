@@ -64,3 +64,9 @@ val screen_command :
   full_cmd:string ->
   workspace:Par.Workspace.workspace option ->
   command_verdict
+
+(** Conservative check used by the one-shot write guard: [true] when the
+    command may change files (delete/move/redirect-like flags, shell
+    interpreters, [find] write actions, git writes, unknown commands), and
+    [false] for known read-only inspection commands. *)
+val command_may_write : string list -> bool

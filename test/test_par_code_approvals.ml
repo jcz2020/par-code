@@ -1,3 +1,19 @@
+let rec rm_rf path =
+  try
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
+      Sys.readdir path
+      |> Array.iter (fun n -> rm_rf (Filename.concat path n));
+      Unix.rmdir path
+    | _ -> Unix.unlink path
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> ()
+
+let with_temp_dir f =
+  let dir = Filename.temp_file "par_approvals_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o700;
+  Fun.protect ~finally:(fun () -> rm_rf dir) (fun () -> f dir)
+
 let test_add_load_roundtrip () =
   let orig = Sys.getcwd () in
   let tmp_dir = Filename.temp_file "approvals_test" "" in
@@ -189,6 +205,34 @@ let is_allow = function
   | Par_code_approvals.Allow -> true
   | Par_code_approvals.Ask _ -> false
 
+let test_classify_bare_symlink_outside () =
+  with_temp_dir (fun root ->
+      let ws_dir = Filename.concat root "ws" in
+      let outside = Filename.concat root "outside" in
+      Unix.mkdir ws_dir 0o700;
+      Unix.mkdir outside 0o700;
+      let secret = Filename.concat outside "secret.txt" in
+      let oc = open_out secret in
+      output_string oc "SECRET";
+      close_out oc;
+      Unix.symlink secret (Filename.concat ws_dir "leak");
+      let old = Sys.getcwd () in
+      Fun.protect
+        ~finally:(fun () -> Sys.chdir old)
+        (fun () ->
+           Sys.chdir ws_dir;
+           let ws =
+             match Par.Workspace.of_dir ws_dir with
+             | Ok ws -> ws
+             | Error _ -> Alcotest.fail "workspace construction failed"
+           in
+           (match Par_code_approvals.classify ws ~argv:[ "cat"; "leak" ] with
+            | Par_code_approvals.In_project ->
+              Alcotest.fail "bare symlink to outside file must not be In_project"
+            | External_path _ | Sensitive _ | Unknown -> ());
+           Alcotest.(check bool) "screen asks for bare symlink" false
+             (is_allow (screen [ "cat"; "leak" ]))))
+
 let test_screen_allows_in_project () =
   List.iter
     (fun argv ->
@@ -219,6 +263,9 @@ let test_screen_asks_for_unsafe_commands () =
       [ "git"; "diff"; "--no-index"; "/etc/passwd"; "x" ];
       [ "git"; "log"; "--output=/tmp/par-approvals-outside-xyz" ];
       [ "git"; "push" ];
+      [ "git"; "branch"; "new-branch" ];
+      [ "git"; "tag"; "v1.0" ];
+      [ "find"; "."; "-fprint"; "created.txt" ];
       [ "rm"; "foo" ];
       [ "make" ] ]
 
@@ -253,6 +300,40 @@ let test_screen_patterns () =
   Alcotest.(check bool) "prefix pattern is not honored" false
     (is_allow (screen ~patterns:[ "cat" ] [ "cat"; "/etc/passwd" ]))
 
+let test_command_may_write () =
+  let write = [
+    [ "sh"; "-c"; "echo hi" ];
+    [ "python"; "script.py" ];
+    [ "find"; "."; "-fprint"; "out.txt" ];
+    [ "find"; "."; "-exec"; "rm"; "{}"; ";" ];
+    [ "git"; "branch"; "new-branch" ];
+    [ "git"; "tag"; "v1" ];
+    [ "git"; "push" ];
+    [ "git"; "diff"; "--output=/tmp/x" ];
+    [ "rm"; "file.txt" ];
+    [ "make" ];
+    [ "cat"; "$(rm x)" ];
+  ] in
+  let read_only = [
+    [ "cat"; "/etc/hosts" ];
+    [ "env" ];
+    [ "ps" ];
+    [ "git"; "status" ];
+    [ "git"; "diff"; "--stat" ];
+    [ "find"; "."; "-name"; "*.ml" ];
+    [ "pwd" ];
+  ] in
+  List.iter
+    (fun argv ->
+       Alcotest.(check bool) ("may write " ^ String.concat " " argv) true
+         (Par_code_approvals.command_may_write argv))
+    write;
+  List.iter
+    (fun argv ->
+       Alcotest.(check bool) ("read-only " ^ String.concat " " argv) false
+         (Par_code_approvals.command_may_write argv))
+    read_only
+
 let () =
   let open Alcotest in
   run "Approvals" [
@@ -273,6 +354,7 @@ let () =
       test_case "unresolved shell"    `Quick test_classify_unresolved_shell_meta;
       test_case "sensitive name"      `Quick test_classify_sensitive_name;
       test_case "sensitive bare names" `Quick test_classify_sensitive_bare_names;
+      test_case "bare symlink outside" `Quick test_classify_bare_symlink_outside;
     ];
     "screen", [
       test_case "allows in project"  `Quick test_screen_allows_in_project;
@@ -281,5 +363,6 @@ let () =
       test_case "always"             `Quick test_screen_always;
       test_case "force_ask"          `Quick test_screen_force_ask;
       test_case "patterns"           `Quick test_screen_patterns;
+      test_case "may write guard"    `Quick test_command_may_write;
     ];
   ]

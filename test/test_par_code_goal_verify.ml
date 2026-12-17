@@ -61,7 +61,70 @@ let test_run_and_timeout () =
                        ~timeout:0.1 ~is_cancelled:(fun () -> false) ()
                    with
                    | Par_code_goal_verify.Timed_out _ -> ()
-                   | _ -> Alcotest.fail "sleep should time out"))
+                   | _ -> Alcotest.fail "sleep should time out");
+                  let t0 = Unix.gettimeofday () in
+                  (match
+                     Par_code_goal_verify.run ~rt
+                       ~command:"sleep 2 | cat"
+                       ~timeout:0.1 ~is_cancelled:(fun () -> false) ()
+                   with
+                   | Par_code_goal_verify.Timed_out _ ->
+                     Alcotest.(check bool) "pipeline timeout returns promptly" true
+                       (Unix.gettimeofday () -. t0 < 1.5)
+                   | _ -> Alcotest.fail "pipeline should time out");
+                  let started = Filename.concat dir "child-started" in
+                  let marker = Filename.concat dir "child-survived" in
+                  let cmd =
+                    Printf.sprintf
+                      "(echo started > '%s'; sleep 0.6; touch '%s') & sleep 30"
+                      started marker
+                  in
+                  (match
+                     Par_code_goal_verify.run ~rt ~command:cmd
+                       ~timeout:0.3 ~is_cancelled:(fun () -> false) ()
+                   with
+                   | Par_code_goal_verify.Timed_out _ -> ()
+                   | _ -> Alcotest.fail "background child command should time out");
+                  Alcotest.(check bool) "background child started" true
+                    (Sys.file_exists started);
+                  Unix.sleepf 0.7;
+                  Alcotest.(check bool) "background child was killed with the group" false
+                    (Sys.file_exists marker);
+                  (match
+                     Par_code_goal_verify.run ~rt
+                       ~command:
+                         "head -c 40000 /dev/zero | base64; head -c 40000 /dev/zero | base64 >&2"
+                       ~timeout:5.0 ~is_cancelled:(fun () -> false) ()
+                   with
+                   | Par_code_goal_verify.Exited (0, out) ->
+                     Alcotest.(check bool) "combined output capped at 32 KiB" true
+                       (String.length out <= 32 * 1024);
+                     Alcotest.(check bool) "combined truncation is visible" true
+                       (let needle = "truncated" in
+                        let rec contains i =
+                          if i + String.length needle > String.length out then false
+                          else if String.sub out i (String.length needle) = needle then true
+                          else contains (i + 1)
+                        in
+                        contains 0)
+                   | _ -> Alcotest.fail "output-cap command failed");
+                  (match
+                     Par_code_goal_verify.run ~rt
+                       ~command:"head -c 40000 /dev/zero"
+                       ~timeout:5.0 ~is_cancelled:(fun () -> false) ()
+                   with
+                   | Par_code_goal_verify.Exited (0, out) ->
+                     Alcotest.(check bool) "single-stream output capped at 32 KiB" true
+                       (String.length out <= 32 * 1024);
+                     Alcotest.(check bool) "single-stream truncation is visible" true
+                       (let needle = "truncated" in
+                        let rec contains i =
+                          if i + String.length needle > String.length out then false
+                          else if String.sub out i (String.length needle) = needle then true
+                          else contains (i + 1)
+                        in
+                        contains 0)
+                   | _ -> Alcotest.fail "single-stream output-cap command failed"))
                ()))
 
 let () =

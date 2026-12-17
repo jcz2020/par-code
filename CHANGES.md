@@ -1,5 +1,55 @@
 # CHANGES
 
+## v0.20.5 — Ordinary-user usability and safety hardening (released 2026-12-17)
+
+- **Workspace and approval boundaries**: interactive startup refuses `/`, `$HOME`,
+  home ancestors, and sensitive system/credential directories as workspace roots;
+  `--workspace` and `--allow-edits` are explicit where needed. Non-interactive
+  `par ask`/pipes block file-editing tools and write-capable bash without
+  `--allow-edits` (snapshots are created first when allowed), while read-only
+  commands still use the normal approval prompt instead of a misleading
+  "file changes disabled" refusal. Bash approval now inspects bare existing
+  filenames and symlinks, `find -fprint/-fprintf/-fls`, and git write
+  subcommands; `par connect`/TUI use the Runtime workspace.
+- **Local-first, verified provider connection**: `par connect` and TUI
+  `/connect` offer local, cloud, and advanced paths; local loopback services are
+  probed with short timeouts, environment-key providers sort first, model lists
+  come from the provider before fallback seeds, and connection verification
+  supports retry, in-place form editing with retained values, explicit
+  unverified save, or cancel. Existing profiles keep their selected model, new
+  profiles default to the fetched list, corrupt `config.json` is never
+  overwritten, and memory consent uses exact URI loopback matching.
+- **Session accounting and switching**: every LLM request/response is ledgered
+  into `par_code_session_cost`; session and turn token warnings fire at 80%/100%
+  as warnings only. `/sessions` switches the Runtime session id and restores the
+  selected session, `/reset` mints a fresh id, and both clear session-local
+  cost/warning state so `/cost` reports the selected session rather than stale
+  totals. Session titles, list entries, and exports share checkpoint-aware
+  title normalization.
+- **Bounded Goal verification**: project-level `a` approval persists the exact
+  verify command; denied, unavailable, or non-zero-exit verification blocks
+  goal completion (including doom-force-judge paths). Verification timeout and
+  cancellation signal the child process group so pipeline descendants do not
+  survive, and captured output is capped at 32 KiB with a visible truncation
+  marker even when only one stream overflows. `/goal pause` has localized text
+  and the stray bracket in the goal notice is gone.
+- **Images, guarded URLs, edit review, and undo**: `--image`/`/image` accept
+  PNG/JPEG/WebP with per-image/per-turn caps, keep placeholders in history,
+  canonicalize protected prefixes, and only announce queued images that fit;
+  `fetch_url` moves DNS into an Eio timeout, blocks private/local IPv6 ranges,
+  confirms scheme/host/port, caps responses at 512 KiB, and limits redirects.
+  Edit review validates partial selections, reports real apply errors, labels
+  include paths, and previews trailing-newline-only writes. Single-file
+  `file` undo restores permissions and symlinks, rejects unsafe path traversal
+  and `ENOTDIR`, records mode metadata cooperatively, and replaces symlinks
+  atomically.
+- **Platform, scripts, and docs**: host prompts gain Chinese/English coverage
+  with empty `LC_ALL` fallback; export temp files use unique safe creation;
+  Intel macOS builds produce native `darwin-x64` artifacts with architecture
+  assertions and fixed `find_dylib` lookup; installer falls back to source when
+  an old tag lacks a prebuilt asset; macOS release jobs tolerate opam pin exit
+  code 31; README shortcuts/settings and DECISIONS records are updated.
+
 ## v0.20.4 — Strong memory foundation (released 2026-12-17)
 
 - **Keyless local endpoints start**: OpenAI-compatible profiles with a blank

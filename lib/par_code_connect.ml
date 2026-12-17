@@ -214,6 +214,19 @@ let merge_model_choices ~(fetched : string list) ~(fallback : string list)
   else
     fetched @ List.filter (fun m -> not (List.mem m fetched)) rest
 
+let pick_default_model ~(existing : Par_code_providers.profile option)
+    ~(fetched : string list) ~(seed : string list) : string =
+  match existing with
+  | Some p when String.trim p.Par_code_providers.model <> "" ->
+    String.trim p.Par_code_providers.model
+  | _ ->
+    (match fetched with
+     | m :: _ -> m
+     | [] ->
+       (match seed with
+        | m :: _ -> m
+        | [] -> ""))
+
 let choose_model ?(fetched = true) ui ~(default : string)
     (models : string list) : string =
   let default =
@@ -369,7 +382,16 @@ let upsert_profile_with_consent (cfg : Par_code_config.config)
 (* Interactive add/update. Returns Error for bad input/IO, never raises for a
    user cancel. *)
 let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
-  let cfg = match Par_code_config.load () with Some c -> c | None -> Par_code_config.default in
+  let loaded = Par_code_config.load () in
+  let load_error =
+    match loaded, Par_code_config.last_error () with
+    | None, Some e when Sys.file_exists (Par_code_config.config_path ()) -> Some e
+    | _ -> None
+  in
+  match load_error with
+  | Some e -> Error e
+  | None ->
+  let cfg = match loaded with Some c -> c | None -> Par_code_config.default in
   Par_code_i18n.set_config_language cfg.Par_code_config.language;
   let active = Par_code_config.active_profile cfg in
   Par_code_ui.render_line ui
@@ -418,19 +440,19 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
         ("[connect] provider model listing failed: " ^ e);
       []
   in
-  let rec connect_preset (preset : Par_code_providers.preset) () =
+  let rec connect_preset ?draft
+      (preset : Par_code_providers.preset) () =
     let existing =
-      Par_code_providers.find_profile (Par_code_config.profiles cfg) preset.id
+      match draft with
+      | Some p -> Some p
+      | None ->
+        Par_code_providers.find_profile
+          (Par_code_config.stored_profiles cfg) preset.id
     in
     let default_base =
       match existing with
       | Some p -> (match p.api_base with Some b -> b | None -> preset.api_base)
       | None -> preset.api_base
-    in
-    let default_model =
-      match existing with
-      | Some p when p.model <> "" -> p.model
-      | _ -> (match preset.models with m :: _ -> m | [] -> "")
     in
     let key_hint =
       match existing with
@@ -468,9 +490,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
     in
     let fetched = probe_models probe in
     let default_model =
-      if fetched <> [] then List.hd fetched
-      else if String.trim default_model <> "" then default_model
-      else match seed_models with m :: _ -> m | [] -> ""
+      pick_default_model ~existing ~fetched ~seed:seed_models
     in
     let models =
       merge_model_choices ~fetched ~fallback:seed_models ~current:default_model
@@ -497,10 +517,15 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
       Ok ()
     | `Cancel (Some e) -> Error e
-    | `Modify -> connect_preset preset ()
-  and connect_custom name () =
+    | `Modify -> connect_preset ~draft:profile preset ()
+  and connect_custom ?draft
+      name () =
     let existing =
-      Par_code_providers.find_profile (Par_code_config.profiles cfg) name
+      match draft with
+      | Some p -> Some p
+      | None ->
+        Par_code_providers.find_profile
+          (Par_code_config.stored_profiles cfg) name
     in
     let default_base =
       match existing with
@@ -544,10 +569,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
     in
     let fetched = probe_models probe in
     let default_model =
-      if fetched <> [] then List.hd fetched
-      else match existing with
-        | Some p when p.model <> "" -> p.model
-        | _ -> (match seed_models with m :: _ -> m | [] -> "")
+      pick_default_model ~existing ~fetched ~seed:seed_models
     in
     let models =
       merge_model_choices ~fetched ~fallback:seed_models ~current:default_model
@@ -570,7 +592,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
       Ok ()
     | `Cancel (Some e) -> Error e
-    | `Modify -> connect_custom name ()
+    | `Modify -> connect_custom ~draft:profile name ()
   in
   let print_presets ?(show_env = false) presets =
     List.iteri
@@ -583,9 +605,41 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
               (Par_code_providers.string_of_api p.api) p.api_base env_mark))
       presets
   in
-  let rec local_flow () =
-    Par_code_ui.render_notice ui "Scanning local model services...";
-    match probe_local_models () with
+  let endpoint_of_draft (p : Par_code_providers.profile) =
+    match p.api_base with
+    | None -> None
+    | Some base ->
+      let base = String.trim base in
+      if base = "" then None
+      else
+        let models =
+          if p.models <> [] then p.models
+          else if String.trim p.model <> "" then [ p.model ]
+          else []
+        in
+        let label =
+          match
+            List.find_opt
+              (fun (c : Par_code_embedding.candidate) ->
+                 String.lowercase_ascii (Par_code_embedding.normalize_openai_base c.base_url)
+                 = String.lowercase_ascii (Par_code_embedding.normalize_openai_base base))
+              (local_endpoints ())
+          with
+          | Some c -> c.label
+          | None -> p.name
+        in
+        Some { label; base_url = base; models }
+  in
+  let rec local_flow ?draft () =
+    let discovered =
+      match draft with
+      | Some p ->
+        (match endpoint_of_draft p with Some e -> [ e ] | None -> [])
+      | None ->
+        Par_code_ui.render_notice ui "Scanning local model services...";
+        probe_local_models ()
+    in
+    match discovered with
     | [] ->
       Par_code_ui.render_warning ui (Par_code_i18n.t "connect.local.none");
       let action =
@@ -626,10 +680,13 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
             { Par_code_embedding.base_url = chosen.base_url;
               label = chosen.label; kind = Par_code_embedding.Openai_compatible }
       in
+      let default_model =
+        match draft with
+        | Some p when String.trim p.model <> "" -> p.model
+        | _ -> (match chosen.models with m :: _ -> m | [] -> "")
+      in
       let model =
-        choose_model ~fetched:true ui
-          ~default:(match chosen.models with m :: _ -> m | [] -> "")
-          chosen.models
+        choose_model ~fetched:true ui ~default:default_model chosen.models
       in
       let profile = local_profile candidate ~models:chosen.models ~model in
       (match verify_or_save profile with
@@ -638,7 +695,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
          Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled");
          `Done (Ok ())
        | `Cancel (Some e) -> `Done (Error e)
-       | `Modify -> local_flow ())
+       | `Modify -> local_flow ~draft:profile ())
   and cloud_menu () =
     let primary, advanced = cloud_choices () in
     Par_code_ui.render_line ui

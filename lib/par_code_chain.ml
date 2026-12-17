@@ -124,7 +124,11 @@ let run_goal_evaluation
                        ~reason:(Par_code_i18n.t "goal.verify_approve")
                          ~always_pattern:cmd ()
                      with
-                     | Some ("y" | "yes" | "a") ->
+                     | Some ("y" | "yes") ->
+                       verify_approved := true;
+                       true
+                     | Some "a" ->
+                       Par_code_approvals.add cmd;
                        verify_approved := true;
                        true
                      | _ -> false
@@ -147,32 +151,55 @@ let run_goal_evaluation
                      `Error msg
                  end
                in
+               let verify_failure_excerpt output =
+                 if String.length output > 120 then String.sub output 0 120 ^ "..."
+                 else output
+               in
+               let block_verify_failure output =
+                 let excerpt = verify_failure_excerpt output in
+                 Par_code_goal.block_goal ("verify_failed: " ^ excerpt);
+                 goal_feedback := Some
+                   (Printf.sprintf
+                      "verify command failed: %s. Continue working toward the goal; address the failure."
+                      excerpt);
+                 Par_code_ui.render_warning ui
+                   (Printf.sprintf
+                      "[goal: verify command failed \xe2\x80\x94 blocked]\n%s"
+                      excerpt)
+               in
                let run_judge g =
-                 let verify_result =
+                 let verification =
                    match goal_verify_cmd with
                    | Some cmd ->
                      (match run_verify_command cmd with
-                      | `Ok out | `Failed out -> out
+                      | `Ok out -> `Ok out
+                      | `Failed out -> block_verify_failure out; `Blocked
                       | `Denied msg | `Error msg ->
                         Par_code_ui.render_warning ui
                           ("[goal] " ^ msg);
-                        "")
-                   | None -> ""
+                        `Unavailable msg)
+                   | None -> `Ok ""
                  in
-                 (match Par_code_judge.evaluate_goal ~rt
-                    ~goal:g.Par_code_goal.objective ?conv:!conv ~verify_result () with
-                  | Ok v when v.goal_met ->
-                    Par_code_goal.mark_status Met;
-                    Par_code_goal.clear_goal ();
-                    Par_code_ui.render_success ui
-                      (Printf.sprintf "Goal verified as complete: %s" v.reasoning)
-                  | Ok v ->
-                    goal_feedback := Some v.reasoning;
-                    Par_code_ui.render_warning ui
-                      (Printf.sprintf "[judge: goal not yet met — %s]" v.reasoning)
-                  | Error msg ->
-                    Par_code_ui.render_warning ui
-                      (Printf.sprintf "[judge evaluation failed: %s]" msg))
+                 match verification with
+                 | `Blocked -> ()
+                 | `Unavailable msg ->
+                   Par_code_goal.block_goal ("verify_unavailable: " ^ msg);
+                   goal_feedback := Some ("Verification could not run: " ^ msg)
+                 | `Ok verify_result ->
+                   (match Par_code_judge.evaluate_goal ~rt
+                      ~goal:g.Par_code_goal.objective ?conv:!conv ~verify_result () with
+                    | Ok v when v.goal_met ->
+                      Par_code_goal.mark_status Met;
+                      Par_code_goal.clear_goal ();
+                      Par_code_ui.render_success ui
+                        (Printf.sprintf "Goal verified as complete: %s" v.reasoning)
+                    | Ok v ->
+                      goal_feedback := Some v.reasoning;
+                      Par_code_ui.render_warning ui
+                        (Printf.sprintf "[judge: goal not yet met — %s]" v.reasoning)
+                    | Error msg ->
+                      Par_code_ui.render_warning ui
+                        (Printf.sprintf "[judge evaluation failed: %s]" msg))
                in
                if !doom_abort then begin
                  Par_code_goal.mark_status Aborted;
@@ -276,20 +303,7 @@ let run_goal_evaluation
                           end
                         | `Failed output ->
                           verify_output := output;
-                          let excerpt =
-                            if String.length output > 120
-                            then String.sub output 0 120 ^ "..."
-                            else output
-                          in
-                          Par_code_goal.block_goal ("verify_failed: " ^ excerpt);
-                          goal_feedback := Some
-                            (Printf.sprintf
-                               "verify command failed: %s. Continue working toward the goal; address the failure."
-                               excerpt);
-                          Par_code_ui.render_warning ui
-                            (Printf.sprintf
-                               "[goal: verify command failed \xe2\x80\x94 blocked]\n%s"
-                               excerpt)
+                          block_verify_failure output
                         | `Denied msg | `Error msg ->
                           verify_blocked := Some msg;
                           Par_code_goal.block_goal ("verify_unavailable: " ^ msg);
@@ -315,7 +329,11 @@ let run_goal_evaluation
                         else match goal_verify_cmd with
                         | Some cmd when cmd <> "" ->
                           (match run_verify_command cmd with
-                           | `Ok out | `Failed out -> out
+                           | `Ok out -> out
+                           | `Failed out ->
+                             block_verify_failure out;
+                             verify_blocked := Some "verification command failed";
+                             ""
                            | `Denied msg | `Error msg ->
                              verify_blocked := Some msg;
                              Par_code_goal.block_goal ("verify_unavailable: " ^ msg);

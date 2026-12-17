@@ -711,7 +711,11 @@ esac
 _url="${_base}/${_name}"
 _path="${TMPDIR_RESOLVED}/${_name}"
 
-download_asset "$_url" "$_path"
+if ! try_download_asset "$_url" "$_path"; then
+    warn "pre-built asset $_name is not available for $TAG; falling back to source build"
+    install_from_source
+    exit 0
+fi
 verify_sha256 "$_url" "$_path"
 install_binary "$_path"
 maybe_update_path

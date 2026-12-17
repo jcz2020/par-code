@@ -16,7 +16,11 @@ let detect ?(config_language = "auto")
   | "en" -> En
   | _ ->
     let locale =
-      List.find_map getenv [ "LC_ALL"; "LC_MESSAGES"; "LANG" ]
+      [ "LC_ALL"; "LC_MESSAGES"; "LANG" ]
+      |> List.find_map (fun key ->
+             match getenv key with
+             | Some value when String.trim value <> "" -> Some value
+             | _ -> None)
       |> Option.value ~default:""
     in
     if locale_is_chinese locale then Zh_cn else En
@@ -57,7 +61,7 @@ let catalog lang key =
   | Zh_cn, "connect.verifying" ->
     Some "正在验证连接..."
   | Zh_cn, "connect.verify_retry" ->
-    Some "重试验证 [r]、保存为未验证 [u] 或取消 [c]"
+    Some "重试验证 [r]、修改表单 [m]、保存为未验证 [u] 或取消 [c]"
   | Zh_cn, "approval.title" ->
     Some "命令审批"
   | Zh_cn, "approval.run_once" ->
@@ -148,6 +152,8 @@ let catalog lang key =
     Some "目标已设置"
   | Zh_cn, "goal.starting" ->
     Some "开始自主执行 — Ctrl+C 暂停，再按一次退出"
+  | Zh_cn, "goal.paused" ->
+    Some "目标已暂停"
   | Zh_cn, "goal.verify_approve" ->
     Some "Goal 验证需要运行项目代码"
   | Zh_cn, "goal.verify_timeout" ->
@@ -217,7 +223,7 @@ let english_default key =
   | "connect.local.retry" -> "Retry [r], back [b], or cancel [c]"
   | "connect.verifying" -> "Verifying connection..."
   | "connect.verify_retry" ->
-    "Retry verification [r], save as unverified [u], or cancel [c]"
+    "Retry verification [r], modify form [m], save as unverified [u], or cancel [c]"
   | "approval.title" -> "Command approval"
   | "approval.run_once" -> "run once"
   | "approval.run_once_plain" -> "allow this time"
@@ -266,6 +272,7 @@ let english_default key =
   | "goal.set" -> "Goal set"
   | "goal.starting" ->
     "Starting autonomous chain - Ctrl+C pauses, second Ctrl+C exits"
+  | "goal.paused" -> "Goal paused"
   | "goal.verify_approve" -> "Goal verification runs project code"
   | "goal.verify_timeout" -> "Goal verification timed out and was stopped"
   | "session.none" -> "No sessions found."

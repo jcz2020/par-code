@@ -89,6 +89,80 @@ let ensure_repo ~root : (unit, string) result =
           with _ -> ());
          Ok ())
 
+let split_nul s =
+  String.split_on_char '\000' s
+  |> List.filter (fun item -> item <> "")
+
+let mode_meta_dir root = Filename.concat (git_dir root) "par-code-modes"
+
+let read_mode_file path =
+  try
+    let ic = open_in path in
+    Fun.protect
+      ~finally:(fun () -> close_in_noerr ic)
+      (fun () ->
+         let line = input_line ic in
+         match int_of_string_opt (String.trim line) with
+         | Some m -> Some (m land 0o777)
+         | None -> None)
+  with End_of_file | Sys_error _ -> None
+
+let mode_file root ~sha rel =
+  let dir = Filename.concat (mode_meta_dir root) sha in
+  Filename.concat dir (Digest.to_hex (Digest.string rel))
+
+let record_modes_files ~root ~sha ~yield files =
+  let meta = mode_meta_dir root in
+  (try Unix.mkdir meta 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
+    | Unix.Unix_error _ -> ());
+  let sha_dir = Filename.concat meta sha in
+  (try Unix.mkdir sha_dir 0o700 with Unix.Unix_error (Unix.EEXIST, _, _) -> ()
+    | Unix.Unix_error _ -> ());
+  List.iteri
+    (fun index rel ->
+       if index > 0 && index mod 64 = 0 then yield ();
+       let full = Filename.concat root rel in
+       try
+         let st = Unix.lstat full in
+         if st.Unix.st_kind = Unix.S_REG then begin
+           let path = mode_file root ~sha rel in
+           let oc =
+             open_out_gen
+               [ Open_wronly; Open_creat; Open_trunc; Open_binary ]
+               0o600 path
+           in
+           Fun.protect
+             ~finally:(fun () -> close_out_noerr oc)
+             (fun () -> output_string oc (string_of_int (st.Unix.st_perm land 0o777)))
+         end
+       with Unix.Unix_error _ | Sys_error _ -> ())
+    files
+
+let record_modes ~root ~sha =
+  let files =
+    match
+      run_git ~root
+        [ "diff-tree"; "--no-commit-id"; "--name-only"; "-r";
+          "--root"; "-z"; sha ]
+    with
+    | Ok out -> split_nul out
+    | Error _ -> []
+  in
+  record_modes_files ~root ~sha ~yield:(fun () -> ()) files
+
+let recorded_mode ~root ~sha rel =
+  let read_at s = read_mode_file (mode_file root ~sha:s rel) in
+  match read_at sha with
+  | Some _ as m -> m
+  | None ->
+    (match run_git ~root [ "rev-list"; sha; "--"; rel ] with
+     | Error _ -> None
+     | Ok out ->
+       String.split_on_char '\n' out
+       |> List.map String.trim
+       |> List.filter (fun s -> s <> "")
+       |> List.find_map read_at)
+
 (* True when the workspace has anything to record. *)
 let has_changes ~root : bool =
   match run_git ~root [ "add"; "-A"; "--"; "." ] with
@@ -112,7 +186,10 @@ let capture ~root ~reason : (string, string) result =
       | Ok _ ->
         (match run_git ~root [ "rev-parse"; "HEAD" ] with
          | Error e -> Error e
-         | Ok out -> Ok (String.trim out))
+         | Ok out ->
+           let sha = String.trim out in
+           record_modes ~root ~sha;
+           Ok sha)
 
 (* --- cooperative variant for the REPL -------------------------------------
 
@@ -187,7 +264,19 @@ let capture_eio ~env ~clock ~root ~reason ?(timeout = 30.0) ()
               in
               (match git [ "rev-parse"; "HEAD" ] with
                | Error e -> Error e
-               | Ok out -> Ok (`Captured (String.trim out))))
+               | Ok out ->
+                 let sha = String.trim out in
+                 let files =
+                   match
+                     git
+                       [ "diff-tree"; "--no-commit-id"; "--name-only"; "-r";
+                         "--root"; "-z"; sha ]
+                   with
+                   | Ok out -> split_nul out
+                   | Error _ -> []
+                 in
+                 record_modes_files ~root ~sha ~yield:Eio.Fiber.yield files;
+                 Ok (`Captured sha)))
     with Eio.Time.Timeout ->
       Error
         (Printf.sprintf
@@ -265,10 +354,6 @@ let head ~root =
     if sha = "" then Error "snapshot repository has no commits"
     else Ok sha
 
-let split_nul s =
-  String.split_on_char '\000' s
-  |> List.filter (fun item -> item <> "")
-
 let dedupe_paths paths =
   let seen = Hashtbl.create (List.length paths) in
   List.filter
@@ -303,11 +388,9 @@ let path_components path =
   |> List.filter (fun part -> part <> "" && part <> ".")
 
 let normalize_target ~root path =
-  let root =
-    try Unix.realpath root
-    with Unix.Unix_error (e, _, _) ->
-      raise (Sys_error (Unix.error_message e))
-  in
+  match (try Ok (Unix.realpath root) with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)) with
+  | Error e -> Error ("cannot resolve workspace root: " ^ e)
+  | Ok root ->
   let raw_components = path_components path in
   if List.exists (( = ) "..") raw_components then
     Error "path traversal ('..') is not allowed"
@@ -353,45 +436,120 @@ let reject_symlinks root components =
          if (Unix.lstat next).Unix.st_kind = Unix.S_LNK then
            Error (Printf.sprintf "refusing symlink path %s" next)
          else walk next rest
-       with Unix.Unix_error (Unix.ENOENT, _, _) ->
-         Ok
-           (List.fold_left Filename.concat next rest))
+       with
+       | Unix.Unix_error (Unix.ENOENT, _, _) ->
+         Ok (List.fold_left Filename.concat next rest)
+       | Unix.Unix_error (Unix.ENOTDIR, _, _) ->
+         Error (Printf.sprintf "path component is not a directory: %s" next)
+       | Unix.Unix_error (e, _, _) ->
+         Error (Printf.sprintf "cannot inspect %s: %s" next (Unix.error_message e)))
   in
   walk root components
 
-let atomic_write_file path content =
+let private_restore_name path =
+  let base = String.lowercase_ascii (Filename.basename path) in
+  base = ".env" || String.starts_with ~prefix:".env." base
+  || List.mem base
+       [ "id_rsa"; "id_ed25519"; "id_ecdsa"; ".git-credentials"; ".netrc" ]
+  || List.exists
+       (fun suffix -> String.ends_with ~suffix base)
+       [ ".pem"; ".key"; ".p12"; ".pfx"; ".kdbx" ]
+
+let restore_mode ~path ~git_mode =
+  if git_mode land 0o111 <> 0 then
+    if private_restore_name path then 0o700 else 0o755
+  else if private_restore_name path then 0o600
+  else 0o644
+
+let atomic_write_file ~mode path content =
   ensure_parent_dirs (Filename.dirname path);
-  let mode =
-    try (Unix.lstat path).Unix.st_perm
-    with Unix.Unix_error (Unix.ENOENT, _, _) -> 0o644
+  let tmp = ref None in
+  let cleanup () =
+    match !tmp with
+    | Some p when Sys.file_exists p -> (try Sys.remove p with _ -> ())
+    | _ -> ()
   in
-  let tmp = Printf.sprintf "%s.par-undo-%d" path (Unix.getpid ()) in
   try
+    let tmp_path =
+      Filename.temp_file ~temp_dir:(Filename.dirname path)
+        (Filename.basename path ^ ".par-undo-") ""
+    in
+    tmp := Some tmp_path;
     let oc =
       open_out_gen
-        [ Open_wronly; Open_creat; Open_trunc; Open_binary ]
-        mode tmp
+        [ Open_wronly; Open_trunc; Open_binary ]
+        mode tmp_path
     in
     Fun.protect
-      ~finally:(fun () -> if Sys.file_exists tmp then (try Sys.remove tmp with _ -> ()))
+      ~finally:(fun () -> close_out_noerr oc)
       (fun () ->
          output_string oc content;
-         flush oc;
-         close_out oc;
-         Unix.chmod tmp mode;
-         Unix.rename tmp path);
+         flush oc);
+    Unix.chmod tmp_path mode;
+    Unix.rename tmp_path path;
+    tmp := None;
     Ok ()
-  with Sys_error e -> Error e
-    | Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
+  with Sys_error e ->
+    cleanup ();
+    Error e
+    | Unix.Unix_error (e, _, _) ->
+      cleanup ();
+      Error (Unix.error_message e)
+
+let atomic_symlink_file path target =
+  ensure_parent_dirs (Filename.dirname path);
+  let tmp = ref None in
+  let cleanup () =
+    match !tmp with
+    | Some p -> (try Unix.unlink p with Unix.Unix_error _ -> ()); tmp := None
+    | None -> ()
+  in
+  try
+    let tmp_path =
+      Filename.temp_file ~temp_dir:(Filename.dirname path)
+        (Filename.basename path ^ ".par-undo-link-") ""
+    in
+    tmp := Some tmp_path;
+    Unix.unlink tmp_path;
+    Unix.symlink target tmp_path;
+    Unix.rename tmp_path path;
+    tmp := None;
+    Ok ()
+  with
+  | Unix.Unix_error (e, _, _) ->
+    cleanup ();
+    Error (Unix.error_message e)
+  | Sys_error e ->
+    cleanup ();
+    Error e
+
+type snapshot_entry =
+  | Absent
+  | Regular of int * string
+  | Symlink of string
 
 let snapshot_file_at ~root ~sha rel =
   match run_git ~root [ "ls-tree"; "-z"; sha; "--"; rel ] with
   | Error e -> Error e
-  | Ok "" -> Ok None
-  | Ok _ ->
+  | Ok "" -> Ok Absent
+  | Ok listing ->
+    let git_mode =
+      match String.split_on_char ' ' (String.trim listing) with
+      | first :: _ ->
+        (try int_of_string ("0o" ^ first) with _ -> 0)
+      | [] -> 0
+    in
     (match run_git ~root [ "show"; sha ^ ":" ^ rel ] with
      | Error e -> Error e
-     | Ok content -> Ok (Some content))
+     | Ok content ->
+       if git_mode land 0o170000 = 0o120000 then Ok (Symlink content)
+       else
+         let mode =
+           match recorded_mode ~root ~sha rel with
+           | Some m -> m
+           | None -> restore_mode ~path:rel ~git_mode
+         in
+         Ok (Regular (mode, content)))
 
 let undo_file ~root ~(index : int) ~path
     : ((string * string list), string) result =
@@ -422,9 +580,11 @@ let undo_file ~root ~(index : int) ~path
                  | Ok changed ->
                    let result =
                      match snapshot_content with
-                     | Some content ->
-                       atomic_write_file current_path content
-                     | None ->
+                     | Regular (mode, content) ->
+                       atomic_write_file ~mode current_path content
+                     | Symlink target_path ->
+                       atomic_symlink_file current_path target_path
+                     | Absent ->
                        (try
                           if Sys.file_exists current_path then
                             Unix.unlink current_path;

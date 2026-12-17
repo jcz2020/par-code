@@ -15,6 +15,12 @@ type t = {
 }
 
 let rejected_queue : string list list ref = ref []
+let decide_error : string option ref = ref None
+
+let take_error () =
+  let e = !decide_error in
+  decide_error := None;
+  e
 
 let record_rejected labels =
   if labels <> [] then rejected_queue := !rejected_queue @ [ labels ]
@@ -226,10 +232,15 @@ let build_edit ~cwd ?workspace ~input edits_json =
   in
   if parsed = [] then None
   else
+    let path_label =
+      match string_field input "path" with
+      | Some p when String.trim p <> "" -> p
+      | _ -> "(unknown path)"
+    in
     let labels =
       List.mapi
         (fun i (_, old_, _) ->
-           Printf.sprintf "edit %d: %s" (i + 1) (first_line old_))
+           Printf.sprintf "edit %d · %s: %s" (i + 1) path_label (first_line old_))
         parsed
     in
     let rec previews current acc labels parsed =
@@ -260,23 +271,39 @@ let build_edit ~cwd ?workspace ~input edits_json =
     in
     let items = previews old_text [] labels parsed in
     let decide bits =
+      decide_error := None;
       let bits, rejected = selections items bits in
       if not (List.exists Fun.id bits) then None
       else if List.for_all Fun.id bits then
         Some { input; rejected = [] }
       else
-        let chosen_entries =
+        let chosen =
           filter_map2
-            (fun (json, _, _) keep -> if keep then Some json else None)
+            (fun entry keep -> if keep then Some entry else None)
             parsed bits
         in
-        let modified =
-          match input with
-          | `Assoc fields ->
-            `Assoc (("edits", `List chosen_entries) :: List.remove_assoc "edits" fields)
-          | _ -> input
+        let chosen_pairs =
+          List.map (fun (_, old_, new_) -> (old_, new_)) chosen
         in
-        Some { input = modified; rejected }
+        (match Par_code_edit_preview.apply_edits old_text chosen_pairs with
+         | Error missing ->
+           decide_error :=
+             Some
+               (Printf.sprintf
+                  "selected edits do not apply after omitting earlier edits (%s: missing %s); include the earlier edit or reject this one"
+                  path_label (first_line missing));
+           None
+         | Ok _ ->
+           let chosen_entries =
+             List.map (fun (json, _, _) -> json) chosen
+           in
+           let modified =
+             match input with
+             | `Assoc fields ->
+               `Assoc (("edits", `List chosen_entries) :: List.remove_assoc "edits" fields)
+             | _ -> input
+           in
+           Some { input = modified; rejected })
     in
     Some { title = "Review edits"; items; decide }
 
@@ -402,17 +429,38 @@ let build_write ~cwd ?workspace ~input path content =
     | Some old_text ->
       let hunks = unified_hunks_full ~context:3 ~old_text ~new_text:content in
       if hunks = [] then
-        let item =
-          { label = "no change to " ^ path;
-            lines = [ ("No content changes", Par_code_edit_preview.diff_style " ") ] }
-        in
-        Some
-          { title = "Review write";
-            items = [ item ];
-            decide =
-              (function
-                | [ true ] -> Some { input; rejected = [] }
-                | _ -> None) }
+        if old_text = content then
+          let item =
+            { label = "no change to " ^ path;
+              lines = [ ("No content changes", Par_code_edit_preview.diff_style " ") ] }
+          in
+          Some
+            { title = "Review write";
+              items = [ item ];
+              decide =
+                (function
+                  | [ true ] -> Some { input; rejected = [] }
+                  | _ -> None) }
+        else
+          let item =
+            { label = "trailing newline change in " ^ path;
+              lines =
+                [ ("Only the trailing newline changes:",
+                   Par_code_edit_preview.diff_style "@@");
+                  (Printf.sprintf "- old trailing newline: %s"
+                     (if has_trailing_newline old_text then "yes" else "no"),
+                   Par_code_edit_preview.diff_style "-");
+                  (Printf.sprintf "+ new trailing newline: %s"
+                     (if has_trailing_newline content then "yes" else "no"),
+                   Par_code_edit_preview.diff_style "+") ] }
+          in
+          Some
+            { title = "Review write";
+              items = [ item ];
+              decide =
+                (function
+                  | [ true ] -> Some { input; rejected = [] }
+                  | _ -> None) }
       else
         let items =
           List.mapi
@@ -422,6 +470,7 @@ let build_write ~cwd ?workspace ~input path content =
             hunks
         in
         let decide bits =
+          decide_error := None;
           let bits, rejected = selections items bits in
           if not (List.exists Fun.id bits) then None
           else if List.for_all Fun.id bits then Some { input; rejected = [] }
@@ -437,7 +486,10 @@ let build_write ~cwd ?workspace ~input path content =
               ^ "\n"
             in
             (match apply_selected_patch ~old_text patch with
-             | Error _ -> None
+             | Error e ->
+               decide_error :=
+                 Some (Printf.sprintf "selected hunks could not be applied to %s: %s" path e);
+               None
              | Ok selected_content ->
                let last_selected =
                  match List.rev bits with
@@ -456,6 +508,7 @@ let build_write ~cwd ?workspace ~input path content =
 
 let prepare ~(cwd : string) ?workspace ~(tool : string)
     ~(input : Yojson.Safe.t) () : t option =
+  decide_error := None;
   match String.lowercase_ascii tool with
   | "edit" | "str_replace" ->
     (match Yojson.Safe.Util.member "edits" input with

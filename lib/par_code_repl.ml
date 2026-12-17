@@ -321,6 +321,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
      no longer opens with a banner line. *)
   ();
   let conv : Types.conversation option ref = ref (load_initial_conv ui rt resume) in
+  let session_id = ref None in
   let turn_count =
     ref
       (match !conv with
@@ -339,7 +340,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         !conv
     in
     conv := conv_to_save;
-    let _ = Runtime.save_conversation rt ?conversation:conv_to_save ~scope () in
+    let _ =
+      Runtime.save_conversation rt ?conversation:conv_to_save ?session_id:!session_id
+        ~scope ()
+    in
     saved_conv := conv_to_save
   in
   let save_conv_if_dirty () = if !conv != !saved_conv then save_conv () in
@@ -528,7 +532,6 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         (Printf.sprintf "[resume] kept %d run(s) after partial cleanup"
            (List.length failures))
   in
-  let session_id = ref None in
   let replayed_orphans = ref [] in
   let replay_conversation (c : Types.conversation) =
     Par_code_screen.reset_transcript screen;
@@ -635,6 +638,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   let turn_failed_commands = ref 0 in
   let session_warning_level = ref 0 in
   let turn_warning_shown = ref false in
+  let session_cost_snapshot () =
+    match !session_id with
+    | Some sid when String.trim sid <> "" ->
+      Par_code_cost.current_snapshot ~session_id:sid
+    | _ -> Par_code_cost.empty_snapshot
+  in
   Par_code_screen.set_resize_hook screen
     (Some
        (fun () ->
@@ -846,7 +855,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              "[provider] %s has no model yet; use /model %s/<model>" p.name p.name)
       else apply_model_now ~provider:p.name model
   in
-  let rec connect_provider ?(cloud = false) () =
+  let rec connect_provider ?(cloud = false) ?draft () =
     let cfg = current_config () in
     let choices =
       if cloud then
@@ -917,12 +926,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         | None -> raise Cancel_connect
     in
     let existing_for name =
-      Par_code_providers.find_profile (Par_code_config.profiles cfg) name
+      Par_code_providers.find_profile (Par_code_config.stored_profiles cfg) name
     in
     let finish (p : Par_code_providers.profile) model =
       let p = { p with model } in
       match Par_code_connect.validate_profile p with
-      | Error e -> Par_code_ui.render_error ui ("[connect] " ^ e)
+      | Error e ->
+        Par_code_ui.render_error ui ("[connect] " ^ e);
+        (match
+           Par_code_screen.pick screen ~title:"Provider form incomplete"
+             ~items:[ "Edit form"; "Cancel" ] ~initial:0 ()
+         with
+         | Some "Edit form" -> connect_provider ~cloud ~draft:p ()
+         | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
       | Ok () ->
         let save () =
            let cfg = Par_code_connect.upsert_profile_with_consent cfg p in
@@ -948,28 +964,17 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                  ~initial:0 ()
              with
              | Some "Retry verification" -> check ()
-             | Some "Edit form" -> connect_provider ~cloud ()
+             | Some "Edit form" -> connect_provider ~cloud ~draft:p ()
              | Some "Save as unverified" -> save ()
              | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
         in
         check ()
     in
-    (try
-    match Par_code_screen.pick screen ~title:"Connect a provider" ~items ~initial:0 () with
-    | None -> Par_code_ui.render_notice ui "[connect] cancelled"
-    | Some chosen ->
-      let idx =
-        Option.value (List.find_index (( = ) chosen) items) ~default:0
-      in
-      let custom_preset =
-        idx < List.length choices
-        && (snd (List.nth choices idx)).Par_code_providers.id = "custom"
-      in
-      if cloud && idx >= List.length choices then
-        connect_provider ()
-      else if idx < List.length choices && not custom_preset then begin
-        let _, (preset : Par_code_providers.preset) = List.nth choices idx in
-        let existing = existing_for preset.id in
+    let run_preset (preset : Par_code_providers.preset)
+        (draft : Par_code_providers.profile option) =
+        let existing =
+          match draft with Some p -> Some p | None -> existing_for preset.id
+        in
         let key_note =
           match existing with
           | Some p when p.api_key <> "" -> "Enter keeps the saved key"
@@ -1015,10 +1020,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         in
         let fetched = fetch_models probe in
         let default_model =
-          if fetched <> [] then List.hd fetched
-          else match existing with
-            | Some p when p.model <> "" -> p.model
-            | _ -> (match seed_models with m :: _ -> m | [] -> "")
+          Par_code_connect.pick_default_model ~existing ~fetched ~seed:seed_models
         in
         let models =
           Par_code_connect.merge_model_choices ~fetched
@@ -1039,15 +1041,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         if fetched <> [] then
           Par_code_model_cache.update ~name:repo.name ~base:repo.api_base fetched;
         finish repo model
-      end
-      else begin
-        let name =
-          if custom_preset then "custom"
-          else read_prompt "Provider id (e.g. my-gateway): "
-        in
-        if name = "" then Par_code_ui.render_notice ui "[connect] cancelled"
-        else begin
-          let existing = existing_for name in
+    in
+    let run_custom name (draft : Par_code_providers.profile option) =
+          let existing =
+            match draft with Some p -> Some p | None -> existing_for name
+          in
           let base_default =
             match existing with
             | Some p -> (match p.api_base with Some b -> b | None -> "")
@@ -1091,10 +1089,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           in
           let fetched = fetch_models probe in
           let default_model =
-            if fetched <> [] then List.hd fetched
-            else match existing with
-              | Some p when p.model <> "" -> p.model
-              | _ -> (match seed_models with m :: _ -> m | [] -> "")
+            Par_code_connect.pick_default_model ~existing ~fetched ~seed:seed_models
           in
           let models =
             Par_code_connect.merge_model_choices ~fetched
@@ -1115,8 +1110,46 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           if fetched <> [] then
             Par_code_model_cache.update ~name:repo.name ~base:repo.api_base fetched;
           finish repo model
-        end
-      end
+    in
+    (try
+       let action =
+         match draft with
+         | Some p ->
+           (match Par_code_providers.find_preset p.name with
+            | Some preset when preset.id <> "custom" -> `Preset (preset, Some p)
+            | _ -> `Custom (p.name, Some p))
+         | None ->
+           (match
+              Par_code_screen.pick screen ~title:"Connect a provider" ~items
+                ~initial:0 ()
+            with
+            | None -> `Cancel
+            | Some chosen ->
+              let idx =
+                Option.value (List.find_index (( = ) chosen) items) ~default:0
+              in
+              let custom_preset =
+                idx < List.length choices
+                && (snd (List.nth choices idx)).Par_code_providers.id = "custom"
+              in
+              if cloud && idx >= List.length choices then `More
+              else if idx < List.length choices && not custom_preset then
+                let _, preset = List.nth choices idx in
+                `Preset (preset, None)
+              else `Custom_form custom_preset)
+       in
+       match action with
+       | `Cancel -> Par_code_ui.render_notice ui "[connect] cancelled"
+       | `More -> connect_provider ()
+       | `Preset (preset, draft) -> run_preset preset draft
+       | `Custom (name, draft) -> run_custom name draft
+       | `Custom_form custom_preset ->
+         let name =
+           if custom_preset then "custom"
+           else read_prompt "Provider id (e.g. my-gateway): "
+         in
+         if name = "" then Par_code_ui.render_notice ui "[connect] cancelled"
+         else run_custom name None
      with Cancel_connect ->
        Par_code_ui.render_notice ui "[connect] cancelled")
   in
@@ -1132,16 +1165,42 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     | Some choice when choice = cloud_item -> connect_provider ~cloud:true ()
     | Some _ -> connect_provider ()
     | None -> Par_code_ui.render_notice ui "[connect] cancelled"
-  and connect_local () =
-    Par_code_ui.render_notice ui "Scanning local model services...";
+  and connect_local ?draft () =
     let discovered =
-      match Par_code_setup.env (), Par_code_setup.clock () with
-      | Some env, Some clock ->
-        (try
-           Par_code_connect.probe_local_models_with_net
-             ~net:(Eio.Stdenv.net env) ~clock ()
-         with _ -> [])
-      | _ -> []
+      match draft with
+      | Some (p : Par_code_providers.profile) ->
+        (match p.api_base with
+         | Some base when String.trim base <> "" ->
+           let base = String.trim base in
+           let models =
+             if p.models <> [] then p.models
+             else if String.trim p.model <> "" then [ p.model ]
+             else []
+           in
+           let label =
+             match
+               List.find_opt
+                 (fun (c : Par_code_embedding.candidate) ->
+                    String.lowercase_ascii
+                      (Par_code_embedding.normalize_openai_base c.base_url)
+                    = String.lowercase_ascii
+                        (Par_code_embedding.normalize_openai_base base))
+                 (Par_code_connect.local_endpoints ())
+             with
+             | Some c -> c.label
+             | None -> p.name
+           in
+           [ { Par_code_connect.label; base_url = base; models } ]
+         | _ -> [])
+      | None ->
+        Par_code_ui.render_notice ui "Scanning local model services...";
+        (match Par_code_setup.env (), Par_code_setup.clock () with
+         | Some env, Some clock ->
+           (try
+              Par_code_connect.probe_local_models_with_net
+                ~net:(Eio.Stdenv.net env) ~clock ()
+            with _ -> [])
+         | _ -> [])
     in
     match discovered with
     | [] ->
@@ -1150,7 +1209,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
          Par_code_screen.pick screen ~title:"Local models"
            ~items:[ "Retry"; "Back"; "Cancel" ] ~initial:0 ()
        with
-       | Some "Retry" -> connect_local ()
+       | Some "Retry" ->
+         (match draft with
+          | Some p -> connect_local ~draft:p ()
+          | None -> connect_local ())
        | Some "Back" -> connect_now ()
        | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
     | found ->
@@ -1172,10 +1234,25 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       (match endpoint with
        | None -> connect_now ()
        | Some endpoint ->
+         let default_model =
+           match draft with
+           | Some p when String.trim p.model <> "" -> String.trim p.model
+           | _ -> (match endpoint.models with m :: _ -> m | [] -> "")
+         in
+         let model_items =
+           if default_model <> "" && not (List.mem default_model endpoint.models)
+           then endpoint.models @ [ default_model ]
+           else endpoint.models
+         in
          let model =
            match
              Par_code_screen.pick screen ~title:"Local model"
-               ~items:endpoint.models ~initial:0 ~allow_custom:true ()
+               ~items:model_items
+               ~initial:
+                 (Option.value
+                    (List.find_index (( = ) default_model) model_items)
+                    ~default:0)
+               ~allow_custom:true ()
            with
            | Some m -> String.trim m
            | None -> ""
@@ -1214,7 +1291,14 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            let rec verify () =
              match Par_code_connect.validate_profile profile with
              | Error e ->
-               Par_code_ui.render_error ui ("[connect] " ^ e)
+               Par_code_ui.render_error ui ("[connect] " ^ e);
+               (match
+                  Par_code_screen.pick screen
+                    ~title:"Provider form incomplete"
+                    ~items:[ "Edit form"; "Cancel" ] ~initial:0 ()
+                with
+                | Some "Edit form" -> connect_local ~draft:profile ()
+                | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
              | Ok () ->
                let checked =
                  match Par_code_setup.env (), Par_code_setup.clock () with
@@ -1239,7 +1323,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                       ~initial:0 ()
                   with
                   | Some "Retry verification" -> verify ()
-                  | Some "Edit form" -> connect_local ()
+                  | Some "Edit form" -> connect_local ~draft:profile ()
                   | Some "Save as unverified" -> save ()
                   | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
            in
@@ -1988,7 +2072,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                         Par_code_goal.pause_goal ();
                         Par_code_ui.render_notice ui
                           (Par_code_i18n.t "goal.set"
-                           ^ " \xe2\x80\x94 /goal resume to continue]")
+                           ^ " \xe2\x80\x94 /goal resume to continue")
                       | _ -> Par_code_ui.render_cancel ui "[cancelled by user]")
                    | Par_code_chain.Abort_goal r ->
                      (match !Par_code_goal.current with
@@ -2186,14 +2270,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 let turn_tokens = !cost.total_tokens - cost_before_turn in
                 last_turn_tokens := turn_tokens;
                 let cfg_now = current_config () in
-                let ledger =
-                  match !session_id with
-                  | Some sid ->
-                    Par_code_cost.current_snapshot ~session_id:sid
-                  | None -> Par_code_cost.empty_snapshot
-                in
-                if ledger.responses = 0 && !cost.llm_calls > 0 then
-                  ();
+                let ledger = session_cost_snapshot () in
                 (match cfg_now.Par_code_config.turn_warning_tokens with
                  | Some limit when limit > 0 && turn_tokens >= limit
                                   && not !turn_warning_shown ->
@@ -2664,8 +2741,15 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                      | Ok (Some c) ->
                        conv := Some c;
                        session_id := Some full;
+                       saved_conv := Some c;
+                       (try Runtime.set_session_id rt full with _ -> ());
                        turn_count :=
                          Par_code_session.turn_count_of_conversation c;
+                       cost := empty_cost;
+                       session_warning_level := 0;
+                       last_turn_tokens := 0;
+                       turn_warning_shown := false;
+                       refresh_status screen ~tokens:0;
                        (* v0.18.8: the screen and the model must tell the same
                           story. Drop the old transcript, mark the boundary,
                           and replay the stored user/assistant text. *)
@@ -2757,7 +2841,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              (match paths with
               | [] -> "  Instructions: none"
               | _ -> "  Instructions: " ^ String.concat ", " paths)
-         | "/reset" -> conv := None; Par_code_ui.render_notice ui "[conversation reset]"
+         | "/reset" ->
+             let fresh = Par_code_session.generate_uuid () in
+             conv := None;
+             saved_conv := None;
+             session_id := Some fresh;
+             (try Runtime.set_session_id rt fresh with _ -> ());
+             turn_count := 0;
+             cost := empty_cost;
+             session_warning_level := 0;
+             last_turn_tokens := 0;
+             turn_warning_shown := false;
+             refresh_status screen ~tokens:0;
+             Par_code_ui.render_notice ui "[conversation reset]"
            | "/memory" ->
            let args =
              if String.length trimmed > 7 then
@@ -2905,20 +3001,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               | None -> 0
             in
             let cfg_now = current_config () in
-            let sid = match !session_id with Some s -> s | None -> "" in
-            let ledger =
-              if sid = "" then Par_code_cost.empty_snapshot
-              else Par_code_cost.current_snapshot ~session_id:sid
-            in
-            let ledger =
-              if ledger.responses = 0 && !cost.llm_calls > 0 then
-                { Par_code_cost.requests = !cost.llm_calls;
-                  responses = !cost.llm_calls;
-                  prompt_tokens = !cost.prompt_tokens;
-                  completion_tokens = !cost.completion_tokens;
-                  total_tokens = !cost.total_tokens }
-              else ledger
-            in
+            let ledger = session_cost_snapshot () in
             let warnings =
               (match cfg_now.Par_code_config.session_warning_tokens with
                | Some limit when limit > 0 && ledger.total_tokens >= limit ->
@@ -3014,7 +3097,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             end else if rest = "pause" then begin
               Par_code_goal.pause_goal ();
               Par_code_ui.render_notice ui
-                (Par_code_i18n.t "goal.set" ^ " paused")
+                (Par_code_i18n.t "goal.paused")
             end else if rest = "resume" then begin
               goal_verify_approved := false;
               if Par_code_goal.resume_goal () then
@@ -3633,14 +3716,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 (fun image ->
                    match Par_code_image.append_checked !queued image with
                    | Error e -> Par_code_ui.render_error ui ("[image] " ^ e)
-                   | Ok next -> queued := next)
+                   | Ok next ->
+                     queued := next;
+                     Par_code_ui.render_notice ui
+                       ("[image] queued " ^ Par_code_image.label image))
                 dropped_images;
-              pending_images := !queued;
-              List.iter
-                (fun (image : Par_code_image.t) ->
-                   Par_code_ui.render_notice ui
-                     ("[image] queued " ^ Par_code_image.label image))
-                dropped_images
+              pending_images := !queued
             end;
             let remaining =
               if String.trim remaining = "" && !pending_images <> [] then

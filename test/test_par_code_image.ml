@@ -120,6 +120,38 @@ let test_uri_extraction_and_sanitize () =
            blocks);
       ignore (read_file path))
 
+let test_sanitize_url_image_block () =
+  let block =
+    Par.Types.Image_block
+      { source = Par.Types.Url "https://example.com/a.png";
+        media_type = "image/png";
+        data = "";
+        detail = None;
+        cache_control = None }
+  in
+  let message : Par.Types.message =
+    { role = Par.Types.User;
+      content_blocks = [ block ];
+      tool_calls = None;
+      tool_call_id = None;
+      name = None }
+  in
+  let conv : Par.Types.conversation =
+    { messages = [ message ]; metadata = [] }
+  in
+  let clean = Par_code_image.sanitize_conversation ~images:[] conv in
+  let blocks = (List.hd clean.Par.Types.messages).content_blocks in
+  Alcotest.(check bool) "url image replaced" true
+    (List.exists
+       (function
+         | Par.Types.Text_block { text = "[image attached]"; _ } -> true
+         | _ -> false)
+       blocks);
+  Alcotest.(check bool) "no image block remains" false
+    (List.exists
+       (function Par.Types.Image_block _ -> true | _ -> false)
+       blocks)
+
 let test_vision_error_detection () =
   Alcotest.(check bool) "image unsupported" true
     (Par_code_image.is_vision_error
@@ -133,5 +165,6 @@ let () =
         Alcotest.test_case "load and content blocks" `Quick test_load_and_content_blocks;
         Alcotest.test_case "rejections" `Quick test_rejections;
         Alcotest.test_case "URI extraction and sanitize" `Quick test_uri_extraction_and_sanitize;
+        Alcotest.test_case "sanitize url image" `Quick test_sanitize_url_image_block;
         Alcotest.test_case "vision error" `Quick test_vision_error_detection;
       ] ]

@@ -42,6 +42,9 @@ let ipv6_string addr = String.lowercase_ascii (Unix.string_of_inet_addr addr)
 let public_ipv6 addr =
   let s = ipv6_string addr in
   if s = "::" || s = "::1" then false
+  else if starts_with ~prefix:"64:ff9b:" s
+          || starts_with ~prefix:"2002:" s
+  then false
   else
     match String.index_opt s ':' with
     | None -> false
@@ -70,7 +73,7 @@ let public_ipv6 addr =
         (match int_of_string_opt ("0x" ^ first) with
          | Some h ->
            not ((h >= 0xfc00 && h <= 0xfdff)
-                || (h >= 0xfe80 && h <= 0xfebf)
+                || (h >= 0xfe80 && h <= 0xfeff)
                 || (h >= 0xff00 && h <= 0xffff))
          | None -> false)
 
@@ -103,7 +106,7 @@ let resolve_host host =
            | Unix.ADDR_UNIX _ -> None)
   with _ -> []
 
-let check_url () raw_url =
+let validate_url_shape raw_url =
   let raw_url = String.trim raw_url in
   if raw_url = "" then Error "url is empty"
   else
@@ -124,22 +127,68 @@ let check_url () raw_url =
             (match Uri.userinfo uri with
              | Some _ -> Error "urls with embedded credentials are not allowed"
              | None ->
-               let addresses = resolve_host host in
-               if addresses = [] then
-                 Error (Printf.sprintf "cannot resolve host %S" host)
-               else if List.exists
-                         (fun ip -> not (is_public_inet_addr ip)) addresses
-               then
-                 Error
-                   (Printf.sprintf
-                      "host %S resolves to a private, local, or reserved address"
-                      host)
-               else
-                 let normalized = Uri.with_fragment uri None in
-                 Ok (normalized, String.lowercase_ascii host)))
+               let normalized = Uri.with_fragment uri None in
+               Ok (normalized, String.lowercase_ascii host)))
        | "" -> Error "url must include http:// or https://"
        | other ->
          Error (Printf.sprintf "unsupported URL scheme %S; use http or https" other))
+
+let check_url () raw_url =
+  match validate_url_shape raw_url with
+  | Error _ as e -> e
+  | Ok (uri, host) ->
+    let addresses = resolve_host host in
+    if addresses = [] then
+      Error (Printf.sprintf "cannot resolve host %S" host)
+    else if List.exists
+              (fun ip -> not (is_public_inet_addr ip)) addresses
+    then
+      Error
+        (Printf.sprintf
+           "host %S resolves to a private, local, or reserved address"
+           host)
+    else Ok (uri, host)
+
+let check_url_eio ~net ~clock raw_url =
+  match validate_url_shape raw_url with
+  | Error _ as e -> e
+  | Ok (uri, host) ->
+    (try
+       let addrs =
+         Eio.Time.with_timeout_exn clock timeout_seconds (fun () ->
+             Eio.Net.getaddrinfo_stream net host ~service:"80")
+       in
+       let ips =
+         List.filter_map
+           (function
+             | `Tcp (ip, _) ->
+               (try
+                  Some
+                    (Unix.inet_addr_of_string
+                       (Format.asprintf "%a" Eio.Net.Ipaddr.pp ip))
+                with _ -> None)
+             | `Unix _ -> None)
+           addrs
+       in
+       if ips = [] then
+         Error (Printf.sprintf "cannot resolve host %S" host)
+       else if List.exists (fun ip -> not (is_public_inet_addr ip)) ips then
+         Error
+           (Printf.sprintf
+              "host %S resolves to a private, local, or reserved address"
+              host)
+       else Ok (uri, host)
+     with
+     | Eio.Time.Timeout ->
+       Error (Printf.sprintf "DNS resolution timed out for %S" host)
+     | exn ->
+       Error (Printf.sprintf "cannot resolve host %S: %s" host
+                (Printexc.to_string exn)))
+
+let authority uri host =
+  match Uri.port uri with
+  | Some port -> Printf.sprintf "%s:%d" host port
+  | None -> host
 
 let header_value headers name =
   List.find_map
@@ -212,17 +261,18 @@ let fetch_once ~net ~clock uri =
 
 let fetch_with_redirects ~net ~clock ~confirm raw_url =
   let rec go redirects current_url =
-    match check_url () current_url with
+    match check_url_eio ~net ~clock current_url with
     | Error _ as e -> e
     | Ok (uri, host) ->
       let scheme =
         Uri.scheme uri |> Option.map String.lowercase_ascii
         |> Option.value ~default:"http"
       in
-      if not (confirm scheme host) then
+      if not (confirm scheme (authority uri host)) then
         Error
           (Printf.sprintf
-             "domain %s was not approved for this session" host)
+             "domain %s was not approved for this session"
+             (authority uri host))
       else
       (try
          match fetch_once ~net ~clock uri with
@@ -315,7 +365,7 @@ let make_tool ~net ~clock ~ui =
       tool_error ~retryable:false ~category:(Types.Invalid_input "missing url")
         "Missing url parameter"
     else
-      match check_url () url with
+      match check_url_eio ~net ~clock url with
       | Error e ->
         tool_error ~retryable:false ~category:(Types.Invalid_input e) e
       | Ok (uri, host) ->
@@ -323,10 +373,11 @@ let make_tool ~net ~clock ~ui =
           Uri.scheme uri |> Option.map String.lowercase_ascii
           |> Option.value ~default:"http"
         in
-        if not (confirm_domain scheme host) then
+        let authority = authority uri host in
+        if not (confirm_domain scheme authority) then
           tool_error ~retryable:false
             ~category:(Types.Permission_denied "web domain confirmation denied")
-            ("Domain " ^ host ^ " was not approved for this session")
+            ("Domain " ^ authority ^ " was not approved for this session")
         else
           let key = Uri.to_string uri in
           match Hashtbl.find_opt cache key with

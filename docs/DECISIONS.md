@@ -4359,6 +4359,37 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 
 **回退方式**: 无需代码回退；重新打开 #61，按届时的真实需求单独提交最小切片设计。
 
+## [2026-12-17] 普通用户可用性批次 review 修复：安全边界、连接、会话与观测
+
+**Tag**: Fix / Safety / UX
+
+**变更前**: 2026-12-17 对 `3ed4afc..301195c` 的只读 review 确认了多项宿主侧缺陷：Bash 审批只看路径样式参数且符号链接可绕过；`par ask`/管道虽默认禁止编辑工具，但 `write_plan_file`/`find -fprint`/`git branch|tag` 等仍可在无快照下写文件；`~/.par`、`/etc` 等敏感目录本身可被当作 workspace root；图片保护前缀未先 canonicalize；`par connect` 会在旧配置解析失败时覆盖整份 `config.json`，重连已有 profile 会把模型改成 `/models` 第一项，失败后修改表单丢失已填值；loopback 用字符串前缀判断会把 `localhost.invalid` 误当本地并自动同意共享项目记忆；`/sessions`/`/reset` 不同步 Runtime session id 会导致串会话/成本归属错误；Goal 验证的 `a` 不落盘、doom 强判可在验证被拒时仍标 Met、超时只杀 shell 且输出上限 stdout/stderr 各算一份；单文件撤销丢原模式且把符号链接写成文本；编辑审查部分接受会留下失效的后续 edit、拒绝标签缺路径、只改尾随换行误报无变化；图片超限仍提示 queued；`fetch_url` 用同步 DNS 且确认 key 不含端口，部分 IPv6 特殊范围未拦截。
+
+**变更后**: 宿主侧按阶段修复并由回归测试覆盖：审批路径候选覆盖裸文件名/已存在文件和 `find -fprint|fprintf|fls`、`git branch/tag/remote` 不再当只读，bash 审批使用 Runtime workspace；无 `--allow-edits` 时非交互 bash 的 Ask 动作直接失败关闭，`write_plan_file`/`plan_submit` 纳入编辑 hook；工作区拒绝敏感前缀内的 root；图片保护前缀先 realpath 且 `Image_block` 任意来源都清理；`par connect` 加载失败不覆盖配置，重连保留原模型，Modify/Edit form 以 draft 保留已填值，TUI 校验失败可返回编辑；loopback 用 URI 精确比较 scheme/host 并拒绝 userinfo；`/sessions` 设置 Runtime session id 且 `/reset` 铸新 id，切换/重置清理告警状态，保存显式带 session id；Goal 验证 `a` 写入项目 approvals，doom 强判在验证不可用时阻断，shell 超时/取消不再等待管道子进程，输出统一截到 32 KiB；单文件撤销用变更文件的模式元数据恢复精确权限并恢复符号链接；编辑审查校验部分选择并保留错误、标签带路径、尾换行有可见 diff；图片只对成功入队项提示；`fetch_url` 使用 Eio 解析并置于超时内、确认 key 含端口、IPv6 特殊网段收紧；README、release Intel pin 容错、build-macos 架构断言/函数顺序与安装器旧 tag 源码回退同步。
+
+**原因**: 这些行为直接关系到用户数据（会话/配置/项目记忆）不被误写、误发或被不可逆地破坏；修复放在宿主边界并保留 PAR 公共契约，不在 par-code 侧自建替代实现。
+
+**影响范围**: `lib/par_code_{approvals,setup,workspace,image,config,connect,repl,session,chain,goal_verify,shell,snapshot,edit_review,fetch_url,i18n,embedding}.ml|.mli`、`bin/main.ml`、`README.md`、`scripts/{build-macos.sh,install.sh}`、`.github/workflows/release.yml` 及对应 `test_par_code_*` 回归用例；不 bump 版本号，不改 PAR pin 或 SQLite schema（快照模式元数据只写入 `.par/snapshot.git/par-code-modes/`）。
+
+**回退方式**: 每个模块可按阶段独立 revert；新增配置字段与一致性记录均为可选/可忽略，旧 config 与快照仍可读；快照模式元数据缺失时回退到原 git mode/默认 0644，不影响 `/undo` 主流程。
+
+## [2026-12-17] PAR 上游缺陷：Workspace.admit 符号链接逃逸与 Http_client 解析/流式缓冲边界
+
+**Tag**: PAR boundary / Security
+
+**变更前**: PAR `0.21.0-beta.20261214` 的 `Workspace.admit` 对相对路径和不存在叶子路径只用词法归一化：项目内 `out -> /tmp/outside` 时写 `out/new.txt` 会真的落盘到工作区外；相对符号链接 `leak -> 外部文件` 也会返回 `Ok`。同时 `Http_client.connect_tcp` 在校验后重新解析主机（DNS 重绑定），`do_stream` 的 `read_line`/chunked reader 可在宿主 512 KiB 上限检查前分配大块内存。par-code 的审批与 `fetch_url` 依赖这些接口，宿主无法在不复制 SDK HTTP/workspace 实现的前提下完全封住。
+
+**变更后**: 不改 PAR 仓库，也不在 par-code 侧自建替代实现。向 `jcz2020/par` 提交两个 bug issue：
+- [jcz2020/par#64](https://github.com/jcz2020/par/issues/64) “Workspace.admit follows symlinks outside the workspace root (relative and missing-leaf paths)”：要求对相对路径和任意未创建叶子解析现有父目录符号链接后再做 root/sensitive 校验。
+- [jcz2020/par#65](https://github.com/jcz2020/par/issues/65) “Http_client re-resolves DNS after validation and buffers unbounded line/chunk data in do_stream”：要求提供校验后绑定连接地址的接口（保留 SNI/Host），并对 `do_stream` 行/chunk 读取在分配前执行上限或提供调用方可控的字节级流式读取。
+
+**原因**: 地址解析与流式读取、workspace 准入属于 PAR 的公共运行时边界；宿主绕过会掩盖上游缺陷并形成第二套语义，违反项目“发现限制先修 PAR”的约定。
+
+**影响范围**: `docs/DECISIONS.md` 与 `jcz2020/par` issues；本次不改 PAR 代码；par-code 侧只修复宿主可独立承担的部分（审批路径分类、Eio DNS 超时、端口粒度确认、IPv6 过滤、尺寸后置上限）。
+
+**回退方式**: 删除本条目与对应 issue 记录即可；不改变当前 pin、版本号或构建流程。
+
+
 ## [2026-12-17] Token 配额执行需由 PAR 提供真实 `resource_quota`
 
 **Tag**: PAR boundary / Cost / Safety
@@ -4414,3 +4445,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `docs/DECISIONS.md` 与 `jcz2020/par-code#61`；不改代码、SDK schema、现有会话格式或版本号。
 
 **回退方式**: 无需代码回退；未来决策以新的 append-only 条目记录，并据此更新 issue。
+
+## [2026-12-17] v0.20.5 review 修复：成本归属、连接默认模型、非交互只读审批与进程组清理
+
+**Tag**: Fix / Safety / Reliability
+
+**变更前**: 第二轮 review 发现上一批修复仍有宿主侧缺口：`capture_eio` 里的 `record_modes` 使用同步 git/文件调用，可能重新卡住 TUI；`/reset` 和切换无 ledger 的会话时 `/cost` 与告警回退到进程级旧成本；CLI `par connect` 的新预设会被幽灵 legacy profile 或 preset seed 压住已拉取模型列表；非交互 `par ask` 把所有 Ask 类 bash（包括 `cat /etc/hosts`、`env`）都误报成文件修改拒绝；Goal 验证非零退出在 judge 路径仍可能标成完成，单流 32 KiB 截断缺少提示；单文件撤销创建符号链不是原子的，超时仅杀 `/bin/sh` 不清理管道子进程。
+
+**变更后**: `capture_eio` 改用 Eio git 列文件并在模式采集中每批 `yield`；删除 session 成本对全局 `!cost` 的回退，`/sessions` 与 `/reset` 清零当前成本与状态栏；connect 以 `stored_profiles` 判断既有档案并新增 `pick_default_model`（真实旧模型保留、新档案优先 fetched）；新增 `command_may_write`，仅对可能写文件的 bash 在无 `--allow-edits` 时失败关闭，只读命令继续走原审批提示；Goal 验证非零退出在 claim/doom/mod-3 路径统一阻断，输出采集保留 1 字节哨兵让截断标记可靠出现；单文件符号链恢复改为同目录临时链 + rename；`Par_code_shell` 用 `Eio_unix.Process.spawn_unix ~pgid:0` 启动并在取消/超时/异常时向进程组发 TERM/KILL，回归测试覆盖后台子进程清理。
+
+**原因**: 这些是普通用户在手机上使用 par-code 时直接可见的正确性、数据隔离和响应性边界；修复保持宿主职责不变，不绕过 PAR 上游 #64/#65。
+
+**影响范围**: `lib/par_code_{snapshot,repl,connect,approvals,setup,chain,goal_verify,shell}.ml|.mli`、对应单测与 `test/integration/cli/ordinary_user_test.sh`，以及 CHANGES/AGENTS/版本号；无配置 schema 或 PAR pin 变更。
+
+**回退方式**: 按模块独立 revert 可恢复旧行为；新增 `pick_default_model`/`command_may_write` 仅宿主内部使用，旧 config、快照和 session 数据无需迁移。

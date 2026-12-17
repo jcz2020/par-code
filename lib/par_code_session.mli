@@ -76,3 +76,6 @@ val export_markdown :
 val fork : string -> (string, string) result
 (** Fork a session: copy its conversation to a new session ID.
     Returns [Ok new_id] on success. The original session is untouched. *)
+
+val generate_uuid : unit -> string
+(** Mint a fresh session identifier. *)

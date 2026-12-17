@@ -167,6 +167,53 @@ let test_undo_file_rejects_unsafe_paths () =
       Unix.symlink (Filename.concat root "a.txt") link;
       bad "link.txt")
 
+let test_undo_file_preserves_mode () =
+  with_workspace (fun root ->
+      let script = Filename.concat root "run.sh" in
+      write_file script "#!/bin/sh\necho hi\n";
+      Unix.chmod script 0o700;
+      (match Par_code_snapshot.capture ~root ~reason:"before" with
+       | Ok _ -> ()
+       | Error e -> Alcotest.failf "capture: %s" e);
+      Unix.unlink script;
+      (match Par_code_snapshot.undo_file ~root ~index:0 ~path:"run.sh" with
+       | Error e -> Alcotest.failf "undo_file: %s" e
+       | Ok _ -> ());
+      Alcotest.(check string) "script content restored" "#!/bin/sh\necho hi\n"
+        (read_file script);
+      let perm = (Unix.lstat script).Unix.st_perm in
+      Alcotest.(check int) "script mode restored" 0o700 perm)
+
+let test_undo_file_restores_symlink () =
+  with_workspace (fun root ->
+      let target = Filename.concat root "target.txt" in
+      let link = Filename.concat root "link.txt" in
+      write_file target "target";
+      Unix.symlink "target.txt" link;
+      (match Par_code_snapshot.capture ~root ~reason:"before" with
+       | Ok _ -> ()
+       | Error e -> Alcotest.failf "capture: %s" e);
+      Unix.unlink link;
+      (match Par_code_snapshot.undo_file ~root ~index:0 ~path:"link.txt" with
+       | Error e -> Alcotest.failf "undo_file: %s" e
+       | Ok _ -> ());
+      Alcotest.(check bool) "link is a symlink" true
+        ((Unix.lstat link).Unix.st_kind = Unix.S_LNK);
+      Alcotest.(check string) "link target restored" "target.txt"
+        (Unix.readlink link))
+
+let test_undo_file_rejects_non_directory_component () =
+  with_workspace (fun root ->
+      write_file (Filename.concat root "plain") "content";
+      (match Par_code_snapshot.capture ~root ~reason:"before" with
+       | Ok _ -> ()
+       | Error e -> Alcotest.failf "capture: %s" e);
+      (match
+         Par_code_snapshot.undo_file ~root ~index:0 ~path:"plain/child"
+       with
+       | Error _ -> ()
+       | Ok _ -> Alcotest.fail "non-directory component must be rejected"))
+
 let () =
   Alcotest.run "par_code_snapshot"
     [ "snapshots", [
@@ -178,5 +225,8 @@ let () =
         Alcotest.test_case "changed files since" `Quick test_changed_files_since;
         Alcotest.test_case "single file undo" `Quick test_undo_file_restores_only_one;
         Alcotest.test_case "single file unsafe paths" `Quick test_undo_file_rejects_unsafe_paths;
+        Alcotest.test_case "single file mode" `Quick test_undo_file_preserves_mode;
+        Alcotest.test_case "single file symlink" `Quick test_undo_file_restores_symlink;
+        Alcotest.test_case "single file non-directory" `Quick test_undo_file_rejects_non_directory_component;
       ];
     ]

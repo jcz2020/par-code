@@ -123,13 +123,25 @@ let flag_value a =
 
 (** Path-like tokens, including the value of [--flag=value] options (for
     example [git diff --no-index=/outside] and [--output=/tmp/log]). *)
+let path_exists p =
+  try
+    ignore (Unix.lstat p);
+    true
+  with Unix.Unix_error _ -> false
+
 let path_candidates argv =
   let out = ref [] in
+  let add a =
+    if looks_like_path a || is_sensitive_path a || path_exists a then
+      out := a :: !out
+  in
+  (match argv with
+   | [] -> ()
+   | _argv0 :: args -> List.iter add args);
   List.iter
     (fun a ->
-       if looks_like_path a || is_sensitive_path a then out := a :: !out;
        match flag_value a with
-       | Some v when looks_like_path v || is_sensitive_path v ->
+       | Some v when looks_like_path v || is_sensitive_path v || path_exists v ->
          out := v :: !out
        | _ -> ())
     argv;
@@ -149,8 +161,7 @@ let shell_interpreters =
   [ "sh"; "bash"; "zsh"; "dash"; "fish"; "python"; "python3";
     "node"; "ruby"; "perl"; "pwsh" ]
 
-let git_read_subcommands =
-  [ "status"; "log"; "diff"; "show"; "branch"; "tag"; "remote" ]
+let git_read_subcommands = [ "status"; "log"; "diff"; "show" ]
 
 let is_git_read argv =
   match argv with
@@ -169,7 +180,10 @@ let find_runs_programs argv =
   match argv with
   | "find" :: _ ->
     List.exists
-      (fun a -> List.mem a [ "-exec"; "-execdir"; "-ok"; "-okdir"; "-delete" ])
+      (fun a ->
+         List.mem a
+           [ "-exec"; "-execdir"; "-ok"; "-okdir"; "-delete";
+             "-fprint"; "-fprint0"; "-fprintquoted"; "-fprintf"; "-fls" ])
       argv
   | _ -> false
 
@@ -184,6 +198,33 @@ let git_runs_outside_or_pushes argv =
          || (String.length a >= 9 && String.sub a 0 9 = "--output="))
       argv
   | _ -> false
+
+let trim_trailing_slash p =
+  let rec go s =
+    let n = String.length s in
+    if n > 1 && s.[n - 1] = '/' then go (String.sub s 0 (n - 1)) else s
+  in
+  go p
+
+let path_under ~root path =
+  let root = trim_trailing_slash root in
+  if root = "/" then String.length path > 0 && path.[0] = '/'
+  else
+    path = root
+    || (String.length path > String.length root
+        && String.sub path 0 (String.length root) = root
+        && path.[String.length root] = '/')
+
+let resolved_outside_root ws c =
+  let root = Par.Workspace.root ws in
+  let full = if Filename.is_relative c then Filename.concat root c else c in
+  try
+    let canonical = Unix.realpath full in
+    let canonical_root =
+      try Unix.realpath root with Unix.Unix_error _ -> root
+    in
+    not (path_under ~root:canonical_root canonical)
+  with Unix.Unix_error _ -> false
 
 let classify (ws : Par.Workspace.workspace) ~(argv : string list) : class_ =
   let argv0 = match argv with x :: _ -> x | [] -> "" in
@@ -200,6 +241,8 @@ let classify (ws : Par.Workspace.workspace) ~(argv : string list) : class_ =
       List.iter (fun c ->
         if not !unknown && not (is_special_file c) then
           if string_has_shell_meta c then unknown := true
+          else if resolved_outside_root ws c then
+            external_paths := c :: !external_paths
           else if is_sensitive_path c then
             sensitive_paths := c :: !sensitive_paths
           else
@@ -272,7 +315,7 @@ let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
   else if List.mem argv0 shell_interpreters && has_shell_string argv then
     Ask (Par_code_i18n.t "approval.unparsed")
   else if find_runs_programs argv then
-    Ask "find -exec/-delete runs other programs"
+    Ask "find -exec/-delete/-fprint runs programs or writes files"
   else if git_runs_outside_or_pushes argv then
     Ask "git option reads/writes outside the project or pushes"
   else if List.exists string_has_shell_meta argv then
@@ -296,3 +339,25 @@ let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
         Ask (Par_code_i18n.t "approval.outside")
       else decide_by_path ()
     | `Always -> Allow
+
+let read_only_always_ask =
+  [ "env"; "printenv"; "ps"; "top"; "kill"; "pkill"; "killall" ]
+
+(** Conservative answer to "could this command change files?" for the
+    non-interactive write guard. Unknown commands count as writable; known
+    inspection commands and read-only git commands do not. *)
+let command_may_write argv =
+  let argv0 = match argv with x :: _ -> x | [] -> "" in
+  if List.exists string_has_shell_meta argv then true
+  else if List.mem argv0 delete_class_commands then true
+  else if List.mem argv0 shell_interpreters then true
+  else if find_runs_programs argv then true
+  else if git_runs_outside_or_pushes argv then true
+  else
+    match argv with
+    | "git" :: sub :: _ -> not (List.mem sub git_read_subcommands)
+    | [ "git" ] -> true
+    | _ ->
+      if List.mem argv0 inspect_commands then false
+      else if List.mem argv0 read_only_always_ask then false
+      else true

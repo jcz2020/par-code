@@ -19,6 +19,14 @@ let write_file path content =
 
 let json s = Yojson.Safe.from_string s
 
+let string_contains hay needle =
+  let rec go i =
+    if i + String.length needle > String.length hay then false
+    else if String.sub hay i (String.length needle) = needle then true
+    else go (i + 1)
+  in
+  needle = "" || go 0
+
 let get_input (decision : Par_code_edit_review.decision option) =
   match decision with
   | Some d -> d.input
@@ -45,6 +53,9 @@ let test_edit_partial () =
         | d -> d.rejected
       in
       Alcotest.(check int) "one rejected" 1 (List.length rejected);
+      Alcotest.(check bool) "rejected label names path" true
+        (String.length (List.hd rejected) > 0
+         && string_contains (List.hd rejected) "a.txt");
       Alcotest.(check bool) "all selected returns original" true
         (get_input (review.decide [ true; true ]) = input);
       Alcotest.(check bool) "none selected blocks" true
@@ -128,6 +139,52 @@ let test_write_partial () =
         (String.length content > 0
          && content.[String.length content - 1] = '\n'))
 
+let test_edit_dependent_partial_is_rejected () =
+  with_temp_dir (fun dir ->
+      write_file (Filename.concat dir "a.txt") "a";
+      let input =
+        json
+          {|{"path":"a.txt","edits":[{"old":"a","new":"b"},{"old":"b","new":"c"}]}|}
+      in
+      let review =
+        Option.get
+          (Par_code_edit_review.prepare ~cwd:dir ~tool:"edit" ~input ())
+      in
+      Alcotest.(check bool) "dropping first edit blocks later dependent edit" true
+        (review.decide [ false; true ] = None);
+      match Par_code_edit_review.take_error () with
+      | Some msg ->
+        Alcotest.(check bool) "error names path" true
+          (string_contains msg "a.txt")
+      | None -> Alcotest.fail "expected a validation error for dependent edit")
+
+let test_trailing_newline_preview () =
+  with_temp_dir (fun dir ->
+      write_file (Filename.concat dir "n.txt") "a\n";
+      let input =
+        `Assoc
+          [ ("path", `String "n.txt"); ("content", `String "a") ]
+      in
+      let review =
+        Option.get
+          (Par_code_edit_review.prepare ~cwd:dir ~tool:"write" ~input ())
+      in
+      let body =
+        review.items
+        |> List.concat_map (fun (item : Par_code_edit_review.item) ->
+               List.map fst item.lines)
+        |> String.concat "\n"
+      in
+      Alcotest.(check bool) "mentions trailing newline" true
+        (string_contains body "trailing newline");
+      Alcotest.(check bool) "does not claim no change" false
+        (string_contains body "No content changes");
+      let decision = Option.get (review.decide [ true ]) in
+      let content =
+        Yojson.Safe.Util.(decision.input |> member "content" |> to_string)
+      in
+      Alcotest.(check string) "corrected content kept" "a" content)
+
 let test_rejected_note () =
   ignore (Par_code_edit_review.take_rejected_appendix ());
   Par_code_edit_review.record_rejected [ "src/a.ml · hunk 2" ];
@@ -198,6 +255,8 @@ let () =
         Alcotest.test_case "edit partial" `Quick test_edit_partial;
         Alcotest.test_case "patch partial" `Quick test_patch_partial;
         Alcotest.test_case "write partial" `Quick test_write_partial;
+        Alcotest.test_case "dependent partial" `Quick test_edit_dependent_partial_is_rejected;
+        Alcotest.test_case "trailing newline" `Quick test_trailing_newline_preview;
         Alcotest.test_case "rejected note" `Quick test_rejected_note;
         Alcotest.test_case "workspace preview boundary" `Quick
           test_workspace_denies_preview_read;

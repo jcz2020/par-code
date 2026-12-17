@@ -88,8 +88,9 @@ let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
 (** v0.18.8: the same passthrough, but stdout/stderr arrive line by line while
     the command runs. A [!command] used to show nothing until the process
     ended, so a long build looked like a freeze; [cancelled] is polled while
-    waiting and sends SIGTERM (then SIGKILL after two seconds) to just this
-    child. [sleep] comes from the caller because this module has no clock.
+    waiting and sends SIGTERM (then SIGKILL after two seconds) to the child's
+    process group so pipeline descendants do not outlive a cancelled command.
+    [sleep] comes from the caller because this module has no clock.
     Returns [(code, stdout, stderr, cancelled)]. *)
     and run_streaming ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
     ~(cwd : Eio.Fs.dir_ty Eio.Path.t)
@@ -125,40 +126,75 @@ let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
     let attempt () =
       ignore sw;
       Eio.Switch.run @@ fun sw2 ->
-      let out_r, out_w = Eio.Process.pipe ~sw:sw2 process_mgr in
-      let err_r, err_w = Eio.Process.pipe ~sw:sw2 process_mgr in
-      let proc =
-        Eio.Process.spawn ~sw:sw2 process_mgr ~cwd
-          ~stdin:(Eio.Flow.string_source "")
-          ~stdout:out_w ~stderr:err_w argv
+      let stdin_r, stdin_w = Eio_unix.pipe sw2 in
+      let out_r, out_w = Eio_unix.pipe sw2 in
+      let err_r, err_w = Eio_unix.pipe sw2 in
+      let fd flow =
+        match Eio_unix.Resource.fd_opt flow with
+        | Some fd -> fd
+        | None -> failwith "Unix process manager required for shell commands"
       in
-      (* The parent must let go of the write ends or the reader fibers never
-         see EOF and the command looks stuck after it actually exited. *)
+      let proc =
+        Eio_unix.Process.spawn_unix ~sw:sw2 process_mgr ~cwd ~pgid:0
+          ~fds:[ 0, fd stdin_r, `Blocking;
+                 1, fd out_w, `Blocking;
+                 2, fd err_w, `Blocking ]
+          argv
+      in
+      (* The parent must let go of the pipe ends the child inherited or the
+         reader fibers never see EOF after the process exits. *)
+      Eio.Flow.close stdin_r;
+      Eio.Flow.close stdin_w;
       Eio.Flow.close out_w;
       Eio.Flow.close err_w;
-      Eio.Fiber.fork ~sw:sw2 (fun () -> read_all out_r out `Stdout);
-      Eio.Fiber.fork ~sw:sw2 (fun () -> read_all err_r err `Stderr);
-      let finished = ref false in
-      let was_cancelled = ref false in
-      Eio.Fiber.fork ~sw:sw2 (fun () ->
-          let grace = ref 0.0 in
-          while not !finished do
-            if cancelled () then begin
-              if not !was_cancelled then begin
-                was_cancelled := true;
-                Eio.Process.signal proc Sys.sigterm
-              end else if !grace >= 2.0 then begin
-                Eio.Process.signal proc Sys.sigkill;
-                grace := -1000.0
-              end;
-              grace := if !grace < 0.0 then !grace else !grace +. 0.05
-            end;
-            sleep 0.05
-          done);
-      let status = Eio.Process.await proc in
-      finished := true;
-      let code = match status with `Exited n -> n | `Signaled _ -> 128 in
-      (code, !was_cancelled)
+      let pid = Eio.Process.pid proc in
+      let signal_group signal =
+        try Unix.kill (-pid) signal
+        with Unix.Unix_error _ ->
+          (try Eio.Process.signal proc signal with _ -> ())
+      in
+      let completed = ref false in
+      Fun.protect
+        ~finally:(fun () ->
+          if not !completed then signal_group Sys.sigkill)
+        (fun () ->
+           let readers_done = ref 0 in
+           Eio.Fiber.fork_daemon ~sw:sw2 (fun () ->
+               read_all out_r out `Stdout;
+               incr readers_done;
+               `Stop_daemon);
+           Eio.Fiber.fork_daemon ~sw:sw2 (fun () ->
+               read_all err_r err `Stderr;
+               incr readers_done;
+               `Stop_daemon);
+           let finished = ref false in
+           let was_cancelled = ref false in
+           Eio.Fiber.fork ~sw:sw2 (fun () ->
+               let grace = ref 0.0 in
+               while not !finished do
+                 if cancelled () then begin
+                   if not !was_cancelled then begin
+                     was_cancelled := true;
+                     signal_group Sys.sigterm
+                   end else if !grace >= 2.0 then begin
+                     signal_group Sys.sigkill;
+                     grace := -1000.0
+                   end;
+                   grace := if !grace < 0.0 then !grace else !grace +. 0.05
+                 end;
+                 sleep 0.05
+               done);
+           let status = Eio.Process.await proc in
+           finished := true;
+           if !was_cancelled then signal_group Sys.sigkill;
+           let waited = ref 0.0 in
+           while !readers_done < 2 && !waited < 0.5 do
+             (try sleep 0.02 with _ -> ());
+             waited := !waited +. 0.02
+           done;
+           let code = match status with `Exited n -> n | `Signaled _ -> 128 in
+           completed := true;
+           (code, !was_cancelled))
     in
     (try
        let code, was_cancelled = attempt () in

@@ -2,7 +2,7 @@
 
 (name par_code)
 
-(version "0.20.4")
+(version "0.20.5")
 
 (generate_opam_files true)
 

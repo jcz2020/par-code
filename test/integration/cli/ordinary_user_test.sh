@@ -174,9 +174,41 @@ test_noninteractive_edits_fail_closed() {
   [ -d .par/snapshot.git ] || fail "--allow-edits did not create a pre-turn snapshot"
 }
 
+test_reset_clears_session_cost() {
+  command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed" >&2; exit 0; }
+  command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+  start_mock
+  write_mock_config
+  safe_project
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send 'hello first turn'
+  tmux_wait_for 'MOCK_OK' 15
+  tmux_wait_for '\[turn\]' 15
+  tmux_send '/reset'
+  tmux_wait_for 'conversation reset' 8
+  tmux_send '/cost'
+  tmux_wait_for 'Turns completed +0' 8
+  tmux capture-pane -t "$SESSION_ID" -p > "$HOME/cost-after-reset.txt"
+  tmux_kill
+  python3 - "$HOME/cost-after-reset.txt" <<'PY'
+import re, sys
+text = open(sys.argv[1], errors="replace").read()
+idx = text.rfind('› /cost')
+assert idx >= 0, "no /cost output after reset"
+block = text[idx:]
+for label in ("LLM requests", "Total tokens", "Foreground turn tokens", "Turns completed"):
+    m = re.search(label + r"\s+(\d+)", block)
+    assert m is not None, (label, block)
+    assert m.group(1) == "0", (label, m.group(1), block)
+PY
+}
+
 test_case "workspace root is rejected"                  test_workspace_is_required_and_safe
 test_case "piped stdin uses single-shot"               test_piped_stdin_is_single_shot
 test_case "invalid image is rejected"                  test_invalid_image_is_rejected
 test_case "image history/export/cost"                  test_image_history_export_and_cost
 test_case "noninteractive edits fail closed"           test_noninteractive_edits_fail_closed
+test_case "/reset clears session cost"                  test_reset_clears_session_cost
 run_tests "$@"

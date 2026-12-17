@@ -3,7 +3,8 @@
 # build-macos.sh — build par-code for darwin-arm64 or darwin-x64 and bundle dylibs.
 #
 # Run on a native macOS runner (`macos-15` arm64 or `macos-15-intel` x64).
-# The output architecture follows the host unless PAR_TARGET_ARCH is set.
+# PAR_TARGET_ARCH is an assertion: it must match the host architecture
+# (dune builds for the host compiler here; cross-compilation is unsupported).
 # Produces `par-v<ver>-darwin-<arm64|x64>.zip` containing:
 #   par-darwin-<arch>-<ver>/
 #     par                       ← the binary
@@ -42,13 +43,35 @@ error()   { printf '\033[31m[error]\033[0m %s\n' "$*" >&2; }
 success() { printf '\033[32m[success]\033[0m %s\n' "$*" >&2; }
 die()     { error "$*"; exit 1; }
 
+find_dylib() {
+    local name="$1"
+    for p in \
+        "/opt/homebrew/lib/$name" \
+        "/usr/local/lib/$name"; do
+        [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
+    done
+    # `|| true` defeats pipefail: `head -1` closes find's stdin, find exits
+    # 141 (SIGPIPE), pipefail propagates the failure, set -e kills the script
+    # before the caller's fallback lookup runs.
+    find /usr/lib /usr/local/lib /opt/homebrew/lib /Library/Apple/usr/lib -name "$name" 2>/dev/null | head -1 || true
+}
+
 _raw_arch="${PAR_TARGET_ARCH:-$(uname -m)}"
 case "$_raw_arch" in
     arm64|aarch64) MACOS_ARCH="arm64"; CLANG_ARCH="arm64" ;;
     x86_64|amd64)  MACOS_ARCH="x64";   CLANG_ARCH="x86_64" ;;
     *) die "unsupported macOS target architecture: $_raw_arch" ;;
 esac
-info "target architecture: darwin-$MACOS_ARCH"
+_host_raw="$(uname -m)"
+case "$_host_raw" in
+    arm64|aarch64) _host_arch="arm64" ;;
+    x86_64|amd64)  _host_arch="x86_64" ;;
+    *) die "unsupported macOS host architecture: $_host_raw" ;;
+esac
+if [ "$CLANG_ARCH" != "$_host_arch" ]; then
+    die "PAR_TARGET_ARCH=$MACOS_ARCH requires a native macOS runner (host is $_host_raw); dune cannot cross-compile the binary here"
+fi
+info "target architecture: darwin-$MACOS_ARCH (native host)"
 
 # --- sqlite3 amalgamation build ----------------------------------------------
 build_sqlite3_amalgamation() {
@@ -165,19 +188,6 @@ VEC0="$(dirname "$BIN")/vec0.dylib"
 # --- locate dylibs -----------------------------------------------------------
 # libsqlite3 is built from amalgamation (build_sqlite3_amalgamation above).
 # libgmp is looked up from Homebrew via find_dylib.
-find_dylib() {
-    local name="$1"
-    for p in \
-        "/opt/homebrew/lib/$name" \
-        "/usr/local/lib/$name"; do
-        [ -f "$p" ] && { printf '%s\n' "$p"; return 0; }
-    done
-    # `|| true` defeats pipefail: `head -1` closes find's stdin, find exits
-    # 141 (SIGPIPE), pipefail propagates the failure, set -e kills the script
-    # before the caller's fallback lookup runs.
-    find /usr/lib /usr/local/lib /opt/homebrew/lib /Library/Apple/usr/lib -name "$name" 2>/dev/null | head -1 || true
-}
-
 SQLITE_DYLIB=$(build_sqlite3_amalgamation)
 GMP_DYLIB=$(find_dylib libgmp.10.dylib)
 [ -n "$GMP_DYLIB" ] || GMP_DYLIB=$(find_dylib libgmp.dylib)
