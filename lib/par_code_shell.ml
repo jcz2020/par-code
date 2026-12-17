@@ -6,6 +6,60 @@
    deny rules still apply, because they express the operator's wishes about the
    repository, not about the agent. *)
 
+let internal_spawn_pgid_flag = "--par-internal-spawn-pgid"
+
+(* Group cleanup needs the child to lead its own process group. Eio only
+   exposes [~pgid] from 1.4, while the release ARM64 image intentionally stays
+   on Eio 1.3, so re-exec this binary with a hidden flag that calls [setsid]
+   before exec'ing the real command. The check runs during module startup
+   before Cmdliner, Eio or an Alcotest harness inspects argv. *)
+let () =
+  if Array.length Sys.argv >= 3 && Sys.argv.(1) = internal_spawn_pgid_flag then begin
+    (try ignore (Unix.setsid ()) with Unix.Unix_error _ -> ());
+    let args = Array.sub Sys.argv 2 (Array.length Sys.argv - 2) in
+    let prog = args.(0) in
+    try Unix.execvp prog args
+    with Unix.Unix_error (err, fn, _) ->
+      Printf.eprintf "command not found: %s (%s: %s)\n%!" prog fn
+        (Unix.error_message err);
+      exit 127
+  end
+
+(* Resolved once at startup, before tests switch to their temporary workspace. *)
+let self_executable =
+  let from_proc =
+    try
+      let p = Unix.readlink "/proc/self/exe" in
+      if Sys.file_exists p then Some p else None
+    with Unix.Unix_error _ -> None
+  in
+  match from_proc with
+  | Some p -> Some p
+  | None ->
+    let name = Sys.executable_name in
+    if name = "" then None
+    else if Filename.is_implicit name then begin
+      let path = Option.value (Sys.getenv_opt "PATH") ~default:"/bin:/usr/bin" in
+      String.split_on_char ':' path
+      |> List.find_map (fun dir ->
+             let candidate =
+               if dir = "" then name else Filename.concat dir name
+             in
+             if Sys.file_exists candidate then
+               (try Some (Unix.realpath candidate) with Unix.Unix_error _ -> None)
+             else None)
+    end else
+      (try Some (Unix.realpath name) with Unix.Unix_error _ -> None)
+
+let program_exists name =
+  if Filename.is_implicit name then
+    let path = Option.value (Sys.getenv_opt "PATH") ~default:"/bin:/usr/bin" in
+    String.split_on_char ':' path
+    |> List.exists (fun dir ->
+           let candidate = if dir = "" then name else Filename.concat dir name in
+           Sys.file_exists candidate)
+  else Sys.file_exists name
+
 let is_space = function ' ' | '\t' -> true | _ -> false
 
 (** Split a command line into argv with shell-like quoting but no expansion:
@@ -134,12 +188,18 @@ let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
         | Some fd -> fd
         | None -> failwith "Unix process manager required for shell commands"
       in
+      let spawn_argv =
+        match self_executable with
+        | Some self when program_exists prog ->
+          self :: internal_spawn_pgid_flag :: argv
+        | _ -> argv
+      in
       let proc =
-        Eio_unix.Process.spawn_unix ~sw:sw2 process_mgr ~cwd ~pgid:0
+        Eio_unix.Process.spawn_unix ~sw:sw2 process_mgr ~cwd
           ~fds:[ 0, fd stdin_r, `Blocking;
                  1, fd out_w, `Blocking;
                  2, fd err_w, `Blocking ]
-          argv
+          spawn_argv
       in
       (* The parent must let go of the pipe ends the child inherited or the
          reader fibers never see EOF after the process exits. *)

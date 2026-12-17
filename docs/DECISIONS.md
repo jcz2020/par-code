@@ -4473,3 +4473,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `.github/workflows/ci.yml`、`.github/workflows/release.yml`；不改 par-code 代码、版本号或构建脚本。
 
 **回退方式**: 恢复两处 `ocaml/setup-ocaml@v3`/固定 SHA 步骤即可；不影响已发布产物。
+
+## [2026-12-17] v0.20.5 Linux 打包兼容 Eio 1.3：进程组隔离改用自启动 shim
+
+**Tag**: Fix / Compatibility / Release
+
+**变更前**: v0.20.5 的进程组清理在 `Par_code_shell` 直接使用 `Eio_unix.Process.spawn_unix ~pgid:0`；该参数在 Eio 1.4 才加入，而 release 的 Linux AlmaLinux 8 ARM64 镜像为规避旧 uring 构建问题固定 `uring 2.7.0` 并把 Eio 求解到 1.3，导致 `build-linux` 与 `build-linux-arm64` 都在 `par_code_shell.ml` 编译失败，Release run `50154576742` 无法产出 Linux 产物（同一提交在 Ubuntu CI 与 macOS 因安装 Eio 1.4+ 通过）。
+
+**变更后**: 移除对 `~pgid` 的编译期依赖；`Par_code_shell` 在模块启动时识别内部参数 `--par-internal-spawn-pgid`，调用 `Unix.setsid` 后 `execvp` 真正的命令；正常启动时用 `/proc/self/exe`（macOS 回退到 `Sys.executable_name`/PATH 解析）找到自身，通过 Eio 的 `spawn_unix` 以 `[self; --par-internal-spawn-pgid; ...argv]` 启动，从而让直接子进程成为进程组组长，取消/超时仍可 `kill(-pid)` 清理管道后代。找不到目标命令时仍走 Eio 原生 `Executable_not_found` 路径以保留提示。
+
+**原因**: 保持 v0.20.5 的行为修复与 Eio 1.3 构建兼容性，同时不依赖 Docker 镜像的 `setsid` 工具或修改 release 镜像的既有 uring/Eio 约束。
+
+**影响范围**: 仅 `lib/par_code_shell.ml`；`test/test_par_code_goal_verify.ml` 的后台子进程回归测试覆盖该路径；修复后重推 main、删除失败 tag 并重建 `v0.20.5`。无配置 schema、PAR pin 或版本号变化。
+
+**回退方式**: 恢复 `Eio_unix.Process.spawn_unix ~pgid:0` 并移除隐藏启动参数/自解析逻辑即可；但会重新破坏 Eio 1.3 的 release 构建。
