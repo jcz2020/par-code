@@ -46,9 +46,11 @@
 - **Platform, scripts, and docs**: host prompts gain Chinese/English coverage
   with empty `LC_ALL` fallback; export temp files use unique safe creation;
   Intel macOS builds produce native `darwin-x64` artifacts with architecture
-  assertions and fixed `find_dylib` lookup; installer falls back to source when
-  an old tag lacks a prebuilt asset; macOS release jobs tolerate opam pin exit
-  code 31; README shortcuts/settings and DECISIONS records are updated.
+  assertions and fixed `find_dylib` lookup; Intel CI/release jobs install the
+  checksum-verified official opam binary directly to avoid the Homebrew Darcs
+  source-build hang; installer falls back to source when an old tag lacks a
+  prebuilt asset; macOS release jobs tolerate opam pin exit code 31; README
+  shortcuts/settings and DECISIONS records are updated.
 
 ## v0.20.4 — Strong memory foundation (released 2026-12-17)
 

@@ -4459,3 +4459,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_{snapshot,repl,connect,approvals,setup,chain,goal_verify,shell}.ml|.mli`、对应单测与 `test/integration/cli/ordinary_user_test.sh`，以及 CHANGES/AGENTS/版本号；无配置 schema 或 PAR pin 变更。
 
 **回退方式**: 按模块独立 revert 可恢复旧行为；新增 `pick_default_model`/`command_may_write` 仅宿主内部使用，旧 config、快照和 session 数据无需迁移。
+
+## [2026-12-17] macOS Intel CI：跳过 setup-ocaml，直装官方校验过的 opam 二进制
+
+**Tag**: CI / Platform / macOS
+
+**变更前**: `ci.yml` 与 `release.yml` 的 `macos-15-intel` 任务使用 `ocaml/setup-ocaml@v3`；该 action 在当前 Intel runner 上安装 opam 时会拉取 Darcs，由 Homebrew 从源码构建，v0.20.5 main CI 连续两次 attempt 都卡在 `Run ocaml/setup-ocaml@v3` 20–30 分钟（同次 Ubuntu x64/arm64 与 macOS arm64 均在 5–10 分钟内完成）。
+
+**变更后**: Intel 任务跳过 setup-ocaml，直接下载官方 `opam-2.6.1-x86_64-macos` 二进制并以固定 SHA-256 `c5bb19c813ae9a4317b5ff2845ba52a51c96648c08faa0ecc14900fb61b198c7` 校验，执行 `opam init --disable-sandboxing` 与 `opam switch create 5.4.0 ocaml-base-compiler.5.4.0`，把 opam 目录、`OPAMSWITCH=5.4.0`、`OPAMYES=1` 写入 GitHub Actions 环境；其余 Linux/ARM64 macOS 任务保持 setup-ocaml 不变。
+
+**原因**: 这是 GitHub/Homebrew Intel runner 的安装链路问题；跳过 Darcs 源码构建，同时用固定哈希校验官方二进制，保持构建可复现与供应链可审计。
+
+**影响范围**: `.github/workflows/ci.yml`、`.github/workflows/release.yml`；不改 par-code 代码、版本号或构建脚本。
+
+**回退方式**: 恢复两处 `ocaml/setup-ocaml@v3`/固定 SHA 步骤即可；不影响已发布产物。

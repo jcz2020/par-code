@@ -243,11 +243,23 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: ocaml/setup-ocaml@373b552c174ac93d90f860bcb385fd2691be06e6  # v3.2.0
-        with:
-          ocaml-compiler: '5.4.0'
-          dune-cache: true
-          opam-disable-sandboxing: true
+      - name: Set up OCaml on Intel macOS
+        run: |
+          # setup-ocaml's opam install pulls Darcs, which Homebrew builds from
+          # source on macos-15-intel and hangs the runner; install the official
+          # x86_64 opam binary directly instead.
+          opam_dir="$RUNNER_TEMP/opam-intel"
+          mkdir -p "$opam_dir"
+          curl --fail --silent --show-error --location \
+            https://github.com/ocaml/opam/releases/download/2.6.1/opam-2.6.1-x86_64-macos \
+            --output "$opam_dir/opam"
+          printf '%s  %s\n' c5bb19c813ae9a4317b5ff2845ba52a51c96648c08faa0ecc14900fb61b198c7 "$opam_dir/opam" | shasum -a 256 -c
+          chmod +x "$opam_dir/opam"
+          "$opam_dir/opam" init --bare --no-setup --disable-sandboxing --yes default https://opam.ocaml.org
+          "$opam_dir/opam" switch create 5.4.0 ocaml-base-compiler.5.4.0 --yes
+          echo "$opam_dir" >> "$GITHUB_PATH"
+          echo "OPAMSWITCH=5.4.0" >> "$GITHUB_ENV"
+          echo "OPAMYES=1" >> "$GITHUB_ENV"
 
       - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57  # v4.2.0
         with:
