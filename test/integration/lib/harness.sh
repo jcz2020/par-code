@@ -10,7 +10,9 @@ TEST_HOME=""
 SESSION_ID=""
 
 setup_home() {
-  TEST_HOME="$(mktemp -d -t par-test-home.XXXXXX 2>/dev/null || mktemp -d)"
+  # macOS $TMPDIR lives under /private/var, which is intentionally a
+  # workspace-sensitive prefix. Keep integration projects in /tmp instead.
+  TEST_HOME="$(mktemp -d /tmp/par-test-home.XXXXXX)"
   export HOME="$TEST_HOME"
   export PAR_NO_UPDATE_CHECK=1
   export PAR_NO_MODEL_REFRESH=1

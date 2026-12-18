@@ -4487,3 +4487,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: 仅 `lib/par_code_shell.ml`；`test/test_par_code_goal_verify.ml` 的后台子进程回归测试覆盖该路径；修复后重推 main、删除失败 tag 并重建 `v0.20.5`。无配置 schema、PAR pin 或版本号变化。
 
 **回退方式**: 恢复 `Eio_unix.Process.spawn_unix ~pgid:0` 并移除隐藏启动参数/自解析逻辑即可；但会重新破坏 Eio 1.3 的 release 构建。
+
+## [2026-12-18] v0.20.5 复核：工作区与图片统一保护 canonical 路径前缀
+
+**Tag**: Fix / Safety / macOS
+
+**变更前**: `Par_code_image.protected` 在 v0.20.5 对保护前缀做了 `realpath`，但 `Par_code_workspace.sensitive_prefixes_for_home` 仍只保留原始前缀（如 `/etc`、`/var`）。macOS 上这些路径实际解析到 `/private/etc`、`/private/var`，导致同一目录在 workspace 准入与图片保护中结论相反：`/private/etc` 或 `/private/var` 内的项目可被当作 workspace，而项目内的图片却被判为受保护路径；集成测试的临时 HOME 落在 `/private/var/folders` 后也因此在图片用例上失败。
+
+**变更后**: `Par_code_workspace` 为每个保护前缀同时保留原始形式和 `realpath` 形式并去重，然后用于 workspace 安全判断和传给 PAR 的 `sensitive_prefixes`；图片保护继续按 canonical 文件路径比较，因此两边语义一致。新增单测覆盖 `/etc` 的 canonical 别名与凭据目录符号链接，新增集成断言拒绝 `--workspace /etc`；集成 harness 把隔离 HOME 固定创建在允许的 `/tmp` 下，避免测试项目故意落入 `/private/var`。
+
+**原因**: 保护系统与凭据目录是安全边界；不能因为 macOS 的 `/private` 别名或测试临时目录位置而放行受保护根目录，也不能让 workspace 与图片使用两套判断。修复放在宿主侧的前缀构造，不修改 PAR SDK，也不需要上游改动。
+
+**影响范围**: `lib/par_code_workspace.ml`、`test/test_par_code_workspace.ml`、`test/integration/lib/harness.sh`、`test/integration/cli/ordinary_user_test.sh`；无配置 schema、PAR pin 或版本号变化，不移动已发布的 `v0.20.5` tag。
+
+**回退方式**: 删除 `protected_prefix_forms` 并恢复只保留原始前缀即可回退；但会重新允许 macOS `/private/etc`、`/private/var` 绕过 workspace 保护并复现图片误拒。

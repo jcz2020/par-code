@@ -1,10 +1,12 @@
 let rec rm_rf path =
-  if Sys.file_exists path then
-    if Sys.is_directory path then begin
+  try
+    match (Unix.lstat path).Unix.st_kind with
+    | Unix.S_DIR ->
       Sys.readdir path
       |> Array.iter (fun n -> rm_rf (Filename.concat path n));
       Unix.rmdir path
-    end else Sys.remove path
+    | _ -> Unix.unlink path
+  with Unix.Unix_error (Unix.ENOENT, _, _) -> ()
 
 let with_temp_dir f =
   let dir = Filename.temp_file "par_workspace_" "" in
@@ -38,6 +40,30 @@ let test_unsafe_roots () =
   Alcotest.(check bool) "var project" true
     (Option.is_some
        (Par_code_workspace.unsafe_root_reason ~home:"/home/u" "/var/tmp/project"))
+
+let test_canonical_protected_prefixes () =
+  if Sys.file_exists "/etc" then begin
+    let canonical =
+      try Unix.realpath "/etc" with Unix.Unix_error _ -> "/etc"
+    in
+    Alcotest.(check bool) "canonical /etc is protected" true
+      (Option.is_some
+         (Par_code_workspace.unsafe_root_reason ~home:"/home/u" canonical))
+  end;
+  with_temp_dir (fun dir ->
+      let home = Filename.concat dir "home" in
+      let secrets = Filename.concat dir "secrets" in
+      Unix.mkdir home 0o700;
+      Unix.mkdir secrets 0o700;
+      let home_ssh = Filename.concat home ".ssh" in
+      Unix.symlink secrets home_ssh;
+      Alcotest.(check bool) "symlinked credential target is protected" true
+        (Option.is_some
+           (Par_code_workspace.unsafe_root_reason ~home
+              (Filename.concat secrets "project")));
+      Alcotest.(check bool) "symlinked credential alias is protected" true
+        (Option.is_some
+           (Par_code_workspace.unsafe_root_reason ~home home_ssh)))
 
 let test_prepare_rejects_unsafe () =
   (match Par_code_workspace.prepare ~workspace:"/" () with
@@ -88,6 +114,8 @@ let () =
   Alcotest.run "par_code_workspace"
     [ "workspace", [
         Alcotest.test_case "unsafe roots" `Quick test_unsafe_roots;
+        Alcotest.test_case "canonical protected prefixes" `Quick
+          test_canonical_protected_prefixes;
         Alcotest.test_case "prepare rejects unsafe" `Quick test_prepare_rejects_unsafe;
         Alcotest.test_case "git exclude idempotent" `Quick test_git_exclude_idempotent;
       ] ]

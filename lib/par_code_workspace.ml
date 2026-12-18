@@ -54,6 +54,20 @@ let dedupe strings =
        else begin Hashtbl.add seen s (); true end)
     strings
 
+let protected_prefix_forms prefix =
+  let prefix = trim_trailing_slash (String.trim prefix) in
+  if prefix = "" then []
+  else
+    let canonical =
+      try
+        let p = trim_trailing_slash (Unix.realpath prefix) in
+        if p = prefix then None else Some p
+      with Unix.Unix_error _ | Not_found -> None
+    in
+    match canonical with
+    | Some p -> [ prefix; p ]
+    | None -> [ prefix ]
+
 let sensitive_prefixes_for_home home =
   let base = Par.Workspace.default_policy () in
   let home = if home = "" then "" else trim_trailing_slash home in
@@ -68,7 +82,7 @@ let sensitive_prefixes_for_home home =
         Filename.concat home ".gnupg" ]
   in
   dedupe
-    (List.map trim_trailing_slash
+    (List.concat_map protected_prefix_forms
        (base.Par.Workspace.sensitive_prefixes @ extras))
 
 let unsafe_root_reason ?home root =

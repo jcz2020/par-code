@@ -86,6 +86,10 @@ test_workspace_is_required_and_safe() {
   local output
   output="$(par_cli ask --workspace / "hello" 2>&1)" || rc=$?
   printf '%s\n' "$output" | assert_contains 'refusing unsafe workspace'
+  rc=0
+  output="$(par_cli ask --workspace /etc "hello" 2>&1)" || rc=$?
+  [ "$rc" -ne 0 ] || fail "/etc must be rejected as a workspace"
+  printf '%s\n' "$output" | assert_contains 'refusing unsafe workspace'
 }
 
 test_piped_stdin_is_single_shot() {
