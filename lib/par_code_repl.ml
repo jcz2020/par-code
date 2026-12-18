@@ -422,12 +422,54 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           | None -> Error (Printf.sprintf "memory #%s not found" full_id)))
   in
   let handle_memory_command args =
+    let handle_consent allow =
+      match Par_code_config.load () with
+      | None ->
+        Par_code_ui.render_error ui
+          (Par_code_i18n.t "memory.consent.no_provider")
+      | Some cfg ->
+        let p, base, _ = Par_code_config.active_memory_status cfg in
+        let updated = Par_code_config.set_memory_consent cfg p allow in
+        (try
+           Par_code_config.save updated;
+           let msg =
+             Par_code_i18n.ts
+               (if allow then "memory.consent.enabled"
+                else "memory.consent.disabled")
+               [ p.name; base ]
+           in
+           if allow then Par_code_ui.render_success ui msg
+           else Par_code_ui.render_notice ui msg
+         with exn ->
+           Par_code_ui.render_error ui
+             (Par_code_i18n.ts "memory.consent.save_failed"
+                [ Printexc.to_string exn ]))
+    in
+    let parsed = Par_code_memory_ui.parse args in
+    match parsed with
+    | Par_code_memory_ui.Consent_status ->
+      (match Par_code_config.load () with
+       | None ->
+         Par_code_ui.render_error ui
+           (Par_code_i18n.t "memory.consent.no_provider")
+       | Some cfg ->
+         let p, base, allowed = Par_code_config.active_memory_status cfg in
+         let state =
+           Par_code_i18n.t
+             (if allowed then "memory.state.on" else "memory.state.off")
+         in
+         Par_code_ui.render_notice ui
+           (Par_code_i18n.ts "memory.consent.status"
+              [ state; p.name; base ]))
+    | Par_code_memory_ui.Consent_on -> handle_consent true
+    | Par_code_memory_ui.Consent_off -> handle_consent false
+    | _ ->
     match mem_db with
     | None ->
       Par_code_ui.render_warning ui "[memory] memory database unavailable"
     | Some t ->
       let project_id = Par_code_memory.resolve_project_id () in
-      match Par_code_memory_ui.parse args with
+      match parsed with
       | Par_code_memory_ui.Help ->
         Par_code_ui.render_notice ui Par_code_memory_ui.usage
       | Par_code_memory_ui.Invalid msg ->
@@ -488,7 +530,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         let md = Par_code_memory.export_markdown t ~project_id in
         if md = "" then
           Par_code_ui.render_notice ui "No memories to export."
-        else
+        else begin
           let dir = Filename.dirname path and base = Filename.basename path in
           try
             let tmp = Filename.temp_file ~temp_dir:dir (base ^ ".") ".tmp" in
@@ -506,6 +548,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           with Sys_error msg ->
             Par_code_ui.render_error ui
               (Printf.sprintf "[memory] export failed: %s" msg)
+        end
+      | Par_code_memory_ui.Consent_status
+      | Par_code_memory_ui.Consent_on
+      | Par_code_memory_ui.Consent_off -> assert false
   in
   let discard_orphans ids =
     let remaining, failures =
@@ -710,50 +756,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     Par_code_providers.label ~profiles:(Par_code_config.profiles cfg)
       (Par_code_config.active_profile cfg) !model_name
   in
-  let memory_entry_count () =
-    match mem_db with
-    | None -> 0
-    | Some db ->
-      (match
-         Par_code_memory.list db
-           ~project_id:(Par_code_memory.resolve_project_id ()) ~limit:10000 ()
-       with
-       | Ok entries -> List.length entries
-       | Error _ -> 0)
-  in
-  let ensure_memory_consent (cfg : Par_code_config.config)
-      (target : Par_code_providers.profile) : Par_code_config.config option =
-    match Par_code_config.memory_consent_for cfg target with
-    | Some _ -> Some cfg
-    | None ->
-      let base = Par_code_config.effective_base target in
-      if Par_code_config.is_loopback_base base then
-        Some (Par_code_config.set_memory_consent cfg target true)
-      else
-        let count = memory_entry_count () in
-        if count = 0 then
-          Some (Par_code_config.set_memory_consent cfg target false)
-        else
-          match
-            Par_code_screen.ask screen
-              ~title:"Share project memory?"
-              ~body:
-                [ Printf.sprintf
-                    "Switching to %s will send up to %d project memory entries."
-                    target.name count;
-                  Printf.sprintf "Endpoint: %s" base ]
-              ~options:
-                [ ("y", "allow project memory");
-                  ("n", "switch without memory");
-                  ("c", "cancel") ]
-          with
-          | Some "y" ->
-            Some (Par_code_config.set_memory_consent cfg target true)
-          | Some "n" ->
-            Some (Par_code_config.set_memory_consent cfg target false)
-          | _ -> None
-  in
-  let apply_model_now ?provider (m : string) : unit =
+  let apply_model_now ?(announce_memory = false) ?provider (m : string) : unit =
     let old = current_config () in
     let cfg = old in
     let profiles = Par_code_config.profiles cfg in
@@ -801,32 +804,42 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         | None -> cfg
       in
       let cfg = Par_code_config.set_active_model cfg model in
-      let target = Par_code_config.active_profile cfg in
-      match ensure_memory_consent cfg target with
-      | None ->
-        Par_code_ui.render_cancel ui "[model] unchanged — provider switch cancelled"
-      | Some cfg ->
-        (* Persist first: [Par_code_setup.set_model] reads the config from disk so
-           a profile created by this very command is visible to the switch. *)
-        Par_code_config.save cfg;
-        (match Par_code_setup.set_model ?provider model with
-         | Error e ->
-           (* The runtime did not move; put the old config back. *)
-           Par_code_config.save old;
-           Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
-         | Ok () ->
-           model_name := model;
-           profile_name := cfg.provider;
-           multi_profile := List.length (Par_code_config.profiles cfg) > 1;
-           models_cache := [];
-           refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
-           let shown =
-             match provider with
-             | Some p -> Printf.sprintf "%s/%s" p model
-             | None -> model
-           in
-           Par_code_ui.render_success ui
-             (Printf.sprintf "model \xe2\x86\x92 %s" shown))
+      (* Persist first: [Par_code_setup.set_model] reads the config from disk so
+         a profile created by this very command is visible to the switch. *)
+      Par_code_config.save cfg;
+      (match Par_code_setup.set_model ?provider model with
+       | Error e ->
+         (* The runtime did not move; put the old config back. *)
+         Par_code_config.save old;
+         Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
+       | Ok () ->
+         model_name := model;
+         profile_name := cfg.provider;
+         multi_profile := List.length (Par_code_config.profiles cfg) > 1;
+         models_cache := [];
+         refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
+         let shown =
+           match provider with
+           | Some p -> Printf.sprintf "%s/%s" p model
+           | None -> model
+         in
+         Par_code_ui.render_success ui
+           (Printf.sprintf "model \xe2\x86\x92 %s" shown);
+         let target, base, allowed =
+           Par_code_config.active_memory_status cfg
+         in
+         let show_status () =
+           if allowed then
+             Par_code_ui.render_success ui
+               (Par_code_i18n.ts "memory.consent.enabled"
+                  [ target.name; base ])
+           else
+             Par_code_ui.render_warning ui
+               (Par_code_i18n.ts "memory.consent.off_hint"
+                  [ target.name; base ])
+         in
+         if announce_memory then show_status ()
+         else if not allowed then show_status ())
     end
   in
   let apply_provider_now (name : string) : unit =
@@ -856,6 +869,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       else apply_model_now ~provider:p.name model
   in
   let rec connect_provider ?(cloud = false) ?draft () =
+    let tr = Par_code_i18n.t in
     let cfg = current_config () in
     let choices =
       if cloud then
@@ -864,8 +878,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       else Par_code_connect.provider_choices ()
     in
     let custom_item =
-      if cloud then "  More options (other providers, custom protocol/endpoint)"
-      else "  + custom provider (id + endpoint)"
+      if cloud then tr "connect.more.pick"
+      else tr "connect.custom.pick"
     in
     let items =
       List.map
@@ -898,7 +912,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
          | Ok models -> models
          | Error e ->
            Par_code_ui.render_warning ui
-             ("[connect] provider model listing failed: " ^ e);
+             (Par_code_i18n.ts "connect.provider_list_failed" [ e ]);
            [])
       | _ -> []
     in
@@ -915,10 +929,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         if d <> "" then d else match models with m :: _ -> m | [] -> ""
       in
       if models = [] then
-        read_prompt "Model (API list unavailable; enter a model): "
+        read_prompt (tr "connect.model_manual" ^ ": ")
       else
         match
-          Par_code_screen.pick screen ~title:"Model" ~items:models
+          Par_code_screen.pick screen ~title:(tr "connect.model_title")
+            ~items:models
             ~initial:(Option.value (List.find_index (( = ) default) models) ~default:0)
             ~allow_custom:true ()
         with
@@ -932,41 +947,48 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       let p = { p with model } in
       match Par_code_connect.validate_profile p with
       | Error e ->
-        Par_code_ui.render_error ui ("[connect] " ^ e);
+        Par_code_ui.render_error ui
+          (Printf.sprintf "[connect] %s: %s"
+             (tr "connect.form_incomplete") e);
+        let edit_label = tr "connect.edit_form" in
+        let cancel_label = tr "common.cancel" in
         (match
-           Par_code_screen.pick screen ~title:"Provider form incomplete"
-             ~items:[ "Edit form"; "Cancel" ] ~initial:0 ()
+           Par_code_screen.pick screen ~title:(tr "connect.form_incomplete")
+             ~items:[ edit_label; cancel_label ] ~initial:0 ()
          with
-         | Some "Edit form" -> connect_provider ~cloud ~draft:p ()
-         | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+         | Some label when label = edit_label ->
+           connect_provider ~cloud ~draft:p ()
+         | _ -> Par_code_ui.render_notice ui (tr "connect.cancelled"))
       | Ok () ->
         let save () =
            let cfg = Par_code_connect.upsert_profile_with_consent cfg p in
            Par_code_config.save cfg;
            Par_code_ui.render_success ui
-             (Printf.sprintf "[connect] saved %s" p.name);
-           apply_model_now ~provider:p.name model
+             (Par_code_i18n.ts "connect.saved" [ p.name ]);
+           apply_model_now ~announce_memory:true ~provider:p.name model
         in
         let rec check () =
           match verify_connection p with
           | Ok () -> save ()
           | Error e ->
             Par_code_ui.render_error ui
-              ("[connect] connection check failed: " ^ e);
+              (Par_code_i18n.ts "connect.verify_failed" [ e ]);
+            let retry_label = tr "connect.retry_verification" in
+            let edit_label = tr "connect.edit_form" in
+            let unverified_label = tr "connect.save_unverified" in
+            let cancel_label = tr "common.cancel" in
             (match
                Par_code_screen.pick screen
-                 ~title:"Connection check failed"
-                 ~items:
-                   [ "Retry verification";
-                     "Edit form";
-                     "Save as unverified";
-                     "Cancel" ]
+                 ~title:(tr "connect.verify_failed_title")
+                 ~items:[ retry_label; edit_label; unverified_label;
+                          cancel_label ]
                  ~initial:0 ()
              with
-             | Some "Retry verification" -> check ()
-             | Some "Edit form" -> connect_provider ~cloud ~draft:p ()
-             | Some "Save as unverified" -> save ()
-             | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+             | Some label when label = retry_label -> check ()
+             | Some label when label = edit_label ->
+               connect_provider ~cloud ~draft:p ()
+             | Some label when label = unverified_label -> save ()
+             | _ -> Par_code_ui.render_notice ui (tr "connect.cancelled"))
         in
         check ()
     in
@@ -977,15 +999,16 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         in
         let key_note =
           match existing with
-          | Some p when p.api_key <> "" -> "Enter keeps the saved key"
+          | Some p when p.api_key <> "" -> tr "connect.api_key_keep"
           | _ ->
             (match preset.key_env with
-             | Some env -> Printf.sprintf "Enter reads %s" env
-             | None -> "Enter leaves it empty")
+             | Some env ->
+               Par_code_i18n.ts "connect.api_key_env" [ env ]
+             | None -> tr "connect.api_key_none")
         in
         let typed_key =
           read_prompt ~secret:true
-            (Printf.sprintf "%s API key (%s): " preset.label key_note)
+            (Printf.sprintf "%s — %s: " preset.label key_note)
         in
         let key =
           if typed_key <> "" then typed_key
@@ -997,7 +1020,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           | None -> preset.api_base
         in
         let typed_base =
-          read_prompt (Printf.sprintf "API base [%s]: " base_default)
+          read_prompt
+            (Printf.sprintf "%s [%s]: " (tr "connect.api_base") base_default)
         in
         let base = if typed_base = "" then base_default else typed_base in
         let base_opt = if base = "" then None else Some base in
@@ -1051,7 +1075,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             | Some p -> (match p.api_base with Some b -> b | None -> "")
             | None -> ""
           in
-          let typed_base = read_prompt (Printf.sprintf "API base [%s]: " base_default) in
+          let typed_base =
+            read_prompt
+              (Printf.sprintf "%s [%s]: "
+                 (tr "connect.api_base_url") base_default)
+          in
           let base = if typed_base = "" then base_default else typed_base in
           let base_opt = if base = "" then None else Some base in
           let protocol_default =
@@ -1061,12 +1089,18 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           in
           let protocol =
             let s = read_prompt
-                (Printf.sprintf "Protocol (openai/anthropic/ollama) [%s]: "
+                (Printf.sprintf "%s [%s]: "
+                   (tr "connect.protocol")
                    protocol_default) in
             if s = "" then protocol_default else s
           in
+          let key_prompt =
+            match existing with
+            | Some p when p.api_key <> "" -> tr "connect.api_key_keep"
+            | _ -> tr "connect.api_key_none"
+          in
           let typed_key =
-            read_prompt ~secret:true "API key (Enter keeps the saved key): "
+            read_prompt ~secret:true (key_prompt ^ ": ")
           in
           let key =
             if typed_key <> "" then typed_key
@@ -1120,7 +1154,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             | _ -> `Custom (p.name, Some p))
          | None ->
            (match
-              Par_code_screen.pick screen ~title:"Connect a provider" ~items
+              Par_code_screen.pick screen ~title:(tr "connect.provider_picker")
+                ~items
                 ~initial:0 ()
             with
             | None -> `Cancel
@@ -1139,19 +1174,20 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               else `Custom_form custom_preset)
        in
        match action with
-       | `Cancel -> Par_code_ui.render_notice ui "[connect] cancelled"
+       | `Cancel -> Par_code_ui.render_notice ui (tr "connect.cancelled")
        | `More -> connect_provider ()
        | `Preset (preset, draft) -> run_preset preset draft
        | `Custom (name, draft) -> run_custom name draft
        | `Custom_form custom_preset ->
          let name =
            if custom_preset then "custom"
-           else read_prompt "Provider id (e.g. my-gateway): "
+           else read_prompt (tr "connect.provider_id" ^ ": ")
          in
-         if name = "" then Par_code_ui.render_notice ui "[connect] cancelled"
+         if name = "" then
+           Par_code_ui.render_notice ui (tr "connect.cancelled")
          else run_custom name None
      with Cancel_connect ->
-       Par_code_ui.render_notice ui "[connect] cancelled")
+       Par_code_ui.render_notice ui (tr "connect.cancelled"))
   in
   let rec connect_now () =
     let local_item = Par_code_i18n.t "connect.choice.local" in
@@ -1164,8 +1200,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     | Some choice when choice = local_item -> connect_local ()
     | Some choice when choice = cloud_item -> connect_provider ~cloud:true ()
     | Some _ -> connect_provider ()
-    | None -> Par_code_ui.render_notice ui "[connect] cancelled"
+    | None -> Par_code_ui.render_notice ui (Par_code_i18n.t "connect.cancelled")
   and connect_local ?draft () =
+    let tr = Par_code_i18n.t in
     let discovered =
       match draft with
       | Some (p : Par_code_providers.profile) ->
@@ -1193,7 +1230,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            [ { Par_code_connect.label; base_url = base; models } ]
          | _ -> [])
       | None ->
-        Par_code_ui.render_notice ui "Scanning local model services...";
+        Par_code_ui.render_notice ui (tr "connect.local.scanning");
         (match Par_code_setup.env (), Par_code_setup.clock () with
          | Some env, Some clock ->
            (try
@@ -1205,16 +1242,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     match discovered with
     | [] ->
       Par_code_ui.render_warning ui (Par_code_i18n.t "connect.local.none");
+      let retry_label = tr "common.retry" in
+      let back_label = tr "common.back" in
+      let cancel_label = tr "common.cancel" in
       (match
-         Par_code_screen.pick screen ~title:"Local models"
-           ~items:[ "Retry"; "Back"; "Cancel" ] ~initial:0 ()
+         Par_code_screen.pick screen ~title:(tr "connect.local.title")
+           ~items:[ retry_label; back_label; cancel_label ] ~initial:0 ()
        with
-       | Some "Retry" ->
+       | Some label when label = retry_label ->
          (match draft with
           | Some p -> connect_local ~draft:p ()
           | None -> connect_local ())
-       | Some "Back" -> connect_now ()
-       | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+       | Some label when label = back_label -> connect_now ()
+       | _ -> Par_code_ui.render_notice ui (tr "connect.cancelled"))
     | found ->
       let label_of (e : Par_code_connect.local_endpoint) =
         Printf.sprintf "%-14s  %s" e.label e.base_url
@@ -1224,7 +1264,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         | [ one ] -> Some one
         | _ ->
           (match
-             Par_code_screen.pick screen ~title:"Local model service"
+             Par_code_screen.pick screen
+               ~title:(tr "connect.local.service_title")
                ~items:(List.map label_of found) ~initial:0 ()
            with
            | Some label ->
@@ -1246,7 +1287,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
          in
          let model =
            match
-             Par_code_screen.pick screen ~title:"Local model"
+             Par_code_screen.pick screen
+               ~title:(tr "connect.local.model_title")
                ~items:model_items
                ~initial:
                  (Option.value
@@ -1285,20 +1327,25 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              Par_code_model_cache.update
                ~name:profile.name ~base:profile.api_base endpoint.models;
              Par_code_ui.render_success ui
-               (Printf.sprintf "[connect] saved %s" profile.name);
-             apply_model_now ~provider:profile.name model
+               (Par_code_i18n.ts "connect.saved" [ profile.name ]);
+             apply_model_now ~announce_memory:true ~provider:profile.name model
            in
            let rec verify () =
              match Par_code_connect.validate_profile profile with
              | Error e ->
-               Par_code_ui.render_error ui ("[connect] " ^ e);
+               Par_code_ui.render_error ui
+                 (Printf.sprintf "[connect] %s: %s"
+                    (tr "connect.form_incomplete") e);
+               let edit_label = tr "connect.edit_form" in
+               let cancel_label = tr "common.cancel" in
                (match
                   Par_code_screen.pick screen
-                    ~title:"Provider form incomplete"
-                    ~items:[ "Edit form"; "Cancel" ] ~initial:0 ()
+                    ~title:(tr "connect.form_incomplete")
+                    ~items:[ edit_label; cancel_label ] ~initial:0 ()
                 with
-                | Some "Edit form" -> connect_local ~draft:profile ()
-                | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+                | Some label when label = edit_label ->
+                  connect_local ~draft:profile ()
+                | _ -> Par_code_ui.render_notice ui (tr "connect.cancelled"))
              | Ok () ->
                let checked =
                  match Par_code_setup.env (), Par_code_setup.clock () with
@@ -1311,21 +1358,23 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 | Ok () -> save ()
                 | Error e ->
                   Par_code_ui.render_error ui
-                    ("[connect] connection check failed: " ^ e);
+                    (Par_code_i18n.ts "connect.verify_failed" [ e ]);
+                  let retry_label = tr "connect.retry_verification" in
+                  let edit_label = tr "connect.edit_form" in
+                  let unverified_label = tr "connect.save_unverified" in
+                  let cancel_label = tr "common.cancel" in
                   match
                     Par_code_screen.pick screen
-                      ~title:"Connection check failed"
-                      ~items:
-                        [ "Retry verification";
-                          "Edit form";
-                          "Save as unverified";
-                          "Cancel" ]
+                      ~title:(tr "connect.verify_failed_title")
+                      ~items:[ retry_label; edit_label; unverified_label;
+                               cancel_label ]
                       ~initial:0 ()
                   with
-                  | Some "Retry verification" -> verify ()
-                  | Some "Edit form" -> connect_local ~draft:profile ()
-                  | Some "Save as unverified" -> save ()
-                  | _ -> Par_code_ui.render_notice ui "[connect] cancelled")
+                  | Some label when label = retry_label -> verify ()
+                  | Some label when label = edit_label ->
+                    connect_local ~draft:profile ()
+                  | Some label when label = unverified_label -> save ()
+                  | _ -> Par_code_ui.render_notice ui (tr "connect.cancelled"))
            in
            verify ()
          end)

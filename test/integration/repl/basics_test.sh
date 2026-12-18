@@ -28,6 +28,18 @@ test_help_command() {
   tmux_kill
 }
 
+test_help_fits_80x24() {
+  setup_home; trap teardown_home EXIT
+  tmux_spawn
+  tmux_resize 80 24
+  tmux_wait_for '›' 8
+  tmux_send '/help'
+  tmux_wait_for 'Ctrl-C twice' 8
+  tmux_assert_contains 'help all'
+  tmux_assert_contains 'Ctrl-C twice'
+  tmux_kill
+}
+
 test_session_command() {
   setup_home; trap teardown_home EXIT
   tmux_spawn
@@ -49,6 +61,22 @@ test_connect_starts_local_first() {
   tmux_wait_for 'Local model' 8
   tmux_assert_contains 'Cloud provider'
   tmux_assert_contains 'More options'
+  tmux_key Escape
+  tmux_kill
+}
+
+test_connect_chinese_prompts() {
+  setup_home; trap teardown_home EXIT
+  unset LC_ALL
+  export LANG=zh_CN.UTF-8
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send '/connect'
+  tmux_wait_for '选择连接方式' 8
+  tmux_assert_contains '本地模型'
+  tmux_key Enter
+  tmux_wait_for '重试|选择本地模型服务' 8
+  tmux_assert_contains '本地模型'
   tmux_key Escape
   tmux_kill
 }
@@ -113,8 +141,10 @@ test_ctrl_c_at_prompt_exits_cleanly() {
 
 test_case "startup banner"                   test_startup_banner
 test_case "/help lists commands"             test_help_command
+test_case "/help fits 80x24"                 test_help_fits_80x24
 test_case "/session shows info"              test_session_command
 test_case "/connect starts local first"      test_connect_starts_local_first
+test_case "/connect Chinese prompts"         test_connect_chinese_prompts
 test_case "/cost shows token usage"          test_cost_command
 test_case "/quit exits cleanly"              test_quit_command
 test_case "Ctrl+D exits cleanly"             test_ctrl_d_exits_cleanly

@@ -36,6 +36,10 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
     ?(on_doom_action : Par_code_doom_loop.action -> unit = fun _ -> ())
     ?rt () =
   let tool_args_buf : (string, string) Hashtbl.t = Hashtbl.create 8 in
+  let warning_after_tools msg =
+    Par_code_ui.flush_tool_block ();
+    Par_code_ui.render_warning ui msg
+  in
   fun (evt : Types.event) ->
     (* PAR 0.12-beta defines Metrics.incr_tool_invocations but never calls it,
        so /cost reported 0 despite live tool use. Record from the event stream;
@@ -49,56 +53,68 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
         | Types.Tool_invoked _ -> Runtime.record_tool_invocation rt
         | _ -> ())
      | None -> ());
-    (match evt, doom with
-     | Types.Bash_invoked { task_id; argv; _ }, Some _ ->
+    (match evt with
+     | Types.Bash_invoked { task_id; argv; _ } ->
        Hashtbl.replace tool_args_buf (Types.Task_id.to_string task_id)
          (String.concat " " argv)
-     | Types.Tool_completed { task_id; tool_name; result_preview; _ }, Some d ->
-       let tid = Types.Task_id.to_string task_id in
-       let args_json =
-         match Hashtbl.find_opt tool_args_buf tid with
-         | Some s -> `String s
-         | None ->
-           Option.value (Par_code_ui.tool_arguments tid) ~default:(`Assoc [])
-       in
-       Hashtbl.remove tool_args_buf tid;
+     | _ -> ());
+    let doom_input =
+      match evt, doom with
+      | Types.Tool_completed { task_id; tool_name; result_preview; _ }, Some _ ->
+        let tid = Types.Task_id.to_string task_id in
+        let args_json =
+          match Hashtbl.find_opt tool_args_buf tid with
+          | Some s -> `String s
+          | None ->
+            Option.value (Par_code_ui.tool_arguments tid) ~default:(`Assoc [])
+        in
+        Hashtbl.remove tool_args_buf tid;
+        Some (`Completed (tool_name, args_json, result_preview))
+      | Types.Tool_failed { task_id; tool_name; _ }, Some _ ->
+        let tid = Types.Task_id.to_string task_id in
+        let args_json =
+          match Hashtbl.find_opt tool_args_buf tid with
+          | Some s -> `String s
+          | None ->
+            Option.value (Par_code_ui.tool_arguments tid) ~default:(`Assoc [])
+        in
+        Hashtbl.remove tool_args_buf tid;
+        Some (`Failed (tool_name, args_json))
+      | _ -> None
+    in
+    (* Every tool event renders through [render_tool_event]: a failed call is
+       one row like a successful one, instead of the legacy bare
+       "-> name x (0.0ms)" line that duplicated the row. *)
+    Par_code_ui.render_tool_event ui evt;
+    (match doom_input, doom with
+     | Some (`Completed (tool_name, args_json, result_preview)), Some d ->
        let action = Par_code_doom_loop.record d {
          tool_name; args_json;
          output = result_preview; failed = false
        } in
        (match action with
-        | Par_code_doom_loop.Nudge msg -> Par_code_ui.render_warning ui msg
-        | Force_judge msg -> on_doom_action (Force_judge msg); Par_code_ui.render_warning ui msg
+        | Par_code_doom_loop.Nudge msg -> warning_after_tools msg
+        | Force_judge msg ->
+          on_doom_action (Force_judge msg); warning_after_tools msg
         | Abort msg ->
           (* v0.15.4: the REPL's cancel path prints the one abort line; the
              same abort rendered here too and appeared twice. *)
           on_doom_action (Abort msg)
         | Continue -> ())
-     | Types.Tool_failed { task_id; tool_name; _ }, Some d ->
-       let tid = Types.Task_id.to_string task_id in
-       let args_json =
-         match Hashtbl.find_opt tool_args_buf tid with
-         | Some s -> `String s
-         | None ->
-           Option.value (Par_code_ui.tool_arguments tid) ~default:(`Assoc [])
-       in
-       Hashtbl.remove tool_args_buf tid;
+     | Some (`Failed (tool_name, args_json)), Some d ->
        let action = Par_code_doom_loop.record d {
          tool_name; args_json;
          output = None; failed = true
        } in
        (match action with
-        | Par_code_doom_loop.Nudge msg -> Par_code_ui.render_warning ui msg
-        | Force_judge msg -> on_doom_action (Force_judge msg); Par_code_ui.render_warning ui msg
+        | Par_code_doom_loop.Nudge msg -> warning_after_tools msg
+        | Force_judge msg ->
+          on_doom_action (Force_judge msg); warning_after_tools msg
         | Abort msg ->
           (* v0.15.4: same as [Tool_completed] — the REPL reports the abort. *)
           on_doom_action (Abort msg)
         | Continue -> ())
-     | _ -> ());
-    (* Every tool event renders through [render_tool_event]: a failed call is
-       one row like a successful one, instead of the legacy bare
-       "-> name x (0.0ms)" line that duplicated the row. *)
-    Par_code_ui.render_tool_event ui evt
+     | _ -> ())
 
 let print_help (ui : Par_code_ui.backend) () =
   Par_code_ui.render_help ui

@@ -1150,7 +1150,7 @@ let test_memory_consent_defaults_and_inheritance () =
   let cfg =
     Par_code_connect.upsert_profile_with_consent default remote
   in
-  Alcotest.(check bool) "remote defaults off" false
+  Alcotest.(check bool) "remote defaults on" true
     (Par_code_config.memory_allowed_for_profile cfg remote);
   let local =
     sample_profile ~name:"local-test" ~base:"http://127.0.0.1:1234/v1"
@@ -1160,14 +1160,14 @@ let test_memory_consent_defaults_and_inheritance () =
   in
   Alcotest.(check bool) "loopback defaults on" true
     (Par_code_config.memory_allowed_for_profile cfg local);
-  let allowed = Par_code_config.set_memory_consent cfg remote true in
+  let disabled = Par_code_config.set_memory_consent cfg remote false in
   let remote_same_endpoint =
     { remote with model = "m2" }
   in
   let inherited =
-    Par_code_connect.upsert_profile_with_consent allowed remote_same_endpoint
+    Par_code_connect.upsert_profile_with_consent disabled remote_same_endpoint
   in
-  Alcotest.(check bool) "same endpoint keeps consent" true
+  Alcotest.(check bool) "same endpoint keeps explicit off" false
     (Par_code_config.memory_allowed_for_profile inherited remote_same_endpoint);
   let remote_new_endpoint =
     { remote with api_base = Some "https://other.invalid/v1" }
@@ -1175,7 +1175,7 @@ let test_memory_consent_defaults_and_inheritance () =
   let changed =
     Par_code_connect.upsert_profile_with_consent inherited remote_new_endpoint
   in
-  Alcotest.(check bool) "new endpoint asks again" false
+  Alcotest.(check bool) "new endpoint defaults on" true
     (Par_code_config.memory_allowed_for_profile changed remote_new_endpoint)
 
 let test_loopback_matching_is_exact () =
@@ -1201,7 +1201,7 @@ let test_loopback_matching_is_exact () =
     sample_profile ~name:"local-spoof" ~base:"http://localhost.invalid/v1"
   in
   let cfg = Par_code_connect.upsert_profile_with_consent default spoof in
-  Alcotest.(check bool) "loopback prefix spoof does not auto-consent" false
+  Alcotest.(check bool) "missing record defaults on regardless of host form" true
     (Par_code_config.memory_allowed_for_profile cfg spoof)
 
 let test_config_errors_name_file_and_field () =

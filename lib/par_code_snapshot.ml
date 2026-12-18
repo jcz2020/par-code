@@ -50,7 +50,11 @@ let run_argv argv : (string, string) result =
     in
     drain ();
     Unix.close out_read;
-    let _, status = Unix.waitpid [] pid in
+    let rec wait () =
+      try Unix.waitpid [] pid
+      with Unix.Unix_error (Unix.EINTR, _, _) -> wait ()
+    in
+    let _, status = wait () in
     let output = Buffer.contents buf in
     match status with
     | Unix.WEXITED 0 -> Ok output

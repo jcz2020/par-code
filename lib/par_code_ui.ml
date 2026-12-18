@@ -809,6 +809,7 @@ let close_thinking_window backend =
     let title = thinking_title (Buffer.contents backend.think_text) in
     Buffer.clear backend.think_text;
     if title <> "" then begin
+      flush_tool_block ();
       let line = textf "✻ %s · %ds" title elapsed ~style:(style ~dim:true ()) in
       render backend line;
       render backend (text "\n")
@@ -908,6 +909,9 @@ let render_llm_chunk backend (chunk : Par.Types.llm_response_chunk) =
        "✻ thinking · 0s" line per content delta.) *)
     if String.trim text <> "" && not backend.answer_started then begin
       if backend.thinking_start = None then begin
+        (* A reasoning window belongs after the previous response's tools.
+           Commit them before the next visible transcript line can appear. *)
+        flush_tool_block ();
         backend.thinking_start <- Some (Unix.gettimeofday ());
         Buffer.clear backend.think_text
       end;
@@ -1325,10 +1329,8 @@ let render_help_core backend =
     (vcat
        ([ text (Par_code_i18n.t "help.essentials") ~style:(style ~bold:true ()) ]
         @ List.map (fun (k, d) -> item k d) core
-        @ [ text "";
-            text (Par_code_i18n.t "help.keys") ~style:(style ~bold:true ()) ]
-        @ List.map (fun (k, d) -> item k d) keys
-        @ [ text ""; text (Par_code_i18n.t "help.title"); text (Par_code_i18n.t "help.more") ]))
+        @ [ text (Par_code_i18n.t "help.keys") ~style:(style ~bold:true ()) ]
+        @ List.map (fun (k, d) -> item k d) keys))
 
 (* F. Table builder *)
 

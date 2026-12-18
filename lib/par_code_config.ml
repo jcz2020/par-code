@@ -590,10 +590,14 @@ let memory_allowed_for_profile (cfg : config)
     (p : Par_code_providers.profile) =
   match memory_consent_for cfg p with
   | Some c -> c.consent_allow
-  | None -> is_loopback_base (effective_base p)
+  | None -> true
 
 let memory_allowed_for_active (cfg : config) =
   memory_allowed_for_profile cfg (active_profile cfg)
+
+let active_memory_status (cfg : config) =
+  let p = active_profile cfg in
+  (p, effective_base p, memory_allowed_for_profile cfg p)
 
 let set_memory_consent (cfg : config)
     (p : Par_code_providers.profile) (allow : bool) : config =

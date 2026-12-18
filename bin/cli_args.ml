@@ -182,6 +182,12 @@ let memory_query_arg =
   Arg.(required & pos 0 (some string) None &
     info [] ~docv:"QUERY" ~doc:"Full-text search query")
 
+let memory_consent_mode_arg =
+  let open Cmdliner in
+  Arg.(value & pos 0 (some string) None &
+    info [] ~docv:"on|off"
+      ~doc:"Enable or disable project memory for the active provider endpoint")
+
 let memory_older_than_arg =
   let open Cmdliner in
   Arg.(value & opt float 90.0 &

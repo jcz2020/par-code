@@ -36,3 +36,10 @@ val tf :
   string
 (** Look up [key], then pass the template to [f]. Used for short dynamic
     messages without adding a full format-string API. *)
+
+val ts :
+  ?language:language ->
+  string ->
+  string list ->
+  string
+(** Look up [key] and replace consecutive [%s] placeholders with [values]. *)

@@ -845,6 +845,55 @@ let cmd_memory_search_term =
 
 let info_memory_search = Cmd.info "search" ~doc:"Full-text search memories"
 
+let cmd_memory_consent mode =
+  match Par_code_config.load () with
+  | None ->
+    Par_code_ui.render_error ui
+      (Par_code_i18n.t "memory.consent.no_provider");
+    exit 1
+  | Some cfg ->
+    Par_code_i18n.set_config_language cfg.Par_code_config.language;
+    let p, base, allowed = Par_code_config.active_memory_status cfg in
+    (match mode with
+     | None ->
+       let state =
+         Par_code_i18n.t
+           (if allowed then "memory.state.on" else "memory.state.off")
+       in
+       Par_code_ui.render_notice ui
+         (Par_code_i18n.ts "memory.consent.status" [ state; p.name; base ])
+     | Some raw ->
+       let mode = String.lowercase_ascii (String.trim raw) in
+       if not (List.mem mode [ "on"; "enable"; "off"; "disable" ]) then begin
+         Par_code_ui.render_error ui "usage: par memory consent [on|off]";
+         exit 1
+       end;
+       let allow = mode = "on" || mode = "enable" in
+       let updated = Par_code_config.set_memory_consent cfg p allow in
+       (try
+          Par_code_config.save updated;
+          let message =
+            Par_code_i18n.ts
+              (if allow then "memory.consent.enabled"
+               else "memory.consent.disabled")
+              [ p.name; base ]
+          in
+          if allow then Par_code_ui.render_success ui message
+          else Par_code_ui.render_notice ui message
+        with exn ->
+          Par_code_ui.render_error ui
+            (Par_code_i18n.ts "memory.consent.save_failed"
+               [ Printexc.to_string exn ]);
+          exit 1))
+
+let cmd_memory_consent_term =
+  let open Term in
+  const cmd_memory_consent $ Cli_args.memory_consent_mode_arg
+
+let info_memory_consent =
+  Cmd.info "consent"
+    ~doc:"Show or change project-memory permission for the active endpoint"
+
 let cmd_memory_search_history query =
   with_persistence_db (fun db ->
     match Sqlite_persistence.search_conversation_history ~limit:10 db query with
@@ -906,6 +955,7 @@ let cmd_memory =
       Cmd.v info_memory_export cmd_memory_export_term;
       Cmd.v info_memory_prune cmd_memory_prune_term;
       Cmd.v info_memory_search cmd_memory_search_term;
+      Cmd.v info_memory_consent cmd_memory_consent_term;
       Cmd.v info_memory_search_history cmd_memory_search_history_term;
       Cmd.v info_memory_reindex cmd_memory_reindex_term;
       Cmd.v info_memory_vacuum cmd_memory_vacuum_term; ]

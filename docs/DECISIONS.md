@@ -4501,3 +4501,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_workspace.ml`、`test/test_par_code_workspace.ml`、`test/integration/lib/harness.sh`、`test/integration/cli/ordinary_user_test.sh`；无配置 schema、PAR pin 或版本号变化，不移动已发布的 `v0.20.5` tag。
 
 **回退方式**: 删除 `protected_prefix_forms` 并恢复只保留原始前缀即可回退；但会重新允许 macOS `/private/etc`、`/private/var` 绕过 workspace 保护并复现图片误拒。
+
+## [2026-12-18] 普通用户复核二：TUI 顺序屏障、项目记忆默认开启与显式开关
+
+**Tag**: Fix / TUI / Memory
+
+**变更前**: 多轮“reasoning + tool call”且中间没有正文时，thinking 摘要直接写入 transcript，而工具行仍在 `tool_block` 等待正文触发提交，导致灰色消息与工具调用乱序；工具完成后的 doom-loop 警告也可能早于工具行更新。项目记忆对远端 endpoint 默认关闭，且 `/connect` 直接写入 `allow=false` 后没有界面能重新开启，hook 却提示用户去 `/connect` 或 `/provider`；`/memory help` 不提供 consent 命令。默认 `/help` 在 `80x24` 仍会滚出标题，连接向导的部分提示仍只有英文。回合结束时 `changed_files_since` 的同步 `waitpid` 若被 Eio 信号打断会抛出未捕获 `EINTR`，在并发候选回退场景可偶发退出 125。
+
+**变更后**: TUI 在新的 thinking 窗口打开和 thinking 摘要输出前统一提交 pending tool block，工具完成事件先更新工具行再输出触发警告；无正文/思考插入的连续工具仍保持同一折叠块。项目记忆缺失记录视为允许，新连接和新 endpoint 默认开启；同 provider + 规范化 endpoint 保留用户显式开关，旧配置中的显式 `false` 不静默翻转。新增 TUI `/memory consent [on|off]` 与 CLI `par memory consent [on|off]`，立即持久化并作用于下一回合/工具调用；`/provider`、`/model` 不再弹同意框或取消切换，关闭时显示 `/memory consent on` 提示；hook 错误改指向该命令。默认 `/help` 压缩为单页 80x24，连接向导按键/文案补齐中英双语。`Par_code_snapshot.run_argv` 的 `waitpid` 对 `EINTR` 重试，回合尾摘要不再因并发信号崩溃。
+
+**原因**: 项目记忆是模型上下文的一部分，已选择 provider 后默认开启，避免功能被不可见默认值锁死；用户仍可按 endpoint 主动关闭。TUI 时间线必须保持模型实际发生顺序，否则用户无法判断哪条思考对应哪次工具调用。
+
+**影响范围**: `lib/par_code_{ui,screen,repl,repl_io,connect,config,memory_ui,setup,i18n}.ml|.mli`、`bin/{main,cli_args}.ml`、README、单测与 `test/integration/{cli/ordinary_user_test.sh,repl/basics_test.sh,lib/openai_mock.py}`；`memory_provider_consents` JSON 结构不变的默认语义修正，旧配置无需迁移；不改 PAR pin、版本号或 release tag。
+
+**回退方式**: 可分别回退 TUI ordering 屏障、记忆默认/命令和帮助/本地化改动；显式 `false` 记录和数据库结构均兼容旧版本。回退新默认会恢复远端不可见关闭及误导入口，不建议回退。

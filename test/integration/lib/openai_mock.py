@@ -21,6 +21,9 @@ EMBED_DIM = int(os.environ.get("MOCK_EMBED_DIM", "8"))
 CHAT_ONLY = os.environ.get("MOCK_CHAT_ONLY", "") in ("1", "true", "yes")
 MOCK_TOOL_PATH = os.environ.get("MOCK_TOOL_PATH", "")
 MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
+MOCK_MEMORY_TOOL = os.environ.get("MOCK_MEMORY_TOOL", "") in ("1", "true", "yes")
+MOCK_ORDER_SEQUENCE = os.environ.get("MOCK_ORDER_SEQUENCE", "") in ("1", "true", "yes")
+MOCK_REPEAT_SEQUENCE = os.environ.get("MOCK_REPEAT_SEQUENCE", "") in ("1", "true", "yes")
 
 
 def embed_vector(text, dim):
@@ -143,9 +146,18 @@ class Handler(BaseHTTPRequestHandler):
                 )
             return c or ""
 
+        last_user = max(
+            (i for i, m in enumerate(messages) if m.get("role") == "user"),
+            default=-1,
+        )
+        turn_messages = messages[last_user + 1:] if last_user >= 0 else messages
+        turn_tool_results = [
+            m for m in turn_messages if m.get("role") in ("tool", "function")
+        ]
         system_text = " ".join(
             msg_text(m) for m in messages if m.get("role") == "system"
         ).lower()
+        reasoning = None
         if "session checkpoint agent" in system_text:
             text = json.dumps({
                 "task": "COMPACT_TASK_SENTINEL",
@@ -158,7 +170,69 @@ class Handler(BaseHTTPRequestHandler):
             m.get("role") in ("tool", "function") for m in messages
         )
         tool_call = None
-        if MOCK_TOOL_PATH and not has_tool_result:
+        def read_call(call_id, path):
+            return {
+                "id": call_id,
+                "type": "function",
+                "function": {
+                    "name": "read",
+                    "arguments": json.dumps({
+                        "path": path,
+                        "offset": 0,
+                        "limit": 10,
+                    }),
+                },
+            }
+        if MOCK_ORDER_SEQUENCE:
+            step = len(turn_tool_results)
+            if step == 0:
+                text = "ORDER_START"
+                tool_call = read_call("call_order_1", "a.txt")
+            elif step == 1:
+                text = None
+                reasoning = "ORDER_THINK_1"
+                tool_call = read_call("call_order_2", "b.txt")
+            elif step == 2:
+                text = None
+                reasoning = "ORDER_THINK_2"
+                tool_call = read_call("call_order_3", "c.txt")
+            else:
+                text = "ORDER_DONE"
+        elif MOCK_REPEAT_SEQUENCE:
+            step = len(turn_tool_results)
+            if step < 4:
+                text = None
+                tool_call = read_call(
+                    "call_repeat_%d" % (step + 1), "a.txt"
+                )
+            else:
+                text = "REPEAT_DONE"
+        elif MOCK_MEMORY_TOOL:
+            if not turn_tool_results:
+                text = "Trying project memory."
+                user_count = sum(
+                    1 for m in messages if m.get("role") == "user"
+                )
+                tool_call = {
+                    "id": "call_memory_%d" % user_count,
+                    "type": "function",
+                    "function": {
+                        "name": "remember_memory",
+                        "arguments": json.dumps({
+                            "kind": "convention",
+                            "content": "mock project convention",
+                            "summary": "mock memory",
+                        }),
+                    },
+                }
+            else:
+                result_text = msg_text(turn_tool_results[-1])
+                if "/memory consent on" in result_text:
+                    text = result_text
+                else:
+                    text = "MEMORY_SAVED"
+        elif MOCK_TOOL_PATH and not has_tool_result:
+            text = None
             tool_call = {
                 "id": "call_mock_write_1",
                 "type": "function",
@@ -177,59 +251,45 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
-            if tool_call is not None:
+
+            def stream_chunk(delta, finish=None, usage=None):
                 chunk = {
                     "id": "chatcmpl-mock",
                     "object": "chat.completion.chunk",
                     "model": model,
                     "choices": [{
                         "index": 0,
-                        "delta": {"tool_calls": [{
-                            "index": 0,
-                            "id": tool_call["id"],
-                            "type": "function",
-                            "function": tool_call["function"],
-                        }]},
-                        "finish_reason": None,
+                        "delta": delta,
+                        "finish_reason": finish,
                     }],
                 }
+                if usage is not None:
+                    chunk["usage"] = usage
                 self.wfile.write(
                     ("data: " + json.dumps(chunk) + "\n\n").encode("utf-8")
                 )
                 self.wfile.flush()
-            else:
+
+            if reasoning:
+                stream_chunk({"reasoning_content": reasoning})
+            if text:
                 for piece in [text[:4], text[4:]]:
-                    chunk = {
-                        "id": "chatcmpl-mock",
-                        "object": "chat.completion.chunk",
-                        "model": model,
-                        "choices": [
-                            {"index": 0, "delta": {"content": piece}, "finish_reason": None}
-                        ],
-                    }
-                    self.wfile.write(
-                        ("data: " + json.dumps(chunk) + "\n\n").encode("utf-8")
-                    )
-                    self.wfile.flush()
-            done = {
-                "id": "chatcmpl-mock",
-                "object": "chat.completion.chunk",
-                "model": model,
-                "choices": [
-                    {
-                        "index": 0,
-                        "delta": {},
-                        "finish_reason": "tool_calls" if tool_call else "stop",
-                    }
-                ],
-                "usage": {
+                    stream_chunk({"content": piece})
+            if tool_call is not None:
+                stream_chunk({"tool_calls": [{
+                    "index": 0,
+                    "id": tool_call["id"],
+                    "type": "function",
+                    "function": tool_call["function"],
+                }]})
+            stream_chunk(
+                {},
+                finish="tool_calls" if tool_call else "stop",
+                usage={
                     "prompt_tokens": 3,
                     "completion_tokens": 2,
                     "total_tokens": 5,
                 },
-            }
-            self.wfile.write(
-                ("data: " + json.dumps(done) + "\n\n").encode("utf-8")
             )
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()

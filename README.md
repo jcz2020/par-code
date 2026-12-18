@@ -112,7 +112,11 @@ optional vector search, scoped per project (keyed on the git root). A compact
 index is injected into the system prompt each turn; the agent can call
 `recall_memory` / `remember_memory` itself. Periodic checkpoints extract
 salient facts during long sessions, and you can ask it to remember something
-explicitly at any time.
+explicitly at any time. Project memory is enabled by default for every
+configured provider endpoint, including remote providers. Check it with
+`/memory consent`, turn it off for the current provider + endpoint with
+`/memory consent off`, and turn it back on with `/memory consent on`; the
+CLI equivalent is `par memory consent [on|off]`.
 
 Semantic (vector) search needs no embedding configuration when a local
 OpenAI-compatible or Ollama endpoint is running. At startup par probes the
@@ -404,7 +408,7 @@ and continues with keyword memory search. Typical fields:
 | `language` | `auto` (default), `en`, or `zh-CN`; translated host prompts include the connect picker and approval/cost/memory labels. Provider/model-specific messages and some secondary prompts remain English |
 | `session_warning_tokens`, `turn_warning_tokens` | Optional warning thresholds; session warnings fire once at 80% and 100%, turn warnings fire once at their threshold, and neither stops the run automatically until PAR enforces quotas ([jcz2020/par#56](https://github.com/jcz2020/par/issues/56)) |
 | `goal_verify_timeout_seconds` | Timeout for the Goal verification command (default 120 seconds; output capped at 32 KiB) |
-| `memory_provider_consents` | Per-provider/endpoint consent for sending project memory to a model; new remote endpoints default to off |
+| `memory_provider_consents` | Optional per-provider/endpoint override for sending project memory to a model; missing records and new endpoints default to on |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |
 | `skill_sources` | URLs to pull remote skills from |
 
@@ -477,7 +481,7 @@ Inside the interface:
 | `/plan`, `/build` | Read-only planning mode · full tool access |
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |
 | `/checkpoints`, `/checkpoint` | List · force a session checkpoint |
-| `/memory` | List, search, show, forget (with confirmation), or export project memories; `/memory help` for forms |
+| `/memory` | List, search, show, forget, export, or change endpoint consent with `/memory consent [on\|off]`; `/memory help` for forms |
 | `/resume` | Continue, restore, or discard an interrupted run |
 | `/undo [n]`, `/undo [n] file <path>`, `/snapshots` | Roll the workspace or one file back · list snapshots |
 | `/image <path>`, `/image clear` | Attach a PNG/JPEG/WebP to the next turn (5 MiB each, 10 MiB per turn) |
@@ -492,7 +496,9 @@ From the shell: `par [--workspace DIR] [--image PATH]`, `par ask [--workspace DI
 [--image PATH] [--allow-edits] "…"`, `par connect`, `par config …`, `par memory …`,
 `par plan …`, `par session list|show|export|fork …`, `par upgrade …`.
 `par ask` refuses file changes by default; `--allow-edits` first creates a
-pre-turn snapshot. Use `par session export ID -o notes.md` for atomic Markdown.
+pre-turn snapshot. Use `par session export ID -o notes.md` for atomic Markdown,
+and `par memory consent [on|off]` to control project memory for the active
+endpoint.
 
 ## How it works
 

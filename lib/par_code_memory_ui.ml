@@ -6,6 +6,9 @@ type action =
   | Show of string
   | Forget of string
   | Export of string option
+  | Consent_status
+  | Consent_on
+  | Consent_off
   | Help
   | Invalid of string
 
@@ -17,6 +20,9 @@ let usage =
       "  /memory show <id>       Show a memory (id prefix is accepted)";
       "  /memory forget <id>     Delete a memory after confirmation";
       "  /memory export [path]   Export markdown (default MEMORY.md)";
+      "  /memory consent         Show project-memory status for this endpoint";
+      "  /memory consent on      Enable project memory for this endpoint";
+      "  /memory consent off     Disable project memory for this endpoint";
       "  /memory help            Show this help" ]
 
 let split_first s =
@@ -51,6 +57,12 @@ let parse args =
       else Forget rest
     | "export" ->
       Export (if rest = "" then None else Some rest)
+    | "consent" ->
+      (match String.lowercase_ascii rest with
+       | "" -> Consent_status
+       | "on" | "enable" -> Consent_on
+       | "off" | "disable" -> Consent_off
+       | _ -> Invalid "usage: /memory consent [on|off]")
     | other -> Invalid (Printf.sprintf "unknown subcommand '%s'" other)
 
 let format_kind = function

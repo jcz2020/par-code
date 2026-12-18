@@ -1094,7 +1094,7 @@ This is the LAST thing you do. The user will be asked to confirm.
           | Some cfg when not (Par_code_config.memory_allowed_for_active cfg) ->
             Hook.Block
               { reason =
-                  "project memory is disabled for the active provider endpoint; allow it in /connect or /provider" }
+                  "project memory is disabled for the active provider endpoint; run /memory consent on to enable it" }
           | _ -> Hook.Allow
         else Hook.Allow);
     Runtime.register_tool_call_hook rt

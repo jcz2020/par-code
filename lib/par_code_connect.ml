@@ -5,6 +5,8 @@
  * key prompt, and defaults you accept with Enter. Advanced fields stay in
  * `par config advanced`; this module only writes the profile. *)
 
+let t = Par_code_i18n.t
+
 let prompt ?default ui label =
   let text =
     match default with
@@ -235,18 +237,18 @@ let choose_model ?(fetched = true) ui ~(default : string)
     else match models with m :: _ -> m | [] -> ""
   in
   if models = [] then
-    prompt ~default ui "Model (API list unavailable; enter a model)"
+    prompt ~default ui (t "connect.model_manual")
   else begin
     Par_code_ui.render_line ui
       (Par_code_ui.text
-         (if fetched then "Models from the provider:"
-          else "Fallback model list (provider listing unavailable):"));
+         (if fetched then t "connect.models_from_provider"
+          else t "connect.models_fallback"));
     List.iteri
       (fun i m ->
          Par_code_ui.render_line ui
            (Par_code_ui.textf "  %2d) %s" (i + 1) m))
       models;
-    let answer = prompt ~default ui "Model (number or name)" in
+    let answer = prompt ~default ui (t "connect.model_prompt") in
     match int_of_string_opt answer with
     | Some n when n >= 1 && n <= List.length models -> List.nth models (n - 1)
     | _ -> if answer = "" then default else answer
@@ -352,10 +354,16 @@ let cloud_choices ?(getenv = Sys.getenv_opt) ()
 let report ui (cfg : Par_code_config.config) =
   let active = Par_code_config.active_profile cfg in
   Par_code_ui.render_success ui
-    (Printf.sprintf "connected %s / %s" active.name active.model) ;
+    (Par_code_i18n.ts "connect.connected" [ active.name; active.model ]);
   Par_code_ui.render_notice ui
-    (Printf.sprintf "active provider is %s; in the TUI use /model to pick another model"
-       active.name)
+    (Par_code_i18n.ts "connect.active_hint" [ active.name ]);
+  let _, base, allowed = Par_code_config.active_memory_status cfg in
+  if allowed then
+    Par_code_ui.render_notice ui
+      (Par_code_i18n.ts "memory.consent.enabled" [ active.name; base ])
+  else
+    Par_code_ui.render_warning ui
+      (Par_code_i18n.ts "memory.consent.off_hint" [ active.name; base ])
 
 let upsert_profile_with_consent (cfg : Par_code_config.config)
     (p : Par_code_providers.profile) : Par_code_config.config =
@@ -374,10 +382,7 @@ let upsert_profile_with_consent (cfg : Par_code_config.config)
   match inherited with
   | Some consent ->
     Par_code_config.set_memory_consent cfg p consent.consent_allow
-  | None ->
-    Par_code_config.set_memory_consent cfg p
-      (Par_code_config.is_loopback_base
-         (Par_code_config.effective_base p))
+  | None -> Par_code_config.set_memory_consent cfg p true
 
 (* Interactive add/update. Returns Error for bad input/IO, never raises for a
    user cancel. *)
@@ -395,7 +400,8 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
   Par_code_i18n.set_config_language cfg.Par_code_config.language;
   let active = Par_code_config.active_profile cfg in
   Par_code_ui.render_line ui
-    (Par_code_ui.textf "Current: %s / %s" active.name active.model);
+    (Par_code_ui.text
+       (Par_code_i18n.ts "connect.current" [ active.name; active.model ]));
   let save_validated (p : Par_code_providers.profile) : (unit, string) result =
     let cfg = upsert_profile_with_consent cfg p in
     Par_code_config.save cfg;
@@ -410,7 +416,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       let action =
         String.lowercase_ascii
           (prompt_action ~default:"m" ui
-             "Fix the form [m] or cancel [c]")
+             (t "connect.fix_form"))
       in
       if action = "c" || action = "cancel" then `Cancel (Some e)
       else `Modify
@@ -419,7 +425,8 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       (match verify_connection p with
        | Ok () -> ignore (save_validated p); `Saved
        | Error e ->
-         Par_code_ui.render_error ui ("connection check failed: " ^ e);
+         Par_code_ui.render_error ui
+           (Par_code_i18n.ts "connect.verify_failed" [ e ]);
          let action =
            String.lowercase_ascii
              (prompt_action ~default:"r" ui
@@ -437,7 +444,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
     | Ok models -> models
     | Error e ->
       Par_code_ui.render_warning ui
-        ("[connect] provider model listing failed: " ^ e);
+        (Par_code_i18n.ts "connect.provider_list_failed" [ e ]);
       []
   in
   let rec connect_preset ?draft
@@ -456,18 +463,19 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
     in
     let key_hint =
       match existing with
-      | Some p when p.api_key <> "" -> "API Key (blank = keep current)"
+      | Some p when p.api_key <> "" -> t "connect.api_key_keep"
       | _ ->
         (match preset.key_env with
-         | Some env -> Printf.sprintf "API Key (blank = read %s)" env
-         | None -> "API Key (blank = none)")
+         | Some env ->
+           Par_code_i18n.ts "connect.api_key_env" [ env ]
+         | None -> t "connect.api_key_none")
     in
     let entered_key = prompt_secret ui key_hint in
     let key =
       if entered_key <> "" then entered_key
       else match existing with Some p -> p.api_key | None -> ""
     in
-    let base = prompt ~default:default_base ui "API Base" in
+    let base = prompt ~default:default_base ui (t "connect.api_base") in
     let base_opt = if base = "" then None else Some base in
     let seed_models =
       match existing with
@@ -532,7 +540,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       | Some p -> (match p.api_base with Some b -> b | None -> "")
       | None -> ""
     in
-    let base = prompt ~default:default_base ui "API Base URL" in
+    let base = prompt ~default:default_base ui (t "connect.api_base_url") in
     let base_opt = if base = "" then None else Some base in
     let protocol =
       let d =
@@ -540,13 +548,13 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
         | Some p -> Par_code_providers.string_of_api p.api
         | None -> "openai"
       in
-      prompt ~default:d ui "Wire protocol (openai/anthropic/ollama)"
+      prompt ~default:d ui (t "connect.protocol")
     in
     let api = Par_code_providers.api_of_string protocol in
     let key_hint =
       match existing with
-      | Some p when p.api_key <> "" -> "API Key (blank = keep current)"
-      | _ -> "API Key (blank = none)"
+      | Some p when p.api_key <> "" -> t "connect.api_key_keep"
+      | _ -> t "connect.api_key_none"
     in
     let entered = prompt_secret ui key_hint in
     let key =
@@ -636,7 +644,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       | Some p ->
         (match endpoint_of_draft p with Some e -> [ e ] | None -> [])
       | None ->
-        Par_code_ui.render_notice ui "Scanning local model services...";
+        Par_code_ui.render_notice ui (t "connect.local.scanning");
         probe_local_models ()
     in
     match discovered with
@@ -656,14 +664,14 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
         match found with
         | [ one ] -> one
         | _ ->
-          Par_code_ui.render_notice ui "Local model services found:";
+          Par_code_ui.render_notice ui (t "connect.local.found");
           List.iteri
             (fun i (e : local_endpoint) ->
                Par_code_ui.render_line ui
                  (Par_code_ui.textf "  %2d) %-14s %s" (i + 1) e.label
                     e.base_url))
             found;
-          let answer = prompt ~default:"1" ui "Local service" in
+          let answer = prompt ~default:"1" ui (t "connect.provider_prompt") in
           match int_of_string_opt answer with
           | Some n when n >= 1 && n <= List.length found ->
             List.nth found (n - 1)
@@ -699,14 +707,16 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
   and cloud_menu () =
     let primary, advanced = cloud_choices () in
     Par_code_ui.render_line ui
-      (Par_code_ui.text "Cloud providers (environment keys first):");
+      (Par_code_ui.text (t "connect.cloud.heading"));
     print_presets ~show_env:true primary;
     Par_code_ui.render_line ui
-      (Par_code_ui.textf "  %2d) More options (%d more + custom)"
-         (List.length primary + 1) (List.length advanced));
+      (Par_code_ui.text
+         (Par_code_i18n.ts "connect.cloud.more"
+            [ string_of_int (List.length primary + 1);
+              string_of_int (List.length advanced) ]));
     Par_code_ui.render_line ui
-      (Par_code_ui.text "   b) Back    x) Cancel");
-    let answer = prompt_action ~default:"1" ui "Cloud provider" in
+      (Par_code_ui.text (t "connect.back_cancel"));
+    let answer = prompt_action ~default:"1" ui (t "connect.cloud.prompt") in
     let lower = String.lowercase_ascii (String.trim answer) in
     if lower = "" || lower = "1" then
       match primary with p :: _ -> `Run (connect_preset p) | [] -> cloud_menu ()
@@ -724,20 +734,21 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
          | Some p when p.id <> "ollama" -> `Run (connect_preset p)
          | _ ->
            Par_code_ui.render_warning ui
-             "Choose a provider number, name, m for more, b for back, or x to cancel";
+             (t "connect.cloud.invalid");
            `Menu cloud_menu)
   and advanced_menu () =
     let _, advanced = cloud_choices () in
     Par_code_ui.render_line ui
-      (Par_code_ui.text "More providers and custom endpoints:");
+      (Par_code_ui.text (t "connect.advanced.heading"));
     print_presets advanced;
     let custom_index = List.length advanced + 1 in
     Par_code_ui.render_line ui
-      (Par_code_ui.textf "  %2d) Custom (raw protocol and endpoint)"
-         custom_index);
+      (Par_code_ui.text
+         (Par_code_i18n.ts "connect.custom.choice"
+            [ string_of_int custom_index ]));
     Par_code_ui.render_line ui
-      (Par_code_ui.text "   b) Back    x) Cancel");
-    let answer = prompt_action ui "Provider" in
+      (Par_code_ui.text (t "connect.back_cancel"));
+    let answer = prompt_action ui (t "connect.provider_prompt") in
     let lower = String.lowercase_ascii (String.trim answer) in
     if lower = "b" || lower = "back" then `Menu cloud_menu
     else if lower = "x" || lower = "c" || lower = "cancel" || lower = "" then
@@ -773,7 +784,7 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
       (Par_code_ui.textf "  x) %s" (Par_code_i18n.t "connect.choice.cancel"));
     let answer =
       String.lowercase_ascii
-        (String.trim (prompt_action ~default:"1" ui "Choose"))
+        (String.trim (prompt_action ~default:"1" ui (t "connect.choose_prompt")))
     in
     match answer with
     | "" | "1" | "l" | "local" -> dispatch (local_flow ())

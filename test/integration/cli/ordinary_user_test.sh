@@ -33,11 +33,13 @@ start_mock() {
 }
 
 write_mock_config() {
-  python3 - "$HOME/.par/config.json" "$MOCK_PORT" <<'PY'
+  local memory_off="${1:-0}"
+  python3 - "$HOME/.par/config.json" "$MOCK_PORT" "$memory_off" <<'PY'
 import json, sys
-path, port = sys.argv[1], sys.argv[2]
+path, port, memory_off = sys.argv[1], sys.argv[2], sys.argv[3]
 base = "http://127.0.0.1:%s/v1" % port
 cfg = {
+    "language": "en",
     "provider": "local",
     "model": "mock-chat",
     "api_base": base,
@@ -55,6 +57,12 @@ cfg = {
         "model": "mock-chat",
     }],
 }
+if memory_off == "1":
+    cfg["memory_provider_consents"] = [{
+        "provider": "local",
+        "base": base,
+        "allow": False,
+    }]
 open(path, "w").write(json.dumps(cfg))
 PY
 }
@@ -209,10 +217,136 @@ for label in ("LLM requests", "Total tokens", "Foreground turn tokens", "Turns c
 PY
 }
 
+test_message_order_with_reasoning_and_tools() {
+  command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed" >&2; exit 0; }
+  command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  local round
+  for round in 1 2; do
+    setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+    start_mock "MOCK_ORDER_SEQUENCE=1"
+    write_mock_config
+    safe_project
+    printf 'alpha\n' > a.txt
+    printf 'bravo\n' > b.txt
+    printf 'charlie\n' > c.txt
+    tmux_spawn
+    tmux_wait_for '›' 8
+    tmux_send 'check order'
+    tmux_wait_for 'ORDER_DONE' 15
+    tmux_wait_for '\[turn\]' 15
+    tmux capture-pane -t "$SESSION_ID" -p > "$HOME/order-$round.txt"
+    tmux_kill
+    python3 - "$HOME/order-$round.txt" <<'PY'
+import sys
+text = open(sys.argv[1], errors="replace").read()
+needles = [
+    "ORDER_START",
+    "read · a.txt",
+    "ORDER_THINK_1",
+    "read · b.txt",
+    "ORDER_THINK_2",
+    "read · c.txt",
+    "ORDER_DONE",
+]
+positions = [text.find(n) for n in needles]
+assert all(p >= 0 for p in positions), (needles, positions, text)
+assert positions == sorted(positions), (needles, positions, text)
+PY
+    cleanup_mock
+    teardown_home
+  done
+}
+
+test_memory_consent_toggle() {
+  command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed" >&2; exit 0; }
+  command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+  start_mock "MOCK_MEMORY_TOOL=1"
+  write_mock_config 1
+  safe_project
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send 'remember first'
+  tmux_wait_for '/memory consent on' 15
+  tmux_wait_for '\[turn\]' 15
+  tmux_send '/provider'
+  tmux_wait_for 'Provider' 8
+  tmux_key Enter
+  tmux_wait_for 'model → local/mock-chat' 8
+  tmux_assert_not_contains 'Share project memory'
+  tmux_send '/memory consent'
+  tmux_wait_for 'Project memory: off' 8
+  tmux_send '/memory consent on'
+  tmux_wait_for 'Project memory enabled for local' 8
+  tmux_send 'remember second'
+  tmux_wait_for 'MEMORY_SAVED' 15
+  tmux_wait_for '\[turn\]' 15
+  tmux_kill
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+items = cfg.get("memory_provider_consents", [])
+assert any(x.get("allow") is True for x in items), items
+PY
+  par_cli memory list | assert_contains 'mock memory'
+}
+
+test_memory_consent_cli() {
+  setup_home; trap teardown_home EXIT
+  write_mock_config
+  safe_project
+  par_cli memory consent | assert_contains 'Project memory: on'
+  par_cli memory consent off | assert_contains 'Project memory disabled'
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+assert any(x.get("allow") is False for x in cfg.get("memory_provider_consents", [])), cfg
+PY
+  par_cli memory consent on | assert_contains 'Project memory enabled'
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+assert any(x.get("allow") is True for x in cfg.get("memory_provider_consents", [])), cfg
+PY
+  local rc=0
+  par_cli memory consent maybe >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "invalid memory consent mode must fail"
+}
+
+test_doom_warning_after_tool_rows() {
+  command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed" >&2; exit 0; }
+  command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+  start_mock "MOCK_REPEAT_SEQUENCE=1"
+  write_mock_config
+  safe_project
+  printf 'alpha\n' > a.txt
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send 'repeat reads'
+  tmux_wait_for 'REPEAT_DONE' 20
+  tmux_wait_for '\[turn\]' 15
+  tmux capture-pane -t "$SESSION_ID" -p > "$HOME/doom-order.txt"
+  tmux_kill
+  python3 - "$HOME/doom-order.txt" <<'PY'
+import sys
+text = open(sys.argv[1], errors="replace").read()
+tool = text.rfind("✓ read · a.txt")
+warning = text.find("Action streak signal: 4 consecutive read calls")
+done = text.find("REPEAT_DONE")
+assert tool >= 0 and warning >= 0 and done >= 0, (tool, warning, done, text)
+assert tool < warning < done, (tool, warning, done, text)
+PY
+}
+
 test_case "workspace root is rejected"                  test_workspace_is_required_and_safe
 test_case "piped stdin uses single-shot"               test_piped_stdin_is_single_shot
 test_case "invalid image is rejected"                  test_invalid_image_is_rejected
 test_case "image history/export/cost"                  test_image_history_export_and_cost
 test_case "noninteractive edits fail closed"           test_noninteractive_edits_fail_closed
 test_case "/reset clears session cost"                  test_reset_clears_session_cost
+test_case "message order with reasoning and tools"      test_message_order_with_reasoning_and_tools
+test_case "memory consent toggle"                       test_memory_consent_toggle
+test_case "memory consent CLI"                          test_memory_consent_cli
+test_case "doom warning follows tool rows"             test_doom_warning_after_tool_rows
 run_tests "$@"

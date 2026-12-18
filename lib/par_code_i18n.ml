@@ -44,6 +44,8 @@ let catalog lang key =
     Some "未选择项目目录"
   | Zh_cn, "connect.choose" ->
     Some "选择连接方式"
+  | Zh_cn, "connect.choose_prompt" ->
+    Some "请选择"
   | Zh_cn, "connect.choice.local" ->
     Some "本地模型（自动探测 Ollama、LM Studio、llama.cpp、vLLM）"
   | Zh_cn, "connect.choice.cloud" ->
@@ -62,6 +64,86 @@ let catalog lang key =
     Some "正在验证连接..."
   | Zh_cn, "connect.verify_retry" ->
     Some "重试验证 [r]、修改表单 [m]、保存为未验证 [u] 或取消 [c]"
+  | Zh_cn, "connect.current" ->
+    Some "当前：%s / %s"
+  | Zh_cn, "connect.connected" ->
+    Some "已连接 %s / %s"
+  | Zh_cn, "connect.active_hint" ->
+    Some "当前供应商为 %s；在 TUI 中可用 /model 切换模型"
+  | Zh_cn, "connect.provider_picker" ->
+    Some "连接模型供应商"
+  | Zh_cn, "connect.provider_prompt" ->
+    Some "供应商"
+  | Zh_cn, "connect.provider_id" ->
+    Some "供应商 ID（例如 my-gateway）"
+  | Zh_cn, "connect.provider_list_failed" ->
+    Some "[connect] 获取模型列表失败：%s"
+  | Zh_cn, "connect.models_from_provider" ->
+    Some "供应商返回的模型："
+  | Zh_cn, "connect.models_fallback" ->
+    Some "回退模型列表（无法获取供应商模型列表）："
+  | Zh_cn, "connect.model_prompt" ->
+    Some "模型（编号或名称）"
+  | Zh_cn, "connect.model_manual" ->
+    Some "模型（无法获取列表，请输入模型名）"
+  | Zh_cn, "connect.model_title" ->
+    Some "选择模型"
+  | Zh_cn, "connect.api_key_keep" ->
+    Some "API Key（留空保留当前值）"
+  | Zh_cn, "connect.api_key_env" ->
+    Some "API Key（留空读取环境变量 %s）"
+  | Zh_cn, "connect.api_key_none" ->
+    Some "API Key（留空表示无）"
+  | Zh_cn, "connect.api_base" ->
+    Some "API Base"
+  | Zh_cn, "connect.api_base_url" ->
+    Some "API Base URL"
+  | Zh_cn, "connect.protocol" ->
+    Some "协议（openai/anthropic/ollama）"
+  | Zh_cn, "connect.fix_form" ->
+    Some "修改表单 [m] 或取消 [c]"
+  | Zh_cn, "connect.verify_failed" ->
+    Some "连接检查失败：%s"
+  | Zh_cn, "connect.verify_failed_title" ->
+    Some "连接检查失败"
+  | Zh_cn, "connect.form_incomplete" ->
+    Some "供应商表单不完整"
+  | Zh_cn, "connect.retry_verification" ->
+    Some "重新验证"
+  | Zh_cn, "connect.edit_form" ->
+    Some "修改表单"
+  | Zh_cn, "connect.save_unverified" ->
+    Some "保存为未验证"
+  | Zh_cn, "connect.saved" ->
+    Some "[connect] 已保存 %s"
+  | Zh_cn, "connect.local.scanning" ->
+    Some "正在探测本地模型服务..."
+  | Zh_cn, "connect.local.title" ->
+    Some "本地模型"
+  | Zh_cn, "connect.local.found" ->
+    Some "发现本地模型服务："
+  | Zh_cn, "connect.local.service_title" ->
+    Some "选择本地模型服务"
+  | Zh_cn, "connect.local.model_title" ->
+    Some "选择本地模型"
+  | Zh_cn, "connect.cloud.heading" ->
+    Some "云供应商（优先显示已配置环境 Key 的项）："
+  | Zh_cn, "connect.cloud.more" ->
+    Some "  %s) 更多选项（另有 %s 个与自定义）"
+  | Zh_cn, "connect.back_cancel" ->
+    Some "   b) 返回    x) 取消"
+  | Zh_cn, "connect.cloud.prompt" ->
+    Some "选择云供应商"
+  | Zh_cn, "connect.cloud.invalid" ->
+    Some "请输入供应商编号、名称，m 查看更多，b 返回，x 取消"
+  | Zh_cn, "connect.advanced.heading" ->
+    Some "更多供应商和自定义端点："
+  | Zh_cn, "connect.custom.choice" ->
+    Some "  %s) 自定义（协议与端点）"
+  | Zh_cn, "connect.custom.pick" ->
+    Some "  + 自定义供应商（ID + 端点）"
+  | Zh_cn, "connect.more.pick" ->
+    Some "  更多选项（其他供应商、自定义协议/端点）"
   | Zh_cn, "approval.title" ->
     Some "命令审批"
   | Zh_cn, "approval.run_once" ->
@@ -89,7 +171,7 @@ let catalog lang key =
   | Zh_cn, "help.more" ->
     Some "查看单个命令：/help <命令>"
   | Zh_cn, "help.essentials" ->
-    Some "常用命令"
+    Some "常用命令 · /help all · /help <命令>"
   | Zh_cn, "help.keys" ->
     Some "按键"
   | Zh_cn, "help.cmd.help" ->
@@ -180,6 +262,22 @@ let catalog lang key =
     Some "使用"
   | Zh_cn, "memory.time" ->
     Some "次"
+  | Zh_cn, "memory.state.on" ->
+    Some "开启"
+  | Zh_cn, "memory.state.off" ->
+    Some "关闭"
+  | Zh_cn, "memory.consent.status" ->
+    Some "项目记忆：%s\n供应商：%s\n端点：%s"
+  | Zh_cn, "memory.consent.enabled" ->
+    Some "已为 %s (%s) 开启项目记忆；使用 /memory consent off 可关闭"
+  | Zh_cn, "memory.consent.disabled" ->
+    Some "已为 %s (%s) 关闭项目记忆；使用 /memory consent on 可开启"
+  | Zh_cn, "memory.consent.off_hint" ->
+    Some "%s (%s) 的项目记忆已关闭；运行 /memory consent on 可开启"
+  | Zh_cn, "memory.consent.no_provider" ->
+    Some "请先连接模型供应商（par connect）"
+  | Zh_cn, "memory.consent.save_failed" ->
+    Some "无法保存项目记忆设置：%s"
   | Zh_cn, "memory.source.manual" ->
     Some "手动"
   | Zh_cn, "memory.source.agent" ->
@@ -211,6 +309,7 @@ let english_default key =
   | "workspace.choose_project" -> "Choose a project folder (blank to quit): "
   | "workspace.no_project" -> "no workspace selected"
   | "connect.choose" -> "How do you want to connect?"
+  | "connect.choose_prompt" -> "Choose"
   | "connect.choice.local" ->
     "Local model (probe Ollama, LM Studio, llama.cpp, vLLM)"
   | "connect.choice.cloud" -> "Cloud provider"
@@ -224,6 +323,53 @@ let english_default key =
   | "connect.verifying" -> "Verifying connection..."
   | "connect.verify_retry" ->
     "Retry verification [r], modify form [m], save as unverified [u], or cancel [c]"
+  | "connect.current" -> "Current: %s / %s"
+  | "connect.connected" -> "connected %s / %s"
+  | "connect.active_hint" ->
+    "active provider is %s; in the TUI use /model to pick another model"
+  | "connect.provider_picker" -> "Connect a provider"
+  | "connect.provider_prompt" -> "Provider"
+  | "connect.provider_id" -> "Provider id (e.g. my-gateway)"
+  | "connect.provider_list_failed" ->
+    "[connect] provider model listing failed: %s"
+  | "connect.models_from_provider" -> "Models from the provider:"
+  | "connect.models_fallback" ->
+    "Fallback model list (provider listing unavailable):"
+  | "connect.model_prompt" -> "Model (number or name)"
+  | "connect.model_manual" ->
+    "Model (API list unavailable; enter a model)"
+  | "connect.model_title" -> "Model"
+  | "connect.api_key_keep" -> "API Key (blank = keep current)"
+  | "connect.api_key_env" -> "API Key (blank = read %s)"
+  | "connect.api_key_none" -> "API Key (blank = none)"
+  | "connect.api_base" -> "API Base"
+  | "connect.api_base_url" -> "API Base URL"
+  | "connect.protocol" -> "Wire protocol (openai/anthropic/ollama)"
+  | "connect.fix_form" -> "Fix the form [m] or cancel [c]"
+  | "connect.verify_failed" -> "connection check failed: %s"
+  | "connect.verify_failed_title" -> "Connection check failed"
+  | "connect.form_incomplete" -> "Provider form incomplete"
+  | "connect.retry_verification" -> "Retry verification"
+  | "connect.edit_form" -> "Edit form"
+  | "connect.save_unverified" -> "Save as unverified"
+  | "connect.saved" -> "[connect] saved %s"
+  | "connect.local.scanning" -> "Scanning local model services..."
+  | "connect.local.title" -> "Local models"
+  | "connect.local.found" -> "Local model services found:"
+  | "connect.local.service_title" -> "Local model service"
+  | "connect.local.model_title" -> "Local model"
+  | "connect.cloud.heading" ->
+    "Cloud providers (environment keys first):"
+  | "connect.cloud.more" -> "  %s) More options (%s more + custom)"
+  | "connect.back_cancel" -> "   b) Back    x) Cancel"
+  | "connect.cloud.prompt" -> "Cloud provider"
+  | "connect.cloud.invalid" ->
+    "Choose a provider number, name, m for more, b for back, or x to cancel"
+  | "connect.advanced.heading" -> "More providers and custom endpoints:"
+  | "connect.custom.choice" -> "  %s) Custom (raw protocol and endpoint)"
+  | "connect.custom.pick" -> "  + custom provider (id + endpoint)"
+  | "connect.more.pick" ->
+    "  More options (other providers, custom protocol/endpoint)"
   | "approval.title" -> "Command approval"
   | "approval.run_once" -> "run once"
   | "approval.run_once_plain" -> "allow this time"
@@ -238,7 +384,7 @@ let english_default key =
   | "approval.unparsed" -> "shell syntax cannot be parsed safely"
   | "help.title" -> "Common commands (full list: /help all)"
   | "help.more" -> "Inspect one command: /help <command>"
-  | "help.essentials" -> "Essentials"
+  | "help.essentials" -> "Essentials · /help all · /help <command>"
   | "help.keys" -> "Keys"
   | "help.cmd.help" -> "show this help; /help all for everything"
   | "help.cmd.connect" -> "set up a local or cloud model"
@@ -286,6 +432,20 @@ let english_default key =
   | "memory.source" -> "Source"
   | "memory.used" -> "Used"
   | "memory.time" -> "time"
+  | "memory.state.on" -> "on"
+  | "memory.state.off" -> "off"
+  | "memory.consent.status" ->
+    "Project memory: %s\nProvider: %s\nEndpoint: %s"
+  | "memory.consent.enabled" ->
+    "Project memory enabled for %s (%s); use /memory consent off to disable"
+  | "memory.consent.disabled" ->
+    "Project memory disabled for %s (%s); use /memory consent on to enable"
+  | "memory.consent.off_hint" ->
+    "Project memory is off for %s (%s); run /memory consent on to enable it"
+  | "memory.consent.no_provider" ->
+    "Connect a provider first (par connect)"
+  | "memory.consent.save_failed" ->
+    "Could not save project-memory setting: %s"
   | "memory.source.manual" -> "manual"
   | "memory.source.agent" -> "agent"
   | "memory.source.import" -> "import"
@@ -309,3 +469,25 @@ let t ?language key =
   | None -> english_default key
 
 let tf ?language key f = f (t ?language key)
+
+let ts ?language key values =
+  let template = t ?language key in
+  let rec replace template values acc =
+    if values = [] then acc ^ template
+    else
+      let n = String.length template in
+      let rec find i =
+        if i + 2 > n then None
+        else if String.sub template i 2 = "%s" then Some i
+        else find (i + 1)
+      in
+      match find 0 with
+      | None -> acc ^ template
+      | Some i ->
+        let value = List.hd values in
+        replace
+          (String.sub template (i + 2) (n - i - 2))
+          (List.tl values)
+          (acc ^ String.sub template 0 i ^ value)
+  in
+  replace template values ""

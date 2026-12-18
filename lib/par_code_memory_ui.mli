@@ -8,6 +8,9 @@ type action =
   | Show of string
   | Forget of string
   | Export of string option
+  | Consent_status
+  | Consent_on
+  | Consent_off
   | Help
   | Invalid of string
 
