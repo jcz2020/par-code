@@ -845,7 +845,7 @@ let cmd_memory_search_term =
 
 let info_memory_search = Cmd.info "search" ~doc:"Full-text search memories"
 
-let cmd_memory_consent mode =
+let cmd_memory_consent modes =
   match Par_code_config.load () with
   | None ->
     Par_code_ui.render_error ui
@@ -853,38 +853,92 @@ let cmd_memory_consent mode =
     exit 1
   | Some cfg ->
     Par_code_i18n.set_config_language cfg.Par_code_config.language;
-    let p, base, allowed = Par_code_config.active_memory_status cfg in
-    (match mode with
-     | None ->
-       let state =
-         Par_code_i18n.t
-           (if allowed then "memory.state.on" else "memory.state.off")
-       in
-       Par_code_ui.render_notice ui
-         (Par_code_i18n.ts "memory.consent.status" [ state; p.name; base ])
-     | Some raw ->
-       let mode = String.lowercase_ascii (String.trim raw) in
-       if not (List.mem mode [ "on"; "enable"; "off"; "disable" ]) then begin
-         Par_code_ui.render_error ui "usage: par memory consent [on|off]";
-         exit 1
-       end;
-       let allow = mode = "on" || mode = "enable" in
-       let updated = Par_code_config.set_memory_consent cfg p allow in
-       (try
-          Par_code_config.save updated;
-          let message =
-            Par_code_i18n.ts
-              (if allow then "memory.consent.enabled"
-               else "memory.consent.disabled")
-              [ p.name; base ]
+    let parse_switch = function
+      | [] -> `Status
+      | [ mode ] ->
+        (match String.lowercase_ascii (String.trim mode) with
+         | "on" | "enable" -> `Set true
+         | "off" | "disable" -> `Set false
+         | _ -> `Invalid)
+      | _ -> `Invalid
+    in
+    let modes =
+      List.map (fun s -> String.lowercase_ascii (String.trim s)) modes
+    in
+    (match modes with
+     | "embedding" :: rest ->
+       (match Par_code_config.embedding_endpoint cfg with
+        | None ->
+          Par_code_ui.render_notice ui
+            (Par_code_i18n.t "memory.embedding_consent.none")
+        | Some endpoint ->
+          let render allowed =
+            let state =
+              Par_code_i18n.t
+                (if allowed then "memory.embedding_consent.on"
+                 else "memory.embedding_consent.off")
+            in
+            Par_code_ui.render_notice ui
+              (Par_code_i18n.ts "memory.embedding_consent.status"
+                 [ endpoint; state ])
           in
-          if allow then Par_code_ui.render_success ui message
-          else Par_code_ui.render_notice ui message
-        with exn ->
-          Par_code_ui.render_error ui
-            (Par_code_i18n.ts "memory.consent.save_failed"
-               [ Printexc.to_string exn ]);
-          exit 1))
+          (match parse_switch rest with
+           | `Status ->
+             render
+               (Par_code_config.embedding_memory_allowed cfg endpoint)
+           | `Invalid ->
+             Par_code_ui.render_error ui
+               "usage: par memory consent embedding [on|off]";
+             exit 1
+           | `Set allow ->
+             if Par_code_config.is_loopback_base endpoint then
+               render true
+             else
+               let updated =
+                 Par_code_config.set_embedding_memory_consent cfg endpoint allow
+               in
+               (try
+                  Par_code_config.save updated;
+                  render
+                    (Par_code_config.embedding_memory_allowed updated endpoint);
+                  Par_code_ui.render_notice ui
+                    (Par_code_i18n.t "memory.embedding_consent.saved")
+                with exn ->
+                  Par_code_ui.render_error ui
+                    (Par_code_i18n.ts "memory.consent.save_failed"
+                       [ Printexc.to_string exn ]);
+                  exit 1)))
+     | _ ->
+       let p, base, allowed = Par_code_config.active_memory_status cfg in
+       match parse_switch modes with
+       | `Status ->
+         let state =
+           Par_code_i18n.t
+             (if allowed then "memory.state.on" else "memory.state.off")
+         in
+         Par_code_ui.render_notice ui
+           (Par_code_i18n.ts "memory.consent.status" [ state; p.name; base ])
+       | `Invalid ->
+         Par_code_ui.render_error ui
+           "usage: par memory consent [on|off|embedding [on|off]]";
+         exit 1
+       | `Set allow ->
+         let updated = Par_code_config.set_memory_consent cfg p allow in
+         (try
+            Par_code_config.save updated;
+            let message =
+              Par_code_i18n.ts
+                (if allow then "memory.consent.enabled"
+                 else "memory.consent.disabled")
+                [ p.name; base ]
+            in
+            if allow then Par_code_ui.render_success ui message
+            else Par_code_ui.render_notice ui message
+          with exn ->
+            Par_code_ui.render_error ui
+              (Par_code_i18n.ts "memory.consent.save_failed"
+                 [ Printexc.to_string exn ]);
+            exit 1))
 
 let cmd_memory_consent_term =
   let open Term in
@@ -1168,12 +1222,66 @@ let cmd_session_fork_term =
 
 let info_session_fork = Cmd.info "fork" ~doc:"Create a copy of a session with a new ID"
 
+let cmd_session_delete id_or_prefix yes =
+  match Par_code_session.resolve_id id_or_prefix with
+  | Error msg ->
+    Par_code_ui.render_error ui msg;
+    exit 1
+  | Ok sid ->
+    let confirmed =
+      if yes then true
+      else if Unix.isatty Unix.stdin && Unix.isatty Unix.stdout then begin
+        Printf.printf
+          "Delete session %s and its saved messages, checkpoints, and cost ledger? [y/N] %!"
+          sid;
+        match input_line stdin with
+        | line ->
+          let answer = String.lowercase_ascii (String.trim line) in
+          answer = "y" || answer = "yes"
+        | exception End_of_file -> false
+      end
+      else false
+    in
+    if not confirmed then begin
+      Par_code_ui.render_error ui
+        "Deletion needs confirmation. Re-run in a terminal or pass --yes.";
+      exit 1
+    end;
+    (match Par_code_session.delete sid with
+     | Error msg ->
+       Par_code_ui.render_error ui (Printf.sprintf "Delete failed: %s" msg);
+       exit 1
+     | Ok (result, cleanup_error) ->
+       Par_code_ui.render_success ui
+         (Printf.sprintf
+            "Deleted session %s (%d messages, %d events, %d approvals)."
+            sid result.Par.Types.conversation_messages_deleted
+            result.Par.Types.events_deleted result.Par.Types.approvals_deleted);
+       match cleanup_error with
+       | None -> ()
+       | Some msg ->
+         Par_code_ui.render_error ui
+           (Printf.sprintf
+              "Session was deleted, but host cleanup failed: %s\nRetry with: par session delete %s --yes"
+              msg sid);
+         exit 1)
+
+let cmd_session_delete_term =
+  let open Term in
+  const cmd_session_delete $ Cli_args.session_id_arg
+  $ Cli_args.session_yes_arg
+
+let info_session_delete =
+  Cmd.info "delete"
+    ~doc:"Delete a session, its messages, checkpoints, and host cost ledger"
+
 let cmd_session =
   Cmd.group ~default:cmd_session_list_term
     (Cmd.info "session" ~doc:"List, inspect, and manage saved sessions")
     [ Cmd.v info_session_list cmd_session_list_term;
       Cmd.v info_session_show cmd_session_show_term;
       Cmd.v info_session_fork cmd_session_fork_term;
+      Cmd.v info_session_delete cmd_session_delete_term;
       Cmd.v info_session_export cmd_session_export_term; ]
 
 let cmd =

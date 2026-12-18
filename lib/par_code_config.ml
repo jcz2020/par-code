@@ -41,12 +41,16 @@ type config = {
   embedding_base_url : string option;
   embedding_model : string option;
   embedding_dimension : int;
+  embedding_api_key : string;
+  embedding_headers : (string * string) list;
   checkpoint_enabled : bool;
   checkpoint_interval : int;
   context_budget_tokens : int;
   context_window_tokens : int;
   session_warning_tokens : int option;
   turn_warning_tokens : int option;
+  max_tokens_per_turn : int option;
+  max_total_tokens : int option;
   language : string;
   default_mode : Par_code_mode.mode;
   judge_enabled : bool;
@@ -73,6 +77,7 @@ type config = {
   max_mode : bool;
   max_candidates : int;
   memory_provider_consents : memory_consent list;
+  memory_embedding_consents : memory_consent list;
   (* v0.11.0: MCP servers to start with the runtime. Parsed straight into the
      SDK's own type so there is no second schema to drift. *)
   mcp_servers : Par.Mcp_types.server_config list;
@@ -175,12 +180,16 @@ let default = {
   embedding_base_url = None;
   embedding_model = None;
   embedding_dimension = 1536;
+  embedding_api_key = "";
+  embedding_headers = [];
   checkpoint_enabled = true;
   checkpoint_interval = 10;
   context_budget_tokens = 100000;
   context_window_tokens = 128000;
   session_warning_tokens = None;
   turn_warning_tokens = None;
+  max_tokens_per_turn = None;
+  max_total_tokens = None;
   language = "auto";
   default_mode = Par_code_mode.Build;
   judge_enabled = true;
@@ -203,6 +212,7 @@ let default = {
   max_mode = false;
   max_candidates = 3;
   memory_provider_consents = [];
+  memory_embedding_consents = [];
   mcp_servers = [];
   skill_sources = [];
   snapshot_enabled = true;
@@ -296,12 +306,20 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("embedding_base_url", opt_str cfg.embedding_base_url);
     ("embedding_model", opt_str cfg.embedding_model);
     ("embedding_dimension", `Int cfg.embedding_dimension);
+    ("embedding_api_key", `String cfg.embedding_api_key);
+    ("embedding_headers",
+     `Assoc
+       (List.map
+          (fun (name, value) -> (name, `String value))
+          cfg.embedding_headers));
     ("checkpoint_enabled", `Bool cfg.checkpoint_enabled);
     ("checkpoint_interval", `Int cfg.checkpoint_interval);
     ("context_budget_tokens", `Int cfg.context_budget_tokens);
     ("context_window_tokens", `Int cfg.context_window_tokens);
     ("session_warning_tokens", opt_int cfg.session_warning_tokens);
     ("turn_warning_tokens", opt_int cfg.turn_warning_tokens);
+    ("max_tokens_per_turn", opt_int cfg.max_tokens_per_turn);
+    ("max_total_tokens", opt_int cfg.max_total_tokens);
     ("language", `String cfg.language);
     ("default_mode", `String (Par_code_mode.label cfg.default_mode));
     ("judge_enabled", `Bool cfg.judge_enabled);
@@ -332,6 +350,15 @@ let to_json (cfg : config) : Yojson.Safe.t =
                  ("base", `String c.consent_base);
                  ("allow", `Bool c.consent_allow) ])
           cfg.memory_provider_consents));
+    ("memory_embedding_consents",
+     `List
+       (List.map
+          (fun c ->
+             `Assoc
+               [ ("provider", `String c.consent_provider);
+                 ("base", `String c.consent_base);
+                 ("allow", `Bool c.consent_allow) ])
+          cfg.memory_embedding_consents));
     ( "mcp_servers"
     , `List (List.map Par.Mcp_types.server_config_to_yojson cfg.mcp_servers) );
     ("snapshot_enabled", `Bool cfg.snapshot_enabled);
@@ -399,6 +426,44 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
           items
       | _ -> []
     in
+    let parsed_embedding_consents =
+      match json |> member "memory_embedding_consents" with
+      | `List items ->
+        List.filter_map
+          (fun item ->
+             let provider =
+               match item |> member "provider" |> to_string_option with
+               | Some p when String.trim p <> "" -> Some (String.trim p)
+               | _ -> None
+             in
+             let base =
+               match item |> member "base" |> to_string_option with
+               | Some b -> normalize_base b
+               | None -> ""
+             in
+             match
+               provider,
+               item |> member "allow" |> to_bool_option
+             with
+             | Some p, Some a ->
+               Some
+                 { consent_provider = p; consent_base = base;
+                   consent_allow = a }
+             | _ -> None)
+          items
+      | _ -> []
+    in
+    let embedding_headers =
+      match json |> member "embedding_headers" with
+      | `Assoc fields ->
+        List.filter_map
+          (fun (name, value) ->
+             match value with
+             | `String v when String.trim name <> "" -> Some (name, v)
+             | _ -> None)
+          fields
+      | _ -> []
+    in
     let initial_consents =
       if consents_present then parsed_consents
       else if provider_val = "" then []
@@ -443,6 +508,8 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
       embedding_base_url = get_os "embedding_base_url";
       embedding_model = get_os "embedding_model";
       embedding_dimension = get_i "embedding_dimension" default.embedding_dimension;
+      embedding_api_key = get_s "embedding_api_key";
+      embedding_headers;
       checkpoint_enabled = get_b "checkpoint_enabled" default.checkpoint_enabled;
       checkpoint_interval = get_i "checkpoint_interval" default.checkpoint_interval;
       context_budget_tokens = get_i "context_budget_tokens" default.context_budget_tokens;
@@ -453,6 +520,14 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
          | _ -> None);
       turn_warning_tokens =
         (match json |> member "turn_warning_tokens" |> to_int_option with
+         | Some n when n > 0 -> Some n
+         | _ -> None);
+      max_tokens_per_turn =
+        (match json |> member "max_tokens_per_turn" |> to_int_option with
+         | Some n when n > 0 -> Some n
+         | _ -> None);
+      max_total_tokens =
+        (match json |> member "max_total_tokens" |> to_int_option with
          | Some n when n > 0 -> Some n
          | _ -> None);
       language =
@@ -513,6 +588,7 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
       max_mode = get_b "max_mode" default.max_mode;
       max_candidates = get_i "max_candidates" default.max_candidates;
       memory_provider_consents = initial_consents;
+      memory_embedding_consents = parsed_embedding_consents;
       mcp_servers =
         (match json |> member "mcp_servers" with
          | `Null -> []
@@ -577,6 +653,19 @@ let active_profile (cfg : config) : Par_code_providers.profile =
   | Some p -> p
   | None -> List.hd ps
 
+let embedding_endpoint (cfg : config) =
+  match cfg.embedding_base_url with
+  | Some base when String.trim base <> "" -> Some (String.trim base)
+  | _ ->
+    let p = active_profile cfg in
+    (match p.api with
+     | Par_code_providers.Ollama -> Some "http://localhost:11434/v1"
+     | Openai ->
+       (match p.api_base with
+        | Some base when String.trim base <> "" -> Some (String.trim base)
+        | _ -> None)
+     | Anthropic -> None)
+
 let memory_consent_for (cfg : config) (p : Par_code_providers.profile) =
   let provider = String.lowercase_ascii (String.trim p.Par_code_providers.name) in
   let base = effective_base p in
@@ -616,6 +705,39 @@ let set_memory_consent (cfg : config)
     memory_provider_consents =
       kept @ [ { consent_provider = provider; consent_base = base;
                  consent_allow = allow } ] }
+
+let embedding_memory_consent_for (cfg : config) endpoint =
+  let base = normalize_base endpoint in
+  List.find_opt
+    (fun c ->
+       String.lowercase_ascii (String.trim c.consent_provider)
+       = "embedding"
+       && normalize_base c.consent_base = base)
+    cfg.memory_embedding_consents
+
+let embedding_memory_allowed (cfg : config) endpoint =
+  if String.trim endpoint = "" || is_loopback_base endpoint then true
+  else
+    match embedding_memory_consent_for cfg endpoint with
+    | Some consent -> consent.consent_allow
+    | None -> false
+
+let set_embedding_memory_consent (cfg : config) endpoint allow =
+  let base = normalize_base endpoint in
+  if is_loopback_base endpoint then cfg
+  else
+    let kept =
+      List.filter
+        (fun c ->
+           not
+             (String.lowercase_ascii (String.trim c.consent_provider) = "embedding"
+              && normalize_base c.consent_base = base))
+        cfg.memory_embedding_consents
+    in
+    { cfg with
+      memory_embedding_consents =
+        kept @ [ { consent_provider = "embedding"; consent_base = base;
+                   consent_allow = allow } ] }
 
 let replace_profile (ps : Par_code_providers.profile list)
     (p : Par_code_providers.profile) : Par_code_providers.profile list =
@@ -904,12 +1026,16 @@ let merge
     embedding_base_url = (match embedding_base_url with Some _ as v -> v | None -> cfg.embedding_base_url);
     embedding_model = (match embedding_model with Some _ as v -> v | None -> cfg.embedding_model);
     embedding_dimension = Option.value embedding_dimension ~default:cfg.embedding_dimension;
+    embedding_api_key = cfg.embedding_api_key;
+    embedding_headers = cfg.embedding_headers;
     checkpoint_enabled = Option.value checkpoint_enabled ~default:cfg.checkpoint_enabled;
     checkpoint_interval = Option.value checkpoint_interval ~default:cfg.checkpoint_interval;
     context_budget_tokens = Option.value context_budget_tokens ~default:cfg.context_budget_tokens;
     context_window_tokens = Option.value context_window_tokens ~default:cfg.context_window_tokens;
     session_warning_tokens = cfg.session_warning_tokens;
     turn_warning_tokens = cfg.turn_warning_tokens;
+    max_tokens_per_turn = cfg.max_tokens_per_turn;
+    max_total_tokens = cfg.max_total_tokens;
     language = cfg.language;
     default_mode = (match default_mode with Some m -> m | None -> cfg.default_mode);
     judge_enabled = cfg.judge_enabled;
@@ -935,6 +1061,7 @@ let merge
     max_mode = cfg.max_mode;
     max_candidates = cfg.max_candidates;
     memory_provider_consents = cfg.memory_provider_consents;
+    memory_embedding_consents = cfg.memory_embedding_consents;
     mcp_servers = cfg.mcp_servers;
     skill_sources = cfg.skill_sources;
     snapshot_enabled = cfg.snapshot_enabled;
@@ -1037,6 +1164,9 @@ let update_field ~field ~value =
     | "embedding_model" ->
       let v = String.trim value in
       { cfg with embedding_model = if is_clear v then None else Some v }
+    | "embedding_api_key" ->
+      let v = String.trim value in
+      { cfg with embedding_api_key = if is_clear v then "" else v }
     (* ── Required float ── *)
     | "temperature" ->
       (match float_of_string_opt (String.trim value) with
@@ -1132,6 +1262,34 @@ let update_field ~field ~value =
           exit 1
         | None ->
           Printf.eprintf "Invalid value for turn_warning_tokens: expected int, got '%s'\n" value;
+          exit 1)
+    | "max_tokens_per_turn" ->
+      if is_clear value then { cfg with max_tokens_per_turn = None }
+      else (match int_of_string_opt (String.trim value) with
+        | Some n when n > 0 -> { cfg with max_tokens_per_turn = Some n }
+        | Some _ ->
+          Printf.eprintf
+            "Invalid value for max_tokens_per_turn: must be > 0, got '%s'\n"
+            value;
+          exit 1
+        | None ->
+          Printf.eprintf
+            "Invalid value for max_tokens_per_turn: expected int, got '%s'\n"
+            value;
+          exit 1)
+    | "max_total_tokens" ->
+      if is_clear value then { cfg with max_total_tokens = None }
+      else (match int_of_string_opt (String.trim value) with
+        | Some n when n > 0 -> { cfg with max_total_tokens = Some n }
+        | Some _ ->
+          Printf.eprintf
+            "Invalid value for max_total_tokens: must be > 0, got '%s'\n"
+            value;
+          exit 1
+        | None ->
+          Printf.eprintf
+            "Invalid value for max_total_tokens: expected int, got '%s'\n"
+            value;
           exit 1)
     | "language" ->
       (match String.trim value with
@@ -1315,6 +1473,7 @@ let update_field ~field ~value =
           "context_budget_tokens"; "context_window_tokens"; "db_uri"; "default_mode";
           "doom_action_streak"; "doom_bash_retries"; "doom_edit_matches";
           "embedding_base_url"; "embedding_dimension"; "embedding_model";
+          "embedding_api_key";
           "event_retention_days";
           "goal_auto_chain"; "goal_max_steps"; "goal_verify_command";
           "goal_verify_timeout_seconds";
@@ -1324,6 +1483,7 @@ let update_field ~field ~value =
           "parallel_tool_execution"; "persistence"; "planner_max_iterations";
           "provider"; "snapshot_enabled"; "verbosity"; "mouse_drag";
           "language"; "session_warning_tokens"; "turn_warning_tokens";
+          "max_tokens_per_turn"; "max_total_tokens";
           "system_prompt"; "temperature"; "top_p" ];
       exit 1
   in
@@ -1422,6 +1582,10 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "embedding_base_url:" (match cfg.embedding_base_url with Some s -> mask_url s | None -> "<default>");
     line "embedding_model:" (match cfg.embedding_model with Some s -> s | None -> "<default>");
     line "embedding_dimension:" (string_of_int cfg.embedding_dimension);
+    line "embedding_api_key:" (mask_api_key cfg.embedding_api_key);
+    line "embedding_headers:"
+      (if cfg.embedding_headers = [] then "<none>"
+       else String.concat ", " (List.map fst cfg.embedding_headers));
     line "checkpoint_enabled:" (string_of_bool cfg.checkpoint_enabled);
     line "checkpoint_interval:" (string_of_int cfg.checkpoint_interval);
     line "context_budget_tokens:" (string_of_int cfg.context_budget_tokens);
@@ -1430,6 +1594,10 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
       (match cfg.session_warning_tokens with Some n -> string_of_int n | None -> "<none>");
     line "turn_warning_tokens:"
       (match cfg.turn_warning_tokens with Some n -> string_of_int n | None -> "<none>");
+    line "max_tokens_per_turn:"
+      (match cfg.max_tokens_per_turn with Some n -> string_of_int n | None -> "<none>");
+    line "max_total_tokens:"
+      (match cfg.max_total_tokens with Some n -> string_of_int n | None -> "<none>");
     line "language:" cfg.language;
     line "default_mode:" (Par_code_mode.label cfg.default_mode);
     line "system_prompt:" (if cfg.system_prompt = default.system_prompt then "<default>" else "<custom>");
@@ -1455,6 +1623,9 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "max_candidates:" (string_of_int cfg.max_candidates);
     line "memory_provider_consents:"
       (Printf.sprintf "%d endpoint(s)" (List.length cfg.memory_provider_consents));
+    line "memory_embedding_consents:"
+      (Printf.sprintf "%d endpoint(s)"
+         (List.length cfg.memory_embedding_consents));
     line "snapshot_enabled:" (string_of_bool cfg.snapshot_enabled);
     line "verbosity:" cfg.verbosity;
     line "mouse_drag:" cfg.mouse_drag;

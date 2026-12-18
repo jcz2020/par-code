@@ -285,6 +285,7 @@ type cost_summary = {
   context_tokens : int;
   turn_count : int;
   metrics : (string * int) list;
+  budgets : string list;
   warnings : string list;
 }
 

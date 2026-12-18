@@ -1,5 +1,38 @@
 # CHANGES
 
+## Unreleased — PAR 0.22 capability adoption
+
+- **PAR 0.22 baseline**: OCaml pin moves to `v0.22.0-beta.20261218`, adding
+  independent embeddings, atomic session deletion, enforced resource quotas,
+  symlink-safe workspace admission, DNS-pinned HTTP with bounded streaming,
+  `.gitignore`-aware builtins, and stricter streaming completion. Linux
+  release builds use digest-pinned `manylinux_2_28` images so Eio 1.7/liburing
+  build with modern headers while retaining the glibc 2.28 baseline.
+- **Hard token limits**: `max_tokens_per_turn` and `max_total_tokens` are
+  optional and unset by default. PAR enforces them across primary, background,
+  judge, workflow, delegate, and selection calls; `/cost` shows runtime usage,
+  remaining budget, and the last rejection. Runtime-wide limits reset when the
+  process restarts; the existing session/turn warning ledger remains separate.
+- **Session deletion**: `par session delete ID [--yes]` and
+  `/session delete [ID]` remove PAR-owned session data atomically, then remove
+  host checkpoints and cost rows in one transaction. Deleting the current
+  session starts a fresh one. Endpoint/provider consent is retained, and a
+  host-cleanup failure prints an idempotent full-ID retry command.
+- **Independent embedding provider**: explicit endpoint, model, dimension,
+  key, and static headers are supported independently of the chat provider.
+  PAR owns model/dimension metadata and transactional re-embedding; the old
+  host metadata table is dropped after migration. Remote embedding endpoints
+  require separate project-memory consent, while loopback endpoints stay
+  local-allowed.
+- **Host security adoption**: `fetch_url` passes PAR the exact validated socket
+  address on the initial request and every redirect, and supplies explicit
+  line, chunk, and body limits before allocation. Workspace regressions cover
+  relative, missing-leaf, and absolute symlink escapes. Windows remains
+  explicitly unsupported until the public host process transport tracked in
+  [jcz2020/par#71](https://github.com/jcz2020/par/issues/71) and a
+  Windows-capable terminal backend are available; no artifact or v1.0 claim
+  is added.
+
 ## v0.20.5 — Ordinary-user usability and safety hardening (released 2026-12-17)
 
 - **Workspace and approval boundaries**: interactive startup refuses `/`, `$HOME`,

@@ -82,8 +82,12 @@ embedding_state() {
   python3 - "$HOME/.par/par.db" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
-row = db.execute("select model, dimension from par_code_embedding_state where id = 1").fetchone()
-print("%s %d" % row if row else "NO_STATE")
+row = db.execute("""
+select
+  (select value from memory_store_meta where key='embedding_model'),
+  (select value from memory_store_meta where key='embedding_dimension')
+""").fetchone()
+print("%s %s" % row if row and row[0] and row[1] else "NO_STATE")
 PY
 }
 

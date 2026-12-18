@@ -1,4 +1,4 @@
-# linux-bundle.Dockerfile — build par-code on AlmaLinux 8.
+# linux-bundle.Dockerfile — build par-code on a glibc 2.28 manylinux image.
 #
 # Produces a portable Linux x86_64 tarball:
 #   par-v<VERSION>-linux-x64.tar.gz
@@ -7,16 +7,11 @@
 #     libgmp.so.10       — bundled gmp (mirage-crypto-rng linkage)
 #     vec0.so            — sqlite-vec loadable extension (semantic memory)
 #
-# Why AlmaLinux 8 (not CentOS 7 + devtoolset-11)?
-#   Original plan targeted CentOS 7 for the glibc 2.17 baseline (covers
-#   virtually all Linux distros). But CentOS 7 hit EOL June 2024, the
-#   mirror.centos.org / mirrorlist.centos.org DNS is dead, and the
-#   SCL (devtoolset-11) package path is unreliable on the vault archive.
-#   Five release.yml iterations failed to make the EOL detour work.
-#   Decision: switch to AlmaLinux 8 (glibc 2.28, gcc 8.5 stock — meets
-#   OCaml 5.x's C11 atomics requirement without needing SCL).
-#   Cost: lose coverage for CentOS 7 / Debian 10 / Ubuntu 18.04 (all EOL).
-#   See docs/DECISIONS.md "[2026-07-03] Linux bundle base: AlmaLinux 8".
+# PAR 0.22 / Eio 1.7 requires uring >= 2.15.1. Pinning the old uring 2.7.0
+# would force the solver back to Eio 1.3 and no longer compiles par-code.
+# manylinux_2_28 keeps the same glibc 2.28 user baseline while supplying a
+# modern compiler and kernel headers for liburing. CI pins each architecture
+# by image digest through BUILDER_IMAGE.
 #
 # Usage:
 #   docker build --build-arg VERSION=v0.2.1 \
@@ -28,21 +23,17 @@
 # ---------------------------------------------------------------------------
 # Stage 1: full build environment
 # ---------------------------------------------------------------------------
-FROM almalinux:8 AS builder
+ARG BUILDER_IMAGE=quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e
+FROM ${BUILDER_IMAGE} AS builder
 
-# All deps in one layer. AlmaLinux 8's stock gcc 8.5 already supports
-# C11 atomics (>= gcc 4.9) so no SCL/devtoolset dance is required.
-# - `epel-release`: required for patchelf and bubblewrap (not in base RHEL 8 repos).
-# - sqlite3 is NOT installed from OS packages; we build from amalgamation below.
-RUN dnf config-manager --set-enabled powertools || true && \
-    dnf install -y epel-release && \
-    dnf install -y \
+# sqlite3 is NOT installed from OS packages; we build from amalgamation below.
+RUN dnf install -y \
       gcc gcc-c++ make patch m4 perl git curl tar gzip unzip bzip2 diffutils \
       gmp-devel \
       zlib-devel \
       kernel-headers \
       liburing-devel \
-      patchelf bubblewrap \
+      patchelf \
     && dnf clean all
 
 # Build sqlite3 from amalgamation with FTS5 + JSON1 enabled.
@@ -88,17 +79,10 @@ RUN opam init --disable-sandboxing -y --bare --no-setup && \
     opam switch create default --packages=ocaml-variants,ocaml.5.4.0 -y && \
     eval $(opam env --switch=default)
 
-# Pin the PAR SDK (not yet on the public opam repository) to the
-# v0.17.1-beta release tag. Pinning the branch tip instead would make the
-# bundle depend on whatever upstream's main happened to be — an upstream
-# change with a new required record field breaks the build without any
-# par-code change.
-# Pin uring to 2.7.0 BEFORE par: eio.1.4+ requires uring >= 2.15.0 which
-# builds vendored liburing that fails on ARM64 AlmaLinux 8. Pinning uring
-# to 2.7.0 cascades the solver to eio.1.3 (which allows uring < 2.14.0).
+# Pin PAR to its release tag rather than a branch tip so repeated builds of one
+# par-code tag use the same SDK. Do not pin uring: Eio 1.7 needs >= 2.15.1.
 RUN eval $(opam env --switch=default) && \
-    opam pin add uring 2.7.0 -y && \
-    opam pin add par https://github.com/jcz2020/par.git#v0.21.0-beta.20261214 -y; \
+    opam pin add par https://github.com/jcz2020/par.git#v0.22.0-beta.20261218 -y; \
     rc=$?; \
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
 

@@ -993,7 +993,7 @@ let render_tool_event backend (evt : Par.Types.event) =
         ~duration_ms:None ~failed:true
     in
     replace_tool_line ~key backend
-      (textf "  ✗ %s (%s)" line (Par.Types.string_of_error_category error)
+      (textf "  ✗ %s (%s)" line (Par_code_error.error_to_string error)
          ~style:(style ~fg:Red ~bold:true ()))
   | Tool_progress { task_id; tool_name; message; _ } ->
     render_tool_line ~key:(Par.Types.Task_id.to_string task_id) backend
@@ -1069,6 +1069,7 @@ type cost_summary = {
   context_tokens : int;
   turn_count : int;
   metrics : (string * int) list;
+  budgets : string list;
   warnings : string list;
 }
 
@@ -1098,6 +1099,13 @@ let render_cost backend summary =
            (Par_code_i18n.t "cost.context_value"));
       line (Par_code_i18n.t "cost.turns_completed")
         (string_of_int summary.turn_count);
+      (if summary.budgets = [] then empty
+       else
+         vcat
+           ([ vpad 1 0
+                (text (Par_code_i18n.t "cost.hard_limits")
+                   ~style:(style ~bold:true ())) ]
+            @ List.map (fun line -> text ("  " ^ line)) summary.budgets));
       vpad 1 0 (text (Par_code_i18n.t "cost.operational_metrics")
                   ~style:(style ~bold:true ()));
       vcat metrics_lines;
@@ -1207,7 +1215,7 @@ let render_prompt backend mode =
    in the frame). *)
 let commands : (string * string) list =
   [ ("/help", "Show this help");
-    ("/session", "Show session info");
+    ("/session", "Show session info; /session delete [ID] removes one");
     ("/health", "Show runtime health");
     ("/verbosity", "Transcript density: minimal|normal|high (no arg cycles)");
     ("/model", "Switch the model for this session (profile/model picks a provider)");
@@ -1230,7 +1238,7 @@ let commands : (string * string) list =
     ("/reset", "Reset conversation");
     ("/checkpoint", "Force a session checkpoint");
     ("/checkpoints", "List session checkpoints");
-    ("/memory", "List, search, forget, or export project memories (/memory help)");
+    ("/memory", "Manage project memories and provider/embedding consent (/memory help)");
     ("/quit", "Exit") ]
 
 let command_description cmd =

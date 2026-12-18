@@ -436,19 +436,7 @@ let try_synthesize_plan (rt : Runtime.runtime) (conv : Types.conversation)
     match Runtime.invoke_generate rt
             ~agent_id:synthesizer_agent_id
             ~save:false ~update_current:false ~message () with
-    | Error (e, _) ->
-      let msg = match e with
-        | Types.Timeout -> "Timeout"
-        | Types.Invalid_input s -> Printf.sprintf "Invalid input: %s" s
-        | Types.External_failure s -> Printf.sprintf "External failure: %s" s
-        | Types.Rate_limited -> "Rate limited"
-        | Types.Permission_denied s -> Printf.sprintf "Permission denied: %s" s
-        | Types.Internal s -> Printf.sprintf "Internal error: %s" s
-        | Types.Embedding_unsupported -> "Embedding unsupported"
-        | Types.Cancelled Types.User_cancelled -> "Cancelled by user"
-        | Types.Cancelled (Types.Guard_cancelled reason) -> Printf.sprintf "Cancelled by guard: %s" reason
-      in
-      Error msg
+    | Error (e, _) -> Error (Par_code_error.error_to_string e)
     | Ok result ->
       Ok (Json_extract.strip_think_tags result.Types.text)
 

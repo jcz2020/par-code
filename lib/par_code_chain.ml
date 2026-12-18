@@ -67,6 +67,7 @@ let counts_invoke_error (e : Types.error_category) : bool =
   | Types.Timeout
   | Types.Invalid_input _
   | Types.Rate_limited
+  | Types.Quota_exceeded _
   | Types.Permission_denied _
   | Types.Embedding_unsupported -> true
 

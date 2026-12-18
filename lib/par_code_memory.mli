@@ -18,22 +18,28 @@ type memory = {
   source : [`Manual | `Agent | `Import];
 }
 
-val open_db : ?embedding_fn:Par_memory.Memory_service.embedding_fn ->
+val open_db : ?path:string ->
+  ?embedding_fn:Par_memory.Memory_service.embedding_fn ->
+  ?embedding_model:string ->
   ?dimension:int ->
   unit -> (t, [> `Db_error of string]) result
 
 val vector_dimension : t -> int option
-(** Dimension of the active [memory_entries_vec] table, or [None] when the
+(** Dimension of the active PAR vector index, or [None] when the
     sqlite-vec extension/table is unavailable. *)
 
-val sync_embedding_index :
-  t -> embedding_fn:Par_memory.Memory_service.embedding_fn ->
-  base_url:string -> model:string -> dimension:int ->
-  (int, [> `Db_error of string]) result
-(** Ensure all project memories have vectors for the given embedding source.
-    A changed source clears the vector table and re-embeds everything;
-    otherwise only rows missing vectors are embedded. Returns the number of
-    memories embedded in this call. Failure leaves keyword/FTS search intact. *)
+val rebuild_embedding_index :
+  t -> (int, [> `Db_error of string]) result
+(** Request a transactional vector rebuild through PAR and return the number
+    of re-embedded memories. Normally a model or dimension change is detected
+    and rebuilt while opening the store, so callers rarely need this explicit
+    operation. Failure leaves keyword/FTS search intact. *)
+
+val embedding_model : t -> string option
+(** The model identity persisted by PAR's memory metadata. *)
+
+val embedding_dimension : t -> int
+(** The dimension persisted by PAR for this memory store. *)
 
 val close : t -> unit
 

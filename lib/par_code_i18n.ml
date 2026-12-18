@@ -230,6 +230,36 @@ let catalog lang key =
     Some "运行指标："
   | Zh_cn, "cost.scope_note" ->
     Some "包含主对话、后台生成、评审与委派模型调用，不再排除异步调用。"
+  | Zh_cn, "cost.hard_limits" ->
+    Some "PAR 硬限制（仅当前进程；重启后重新计数）："
+  | Zh_cn, "cost.per_turn_limit" ->
+    Some "单回合输出上限：%d token"
+  | Zh_cn, "cost.run_limit" ->
+    Some "本次运行总量上限：%d；已用 %d；预留 %d；剩余 %d"
+  | Zh_cn, "cost.last_rejection" ->
+    Some "最后一次拒绝：%s"
+  | Zh_cn, "memory.embedding_consent.none" ->
+    Some "当前没有独立的远端 embedding 端点；回环地址的本地模型始终只在本机处理。"
+  | Zh_cn, "memory.embedding_consent.status" ->
+    Some "远端 embedding 端点 %s 的项目记忆发送：%s"
+  | Zh_cn, "memory.embedding_consent.on" ->
+    Some "允许在该端点生成记忆向量"
+  | Zh_cn, "memory.embedding_consent.off" ->
+    Some "仅使用关键词记忆，不向该端点发送记忆内容"
+  | Zh_cn, "memory.embedding_consent.saved" ->
+    Some "远端 embedding 记忆许可已更新；重启 par-code 后生效。"
+  | Zh_cn, "error.quota.per_turn" ->
+    Some "单回合输出上限"
+  | Zh_cn, "error.quota.per_run" ->
+    Some "本次运行总量上限"
+  | Zh_cn, "error.quota.scope_run" ->
+    Some "当前运行"
+  | Zh_cn, "error.quota.scope_agent" ->
+    Some "代理 %s"
+  | Zh_cn, "error.quota.before_request" ->
+    Some "已达到 token 配额（%s：%s；已用 %s；本次计划 %s；范围：%s）；请求在发出前被拒绝，当前运行已不允许继续调用模型。"
+  | Zh_cn, "error.quota.after_request" ->
+    Some "模型响应后超出 token 配额（%s：%s；已用 %s；本次计划 %s；范围：%s）；本次响应可能已经计费，当前运行已不允许继续调用模型。"
   | Zh_cn, "goal.set" ->
     Some "目标已设置"
   | Zh_cn, "goal.starting" ->
@@ -415,6 +445,30 @@ let english_default key =
   | "cost.operational_metrics" -> "Operational metrics:"
   | "cost.scope_note" ->
     "Includes foreground, background, judge and delegated model calls."
+  | "cost.hard_limits" ->
+    "PAR hard limits (current process only; reset on restart):"
+  | "cost.per_turn_limit" -> "Per-turn output limit: %d tokens"
+  | "cost.run_limit" ->
+    "Runtime total limit: %d; used %d; reserved %d; remaining %d"
+  | "cost.last_rejection" -> "Last rejection: %s"
+  | "error.quota.per_turn" -> "per-turn output limit"
+  | "error.quota.per_run" -> "runtime total limit"
+  | "error.quota.scope_run" -> "current runtime"
+  | "error.quota.scope_agent" -> "agent %s"
+  | "error.quota.before_request" ->
+    "Token quota reached (%s: %s; used %s; requested %s; scope: %s). The request was blocked before it was sent; no further model calls are allowed in this runtime."
+  | "error.quota.after_request" ->
+    "Token quota exceeded after a model response (%s: %s; used %s; requested %s; scope: %s). The response may already be billed; no further model calls are allowed in this runtime."
+  | "memory.embedding_consent.none" ->
+    "No independent remote embedding endpoint is configured; loopback models always process memory locally."
+  | "memory.embedding_consent.status" ->
+    "Remote embedding endpoint %s may receive project memory: %s"
+  | "memory.embedding_consent.on" ->
+    "allowed to create memory embeddings"
+  | "memory.embedding_consent.off" ->
+    "keyword memory only; no memory content is sent"
+  | "memory.embedding_consent.saved" ->
+    "Remote embedding memory consent updated; restart par-code to apply it."
   | "goal.set" -> "Goal set"
   | "goal.starting" ->
     "Starting autonomous chain - Ctrl+C pauses, second Ctrl+C exits"

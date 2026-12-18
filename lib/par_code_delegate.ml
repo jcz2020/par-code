@@ -23,17 +23,7 @@ Work autonomously — when you're done, provide a concise summary of what you di
 what files you changed, and any issues you encountered.
 |}
 
-let error_to_string (e : Types.error_category) =
-  match e with
-  | Types.Timeout -> "Timeout"
-  | Types.Invalid_input s -> Printf.sprintf "Invalid input: %s" s
-  | Types.External_failure s -> Printf.sprintf "External failure: %s" s
-  | Types.Rate_limited -> "Rate limited"
-  | Types.Permission_denied s -> Printf.sprintf "Permission denied: %s" s
-  | Types.Internal s -> Printf.sprintf "Internal error: %s" s
-  | Types.Embedding_unsupported -> "Embedding not supported"
-  | Types.Cancelled Types.User_cancelled -> "Cancelled by user"
-  | Types.Cancelled (Types.Guard_cancelled reason) -> Printf.sprintf "Cancelled by guard: %s" reason
+let error_to_string = Par_code_error.error_to_string
 
 let delegate_input_schema : Yojson.Safe.t =
   `Assoc

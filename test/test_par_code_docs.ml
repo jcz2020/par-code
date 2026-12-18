@@ -92,10 +92,48 @@ let test_permissions_example () =
        | None -> Alcotest.fail "README permissions rule did not parse")
     rules
 
+let repo_file relative =
+  let root =
+    Option.value (Sys.getenv_opt "DUNE_SOURCEROOT") ~default:"."
+  in
+  let candidates = [ Filename.concat root relative; relative ] in
+  match List.find_opt Sys.file_exists candidates with
+  | Some path -> read_file path
+  | None -> Alcotest.failf "repository file not found: %s" relative
+
+let count_substring hay needle =
+  let rec loop i count =
+    match find_substring
+            (if i >= String.length hay then "" else String.sub hay i (String.length hay - i))
+            needle
+    with
+    | None -> count
+    | Some offset -> loop (i + offset + String.length needle) (count + 1)
+  in
+  if needle = "" then 0 else loop 0 0
+
+let test_par_pin_consistency () =
+  let version = "0.22.0-beta.20261218" in
+  let versioned = "v" ^ version in
+  let project = repo_file "dune-project" in
+  Alcotest.(check bool) "dune-project floor" true
+    (find_substring project ("(par (>= " ^ version ^ "))") <> None);
+  List.iter
+    (fun path ->
+       let content = repo_file path in
+       Alcotest.(check int) (path ^ " every PAR pin uses the release tag")
+         (count_substring content "opam pin add par")
+         (count_substring content versioned))
+    [ ".github/workflows/ci.yml";
+      ".github/workflows/release.yml";
+      "scripts/docker/linux-bundle.Dockerfile" ]
+
 let () =
   Alcotest.run "par_code_docs"
     [ "docs", [
         Alcotest.test_case "workflow example" `Quick test_workflow_example;
         Alcotest.test_case "MCP examples" `Quick test_mcp_examples;
         Alcotest.test_case "permissions example" `Quick test_permissions_example;
+        Alcotest.test_case "PAR pin consistency" `Quick
+          test_par_pin_consistency;
       ] ]

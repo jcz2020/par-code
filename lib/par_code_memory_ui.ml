@@ -9,6 +9,9 @@ type action =
   | Consent_status
   | Consent_on
   | Consent_off
+  | Embedding_consent_status
+  | Embedding_consent_on
+  | Embedding_consent_off
   | Help
   | Invalid of string
 
@@ -23,6 +26,8 @@ let usage =
       "  /memory consent         Show project-memory status for this endpoint";
       "  /memory consent on      Enable project memory for this endpoint";
       "  /memory consent off     Disable project memory for this endpoint";
+      "  /memory consent embedding [on|off]";
+      "                          Allow or block memory text at the embedding endpoint";
       "  /memory help            Show this help" ]
 
 let split_first s =
@@ -58,11 +63,20 @@ let parse args =
     | "export" ->
       Export (if rest = "" then None else Some rest)
     | "consent" ->
-      (match String.lowercase_ascii rest with
-       | "" -> Consent_status
-       | "on" | "enable" -> Consent_on
-       | "off" | "disable" -> Consent_off
-       | _ -> Invalid "usage: /memory consent [on|off]")
+      let consent_head, consent_rest = split_first rest in
+      if consent_head = "embedding" then
+        (match String.lowercase_ascii consent_rest with
+         | "" -> Embedding_consent_status
+         | "on" | "enable" -> Embedding_consent_on
+         | "off" | "disable" -> Embedding_consent_off
+         | _ ->
+           Invalid "usage: /memory consent embedding [on|off]")
+      else
+        (match String.lowercase_ascii rest with
+         | "" -> Consent_status
+         | "on" | "enable" -> Consent_on
+         | "off" | "disable" -> Consent_off
+         | _ -> Invalid "usage: /memory consent [on|off]")
     | other -> Invalid (Printf.sprintf "unknown subcommand '%s'" other)
 
 let format_kind = function

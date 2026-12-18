@@ -24,6 +24,9 @@ MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
 MOCK_MEMORY_TOOL = os.environ.get("MOCK_MEMORY_TOOL", "") in ("1", "true", "yes")
 MOCK_ORDER_SEQUENCE = os.environ.get("MOCK_ORDER_SEQUENCE", "") in ("1", "true", "yes")
 MOCK_REPEAT_SEQUENCE = os.environ.get("MOCK_REPEAT_SEQUENCE", "") in ("1", "true", "yes")
+MOCK_USAGE_TOTAL = max(2, int(os.environ.get("MOCK_USAGE_TOTAL", "5")))
+MOCK_USAGE_PROMPT = min(3, MOCK_USAGE_TOTAL - 1)
+MOCK_USAGE_COMPLETION = MOCK_USAGE_TOTAL - MOCK_USAGE_PROMPT
 
 
 def embed_vector(text, dim):
@@ -286,9 +289,9 @@ class Handler(BaseHTTPRequestHandler):
                 {},
                 finish="tool_calls" if tool_call else "stop",
                 usage={
-                    "prompt_tokens": 3,
-                    "completion_tokens": 2,
-                    "total_tokens": 5,
+                    "prompt_tokens": MOCK_USAGE_PROMPT,
+                    "completion_tokens": MOCK_USAGE_COMPLETION,
+                    "total_tokens": MOCK_USAGE_TOTAL,
                 },
             )
             self.wfile.write(b"data: [DONE]\n\n")
@@ -315,9 +318,9 @@ class Handler(BaseHTTPRequestHandler):
                 }
             ],
             "usage": {
-                "prompt_tokens": 3,
-                "completion_tokens": 2,
-                "total_tokens": 5,
+                "prompt_tokens": MOCK_USAGE_PROMPT,
+                "completion_tokens": MOCK_USAGE_COMPLETION,
+                "total_tokens": MOCK_USAGE_TOTAL,
             },
         })
 

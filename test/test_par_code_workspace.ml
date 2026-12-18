@@ -110,6 +110,33 @@ let test_git_exclude_idempotent () =
            Alcotest.(check bool) "tracked .gitignore untouched" false
              (Sys.file_exists tracked)))
 
+let test_symlink_escape_rejected () =
+  with_temp_dir (fun root ->
+      let project = Filename.concat root "project" in
+      let outside = Filename.concat root "outside" in
+      Unix.mkdir project 0o700;
+      Unix.mkdir outside 0o700;
+      let outside_file = Filename.concat outside "secret.txt" in
+      let oc = open_out outside_file in
+      output_string oc "do not expose";
+      close_out oc;
+      Unix.symlink outside (Filename.concat project "out");
+      Unix.symlink outside_file (Filename.concat project "leak");
+      match Par.Workspace.of_dir project with
+      | Error error ->
+        Alcotest.failf "test workspace rejected: %s"
+          (Par.Types.string_of_error_category error)
+      | Ok workspace ->
+        List.iter
+          (fun path ->
+             match Par_code_workspace.admit_file workspace path with
+             | Error _ -> ()
+             | Ok accepted ->
+               Alcotest.failf "workspace escape accepted %s as %s"
+                 path accepted)
+          [ "out/new.txt"; "leak";
+            Filename.concat project "out/another.txt" ])
+
 let () =
   Alcotest.run "par_code_workspace"
     [ "workspace", [
@@ -118,4 +145,6 @@ let () =
           test_canonical_protected_prefixes;
         Alcotest.test_case "prepare rejects unsafe" `Quick test_prepare_rejects_unsafe;
         Alcotest.test_case "git exclude idempotent" `Quick test_git_exclude_idempotent;
+        Alcotest.test_case "symlink escape rejected" `Quick
+          test_symlink_escape_rejected;
       ] ]

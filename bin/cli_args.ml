@@ -184,9 +184,9 @@ let memory_query_arg =
 
 let memory_consent_mode_arg =
   let open Cmdliner in
-  Arg.(value & pos 0 (some string) None &
+  Arg.(value & pos_all string [] &
     info [] ~docv:"on|off"
-      ~doc:"Enable or disable project memory for the active provider endpoint")
+      ~doc:"Enable/disable chat memory, or use 'embedding [on|off]' for an independent embedding endpoint")
 
 let memory_older_than_arg =
   let open Cmdliner in
@@ -247,6 +247,12 @@ let session_full_arg =
   let open Cmdliner in
   Arg.(value & flag &
     info [ "full" ] ~doc:"Include full tool results and system messages")
+
+let session_yes_arg =
+  let open Cmdliner in
+  Arg.(value & flag &
+    info [ "yes"; "y" ]
+      ~doc:"Confirm deletion without an interactive prompt")
 
 let session_output_arg =
   let open Cmdliner in

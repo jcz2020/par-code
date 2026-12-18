@@ -37,16 +37,7 @@ type proposal = {
   body : string;
 }
 
-let error_to_string (e : Types.error_category) =
-  match e with
-  | Types.Timeout -> "timeout"
-  | Types.Invalid_input s -> s
-  | Types.External_failure s -> s
-  | Types.Rate_limited -> "rate limited"
-  | Types.Permission_denied s -> s
-  | Types.Internal s -> s
-  | Types.Embedding_unsupported -> "embeddings unsupported"
-  | Types.Cancelled _ -> "cancelled"
+let error_to_string = Par_code_error.error_to_string
 
 let usage =
   "usage: /distill <what to turn into a skill> [--id <id>] [--user] [--force]"

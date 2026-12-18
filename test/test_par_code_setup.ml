@@ -59,6 +59,7 @@ let with_test_runtime f =
           max_tool_schema_tokens = None;
           max_tool_result_chars = 32_768;
           tool_result_preview_chars = 500;
+          embedding_provider = None;
           mcp_sampling = Par.Types.Disabled }
       in
       match Runtime.create ~config sw with
@@ -301,13 +302,66 @@ let test_apply_patch_multi_file () =
 
 let test_runtime_config_wiring () =
   let cfg =
-    { Par_code_config.default with Par_code_config.tool_output_chars = 12_345 }
+    { Par_code_config.default with
+      Par_code_config.tool_output_chars = 12_345;
+      max_tokens_per_turn = Some 4096;
+      max_total_tokens = Some 50000 }
   in
   let rc : Par.Types.runtime_config = Par_code_setup.make_runtime_config cfg in
   Alcotest.(check int) "SDK result cap follows the config" 12_345
     rc.Par.Types.max_tool_result_chars;
   Alcotest.(check bool) "MCP sampling stays off" true
-    (rc.Par.Types.mcp_sampling = Par.Types.Disabled)
+    (rc.Par.Types.mcp_sampling = Par.Types.Disabled);
+  Alcotest.(check (option int)) "per-turn quota wired"
+    (Some 4096) rc.Par.Types.default_quota.Par.Types.max_tokens_per_turn;
+  Alcotest.(check (option int)) "runtime quota wired"
+    (Some 50000) rc.Par.Types.default_quota.Par.Types.max_total_tokens
+
+let test_quota_error_rendering () =
+  let rejection : Par.Types.quota_rejection =
+    { scope = Par.Types.Scope_agent { agent_id = "judge" };
+      limit_kind = Par.Types.Max_total_tokens;
+      limit = 50_000;
+      consumed = 49_900;
+      attempted = 250;
+      phase = Par.Types.After_request }
+  in
+  let contains s needle =
+    let rec find i =
+      i + String.length needle <= String.length s
+      && (String.sub s i (String.length needle) = needle || find (i + 1))
+    in
+    needle = "" || find 0
+  in
+  let message = Par_code_error.error_to_string (Par.Types.Quota_exceeded rejection) in
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool)
+         ("quota error retains " ^ needle) true
+         (String.length message >= String.length needle
+          && (let rec find i =
+                i + String.length needle <= String.length message
+                && (String.sub message i (String.length needle) = needle
+                    || find (i + 1))
+              in
+              find 0)))
+    [ "50000"; "49900"; "250"; "judge" ];
+  Par_code_i18n.set_config_language "en";
+  let english =
+    Par_code_error.error_to_string (Par.Types.Quota_exceeded rejection)
+  in
+  Alcotest.(check bool) "English quota template substituted" true
+    (contains english "49900"
+     && not (contains english "%s")
+     && not (contains english "%d"));
+  Par_code_i18n.set_config_language "zh-CN";
+  let chinese =
+    Par_code_error.error_to_string (Par.Types.Quota_exceeded rejection)
+  in
+  Alcotest.(check bool) "Chinese quota template substituted" true
+    (contains chinese "49900"
+     && not (contains chinese "%s")
+     && not (contains chinese "%d"))
 
 let () =
   Alcotest.run "par_setup"
@@ -322,4 +376,5 @@ let () =
         Alcotest.test_case "apply_patch edits a workspace file" `Quick test_apply_patch_edits_workspace_file;
         Alcotest.test_case "apply_patch applies a multi-file patch" `Quick test_apply_patch_multi_file;
         Alcotest.test_case "runtime config wiring" `Quick test_runtime_config_wiring;
+        Alcotest.test_case "quota error rendering" `Quick test_quota_error_rendering;
       ] ]

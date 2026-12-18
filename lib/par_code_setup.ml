@@ -92,7 +92,9 @@ let error_to_string (e : Types.error_category) =
     "Cannot reach the provider endpoint. Check the API base and network connection."
   | Types.External_failure s -> Printf.sprintf "Provider request failed: %s" s
   | Types.Rate_limited ->
-    "Rate limited or quota exceeded. Wait and retry, or check your provider account."
+    "Provider rate limit reached. Wait and retry, or check your provider account."
+  | Types.Quota_exceeded rejection ->
+    Par_code_error.quota_rejection_to_string rejection
   | Types.Permission_denied s
     when contains_ci ~needle:"api key" s
          || contains_ci ~needle:"unauthorized" s
@@ -166,6 +168,7 @@ let make_persistence_service (cfg : Par_code_config.config) =
       load_events_fn = (fun task_id -> Sqlite_persistence.load_events t task_id);
       load_events_by_session_fn = (fun ?scope sid -> Sqlite_persistence.load_events_by_session ?scope t sid);
       load_sessions_fn = (fun ?scope limit -> Sqlite_persistence.load_sessions ?scope t limit);
+      delete_session_fn = (fun sid -> Sqlite_persistence.delete_session t sid);
       save_task_state_fn = (fun ts -> Sqlite_persistence.save_task_state t ts);
       load_task_state_fn = (fun task_id -> Sqlite_persistence.load_task_state t task_id);
       save_workflow_state_fn = (fun id status ckpt -> Sqlite_persistence.save_workflow_state t id status ckpt);
@@ -173,6 +176,24 @@ let make_persistence_service (cfg : Par_code_config.config) =
       load_recoverable_runs_fn = (fun () -> Sqlite_persistence.load_recoverable_runs t);
       save_workflow_def_fn = (fun id def -> Sqlite_persistence.save_workflow_def t id def);
       load_all_workflow_defs_fn = (fun () -> Sqlite_persistence.load_all_workflow_defs t);
+      create_workflow_store_fn = (fun store ->
+        Sqlite_persistence.create_workflow_store t store);
+      commit_workflow_store_fn = (fun ~expected_fencing_token store ->
+        Sqlite_persistence.commit_workflow_store t
+          ~expected_fencing_token store);
+      load_workflow_store_fn = (fun id ->
+        Sqlite_persistence.load_workflow_store t id);
+      list_workflow_stores_fn = (fun () ->
+        Sqlite_persistence.list_workflow_stores t);
+      append_workflow_command_fn = (fun command ->
+        Sqlite_persistence.append_workflow_command t command);
+      append_workflow_inbox_event_fn = (fun event ->
+        Sqlite_persistence.append_workflow_inbox_event t event);
+      claim_workflow_lease_fn = (fun ~instance_id ~owner ~pid ~ttl ->
+        Sqlite_persistence.claim_workflow_lease t ~instance_id ~owner ~pid
+          ~ttl);
+      release_workflow_lease_fn = (fun ~instance_id ~owner ->
+        Sqlite_persistence.release_workflow_lease t ~instance_id ~owner);
       save_conversation_fn = (fun ?scope sid conv -> Sqlite_persistence.save_conversation ?scope t sid conv);
       load_conversation_fn = (fun sid -> Sqlite_persistence.load_conversation t sid);
       load_conversations_fn = (fun ?scope limit -> Sqlite_persistence.load_conversations ?scope t limit);
@@ -263,7 +284,7 @@ let embedding_base_url_for (tag : Par_code_config.provider_tag)
      | `Openai, _ -> ""
      | `Anthropic, _ | `Custom _, _ -> "")
 
-let make_openai_embedding_service ?(api_key = "") ~base_url ~model
+let make_openai_embedding_service ?api_key ?(headers = []) ~base_url ~model
     ?session_header
     (net : [< `Generic | `Unix > `Generic ] Eio.Net.ty Eio.Resource.t) :
     (Types.embedding_service, string) result =
@@ -271,20 +292,15 @@ let make_openai_embedding_service ?(api_key = "") ~base_url ~model
   if String.trim base_url = "" then Error "embedding API base URL is empty"
   else
     let net_gen = (net :> [ `Generic ] Eio.Net.ty Eio.Net.t) in
-    (* PAR's Openai provider rejects an empty key. Local embedding endpoints
-       often ignore Authorization; if they reject it, PAR's hybrid search
-       falls back to FTS at query time. *)
-    let key =
-      match String.trim api_key with
-      | "" -> "par-no-key"
-      | k -> k
+    let api_key =
+      match api_key with
+      | Some key when String.trim key <> "" -> Some (String.trim key)
+      | _ -> None
     in
-    let cfg =
-      Openai { api_key = key; base_url = Some base_url;
-               organization = None; embedding_model = Some model;
-               prompt_cache_key = None }
-    in
-    match Openai_provider.create cfg with
+    match
+      Openai_provider.create_embedding ?api_key ~headers ~base_url
+        ~model ()
+    with
     | Error e -> Error (error_to_string e)
     | Ok client ->
       Openai_provider.set_network client net_gen;
@@ -306,27 +322,39 @@ let make_openai_embedding_service ?(api_key = "") ~base_url ~model
    client must never exit the process or block chat startup; callers get an
    error string and fall back to keyword-only memory search. *)
 let make_embedding_service_result (tag : Par_code_config.provider_tag)
-    api_key api_base ?embedding_base_url ?embedding_model ?session_header
-    net : (Types.embedding_service, string) result =
+    api_key api_base ?embedding_base_url ?embedding_model
+    ?(embedding_api_key = "") ?(embedding_headers = [])
+    ?(profile_headers = []) ?session_header net :
+    (Types.embedding_service, string) result =
   match embedding_model with
   | None -> Error "no embedding model configured"
   | Some model when String.trim model = "" -> Error "no embedding model configured"
   | Some model ->
-    (match tag with
-     | `Anthropic ->
-       Error "the active Anthropic profile has no embeddings endpoint"
-     | `Custom _ ->
-       Error "custom provider embeddings are not supported"
-     | (`Openai | `Ollama) ->
-       let base_url = embedding_base_url_for tag api_base ~embedding_base_url in
-       make_openai_embedding_service ~api_key ~base_url ~model
-         ?session_header net)
+    let explicit =
+      match embedding_base_url with
+      | Some base when String.trim base <> "" -> true
+      | _ -> false
+    in
+    let base_url =
+      embedding_base_url_for tag api_base ~embedding_base_url
+    in
+    let key = if explicit then embedding_api_key else api_key in
+    let headers = if explicit then embedding_headers else profile_headers in
+    let session_header = if explicit then None else session_header in
+    if base_url = "" then
+      Error "the active provider has no embeddings endpoint; set embedding_base_url"
+    else
+      make_openai_embedding_service ?api_key:(if key = "" then None else Some key)
+        ~headers ~base_url ~model ?session_header net
 
-let make_runtime_config (cfg : Par_code_config.config) =
+let make_runtime_config ?embedding_provider (cfg : Par_code_config.config) =
   { Types.
     persistence = Par_code_config.to_persistence_config cfg;
     event_bus = Runtime.default_event_bus_config;
-    default_quota = Runtime.default_quota;
+    default_quota =
+      { Runtime.default_quota with
+        max_tokens_per_turn = cfg.Par_code_config.max_tokens_per_turn;
+        max_total_tokens = cfg.Par_code_config.max_total_tokens };
     shutdown = Runtime.default_shutdown_config;
     llm_providers = [];
     eval_limits = { max_depth = 10; max_node_visits = 1000 };
@@ -342,6 +370,7 @@ let make_runtime_config (cfg : Par_code_config.config) =
        spills the full text for builtins/MCP; bash is capped here only. *)
     max_tool_result_chars = cfg.Par_code_config.tool_output_chars;
     tool_result_preview_chars = 500;
+    embedding_provider;
     mcp_sampling = Types.Disabled;
   }
 
@@ -439,6 +468,8 @@ type embedding_selection =
       base_url : string;
       model : string;
       dimension : int;
+      api_key : string option;
+      headers : (string * string) list;
     }
   | Embedding_off of string
 
@@ -453,7 +484,6 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
   let pers = make_persistence_service cfg in
   let persistence_config = Par_code_config.to_persistence_config cfg in
   let provider_tag = Par_code_config.to_provider_tag cfg in
-  let runtime_config = make_runtime_config cfg in
   let _ = persistence_config in
   Eio_main.run @@ fun env ->
   Eio.Switch.run @@ fun switch ->
@@ -482,20 +512,41 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
         embedding_base_url_for provider_tag active_profile.api_base
           ~embedding_base_url:cfg.Par_code_config.embedding_base_url
       in
-      (match
+      let explicit =
+        match cfg.Par_code_config.embedding_base_url with
+        | Some base when String.trim base <> "" -> true
+        | _ -> false
+      in
+      if not (Par_code_config.embedding_memory_allowed cfg base_url) then
+        Embedding_off
+          "remote embedding endpoint is not approved for project memory; use /memory consent embedding on and restart"
+      else (match
          make_embedding_service_result provider_tag
            (Par_code_providers.effective_api_key active_profile)
            active_profile.api_base
            ?embedding_base_url:cfg.Par_code_config.embedding_base_url
            ?embedding_model:cfg.Par_code_config.embedding_model
+           ~embedding_api_key:cfg.Par_code_config.embedding_api_key
+           ~embedding_headers:cfg.Par_code_config.embedding_headers
+           ~profile_headers:active_profile.headers
            ?session_header:active_profile.session_header
            net
        with
        | Ok service ->
+         let key =
+           if explicit then cfg.Par_code_config.embedding_api_key
+           else Par_code_providers.effective_api_key active_profile
+         in
+         let headers =
+           if explicit then cfg.Par_code_config.embedding_headers
+           else active_profile.headers
+         in
          Embedding_service
            { service; origin = Par_code_embedding.Configured;
              base_url; model = m;
-             dimension = cfg.Par_code_config.embedding_dimension }
+             dimension = cfg.Par_code_config.embedding_dimension;
+             api_key = (if key = "" then None else Some key);
+             headers }
        | Error msg ->
          ui_render_warning
            (Printf.sprintf
@@ -505,6 +556,14 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
     | _ ->
       if not (Par_code_embedding.auto_detect_enabled ()) then
         Embedding_off "auto-detection disabled"
+      else if
+        match cfg.Par_code_config.embedding_base_url with
+        | Some base when String.trim base <> "" ->
+          not (Par_code_config.embedding_memory_allowed cfg base)
+        | _ -> false
+      then
+        Embedding_off
+          "remote embedding endpoint is not approved for project memory; use /memory consent embedding on and restart"
       else
         (match
            Par_code_embedding.discover
@@ -522,7 +581,8 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
                 { service;
                   origin = Par_code_embedding.Auto_local src.label;
                   base_url = src.base_url; model = src.model;
-                  dimension = src.dimension }
+                  dimension = src.dimension; api_key = None;
+                  headers = [] }
             | Error msg ->
               ui_render_warning
                 (Printf.sprintf
@@ -536,6 +596,22 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
     match embedding_selection with
     | Embedding_service s -> Some s.service
     | Embedding_off _ -> None
+  in
+  let embedding_provider =
+    match embedding_selection with
+    | Embedding_off _ -> None
+    | Embedding_service selection ->
+      Some
+        Types.{
+          base_url = selection.base_url;
+          api_key = selection.api_key;
+          headers = selection.headers;
+          model = selection.model;
+          dimension = Some selection.dimension;
+        }
+  in
+  let runtime_config =
+    make_runtime_config ?embedding_provider cfg
   in
   let embeddings =
     match embedding_service with
@@ -552,8 +628,11 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
          ui_render_error (Printf.sprintf "Unsafe workspace: %s" e);
          exit 1)
   in
+  let host_db_path =
+    match persistence_config with `Sqlite path -> path
+  in
   let cost_ledger =
-    Par_code_cost.create ~path:(Par_code_config.db_path ())
+    Par_code_cost.create ~path:host_db_path
   in
   let event_bus =
     Par_code_cost.make_event_bus cost_ledger ~switch
@@ -588,23 +667,61 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
       | Embedding_off _ -> cfg.Par_code_config.embedding_dimension
       | Embedding_service s -> s.dimension
     in
-    let mem_db = match Par_code_memory.open_db ?embedding_fn:memory_embedding_fn ~dimension:embedding_dimension () with
-      | Ok t -> Some t
-      | Error (`Db_error msg) ->
-        ui_render_warning (Printf.sprintf "Warning: memory DB unavailable: %s" msg);
-        None
+    let embedding_open_error = ref None in
+    let mem_db =
+      let with_embedding =
+        match embedding_selection with
+        | Embedding_off _ -> None
+        | Embedding_service s ->
+          Some
+            (Par_code_memory.open_db ~path:host_db_path
+               ?embedding_fn:memory_embedding_fn
+               ~embedding_model:s.model ~dimension:s.dimension ())
+      in
+      match with_embedding with
+      | None ->
+        (match
+           Par_code_memory.open_db ~path:host_db_path
+             ~dimension:embedding_dimension ()
+         with
+         | Ok t -> Some t
+         | Error (`Db_error msg) ->
+           ui_render_warning
+             (Printf.sprintf "Warning: memory DB unavailable: %s" msg);
+           None)
+      | Some (Ok t) -> Some t
+      | Some (Error (`Db_error embedding_error)) ->
+        ui_render_warning
+          (Printf.sprintf
+             "Warning: memory semantic index unavailable (%s); keyword search remains available."
+             embedding_error);
+        embedding_open_error := Some embedding_error;
+        (match
+           Par_code_memory.open_db ~path:host_db_path
+             ~dimension:embedding_dimension ()
+         with
+         | Ok t -> Some t
+         | Error (`Db_error msg) ->
+           ui_render_warning
+             (Printf.sprintf "Warning: memory DB unavailable: %s" msg);
+           None)
     in
     (match mem_db with
      | Some t -> Par_code_checkpoint.create_schema (Par_code_memory.raw_db t)
      | None -> ());
-    (match embedding_selection, mem_db, memory_embedding_fn with
-     | Embedding_off reason, _, _ ->
+    (match embedding_selection, mem_db with
+     | Embedding_off reason, _ ->
        Par_code_embedding.set_status (Off reason)
-     | Embedding_service _, None, _ ->
+     | Embedding_service _, None ->
        Par_code_embedding.set_status (Off "memory database unavailable")
-     | Embedding_service s, Some t, Some fn ->
-       (match Par_code_memory.vector_dimension t with
-        | None ->
+     | Embedding_service s, Some t ->
+       (match !embedding_open_error, Par_code_memory.vector_dimension t with
+        | Some msg, _ ->
+          Par_code_embedding.set_status
+            (Ready
+               { origin = s.origin; base_url = s.base_url; model = s.model;
+                 dimension = s.dimension; index = Sync_failed msg })
+        | None, None ->
           ui_render_warning
             (Printf.sprintf
                "Warning: embedding source %s detected but sqlite-vec is unavailable; memory search stays keyword-only."
@@ -613,41 +730,11 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
             (Ready
                { origin = s.origin; base_url = s.base_url; model = s.model;
                  dimension = s.dimension; index = Unavailable })
-        | Some actual when actual <> s.dimension ->
-          let msg =
-            Printf.sprintf "vector table dimension %d does not match %d"
-              actual s.dimension
-          in
-          ui_render_warning
-            (Printf.sprintf
-               "Warning: memory semantic index unavailable (%s); using keyword memory search."
-               msg);
+        | None, Some _ ->
           Par_code_embedding.set_status
             (Ready
                { origin = s.origin; base_url = s.base_url; model = s.model;
-                 dimension = s.dimension; index = Sync_failed msg })
-        | Some _ ->
-          (match
-             Par_code_memory.sync_embedding_index t ~embedding_fn:fn
-               ~base_url:s.base_url ~model:s.model ~dimension:s.dimension
-           with
-           | Ok _ ->
-             Par_code_embedding.set_status
-               (Ready
-                  { origin = s.origin; base_url = s.base_url;
-                    model = s.model; dimension = s.dimension;
-                    index = Indexed })
-           | Error (`Db_error msg) ->
-             ui_render_warning
-               (Printf.sprintf
-                  "Warning: memory semantic index unavailable (%s); using keyword memory search."
-                  msg);
-             Par_code_embedding.set_status
-               (Ready
-                  { origin = s.origin; base_url = s.base_url;
-                    model = s.model; dimension = s.dimension;
-                    index = Sync_failed msg })))
-     | Embedding_service _, Some _, None -> ());
+                 dimension = s.dimension; index = Indexed })));
     let tools =
       Builtin_tools.builtin_tools ~switch ~net ~workspace:(Runtime.workspace rt)
       |> List.filter (fun (tb : Types.tool_binding) ->

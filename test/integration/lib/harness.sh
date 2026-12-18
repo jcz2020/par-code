@@ -37,13 +37,14 @@ par_cli() {
 
 tmux_spawn() {
   command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  local extra_args="${1:-}"
   SESSION_ID="par-$$-$RANDOM"
   tmux kill-session -t "$SESSION_ID" 2>/dev/null || true
   # v0.18.11: quote both paths. A checkout under "Mobile Documents" made every
   # REPL test time out because the unquoted command split at the first space.
   local vec_env="PAR_VEC_EXTENSION_PATH=$(printf '%q' "${PAR_VEC_EXTENSION_PATH:-}")"
   tmux new-session -d -s "$SESSION_ID" -x 200 -y 50 \
-    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 PAR_EMBEDDING_AUTO_DETECT=${PAR_EMBEDDING_AUTO_DETECT:-1} $vec_env $(printf '%q' "$PAR_BIN")"
+    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 PAR_EMBEDDING_AUTO_DETECT=${PAR_EMBEDDING_AUTO_DETECT:-1} $vec_env $(printf '%q' "$PAR_BIN") $extra_args"
 }
 
 tmux_wait_for() {

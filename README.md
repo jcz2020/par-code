@@ -116,7 +116,9 @@ explicitly at any time. Project memory is enabled by default for every
 configured provider endpoint, including remote providers. Check it with
 `/memory consent`, turn it off for the current provider + endpoint with
 `/memory consent off`, and turn it back on with `/memory consent on`; the
-CLI equivalent is `par memory consent [on|off]`.
+CLI equivalent is `par memory consent [on|off]`. Independent embedding
+consent has the matching `/memory consent embedding [on|off]` and
+`par memory consent embedding [on|off]` forms.
 
 Semantic (vector) search needs no embedding configuration when a local
 OpenAI-compatible or Ollama endpoint is running. At startup par probes the
@@ -127,6 +129,12 @@ automatically; set `PAR_EMBEDDING_AUTO_DETECT=off` to disable probing. An
 explicit `embedding_model` still takes precedence. It is optional: keyless
 local endpoints start and run without an API key, and if no embedding source
 is available search falls back to keyword FTS instead of blocking startup.
+Independent remote embedding endpoints use their own consent, separate from
+chat-provider consent: `/memory consent embedding [on|off]` controls whether
+memory text may be sent to that endpoint, and takes effect after restart.
+Loopback embedding models always process memory locally. Changes to the
+embedding model or dimension use PAR's transactional re-embedding path and
+roll back as a unit if the new endpoint fails.
 `/health` shows the embedding source and vector-index state. The sqlite-vec
 extension is built and installed beside par; a source build needs a C compiler
 (already required by the installer). On macOS the current opam `sqlite3`
@@ -299,13 +307,15 @@ rejected hunks so the next model turn knows they were not applied.
 
 ### Sessions
 
-Conversations persist locally. `par session list|show|fork` works from the
-shell, `/sessions` picks one from inside the interface, and partial IDs are
-enough to resume.
-
-Deleting an SDK-owned conversation remains gated on a public atomic PAR API
-([jcz2020/par#55](https://github.com/jcz2020/par/issues/55)); par-code does not
-write SDK tables directly.
+Conversations persist locally. `par session list|show|fork|delete` works from
+the shell, `/sessions` picks one from inside the interface, and partial IDs are
+enough to resume. `par session delete ID` asks for confirmation in a terminal
+and requires `--yes` in scripts; `/session delete [ID]` confirms inside the
+TUI. PAR removes the conversation, messages, search rows, events, checkpoints,
+leases, and approvals atomically. par-code then removes its cost ledger and
+host checkpoints in one transaction; provider-consent records are deliberately
+kept. If host cleanup fails after the SDK deletion committed, the command
+prints a full-ID retry command because the operation is idempotent.
 
 ## Install
 
@@ -337,7 +347,7 @@ Release archives ship a `checksums.txt`.
 | Linux arm64 (aarch64) | ✅ Pre-built binary | Raspberry Pi 4/5, AWS Graviton |
 | macOS arm64 (Apple Silicon) | ✅ Pre-built binary | Native |
 | macOS x86_64 (Intel) | ✅ Pre-built binary | Native x64 runner; `darwin-x64` zip and checksum |
-| Windows x86_64 | ❌ Not yet | Blocked on native PAR process/signal support ([jcz2020/par#57](https://github.com/jcz2020/par/issues/57)) |
+| Windows x86_64 | ❌ Not yet | PAR's internal native process layer is available; a public host pipe transport is tracked in [jcz2020/par#71](https://github.com/jcz2020/par/issues/71) and par-code still needs a Windows-capable terminal backend |
 | Alpine / musl | ❌ Not yet | Static musl build is a stretch goal |
 
 Binaries bundle SQLite (FTS5, vector extension) and GMP, so they run without
@@ -406,7 +416,9 @@ and continues with keyword memory search. Typical fields:
 | `verbosity` | Transcript density: `minimal` (one line per tool block), `normal`, or `high` (never fold); `/verbosity` changes it live |
 | `mouse_drag` | Plain left-drag behaviour: `select` (default) selects text so a real mouse can copy; `scroll` keeps drag-to-scroll for terminals that report finger drags as mouse drags. Ctrl-X and Shift always select |
 | `language` | `auto` (default), `en`, or `zh-CN`; translated host prompts include the connect picker and approval/cost/memory labels. Provider/model-specific messages and some secondary prompts remain English |
-| `session_warning_tokens`, `turn_warning_tokens` | Optional warning thresholds; session warnings fire once at 80% and 100%, turn warnings fire once at their threshold, and neither stops the run automatically until PAR enforces quotas ([jcz2020/par#56](https://github.com/jcz2020/par/issues/56)) |
+| `session_warning_tokens`, `turn_warning_tokens` | Optional warning-only thresholds; session warnings fire once at 80% and 100%, turn warnings fire once at their threshold |
+| `max_tokens_per_turn`, `max_total_tokens` | Optional PAR-enforced hard limits for one model turn and the current PAR runtime process. Unset by default; `max_total_tokens` counts all foreground and background model calls and resets on restart |
+| `embedding_base_url`, `embedding_model`, `embedding_dimension`, `embedding_api_key`, `embedding_headers` | Independent OpenAI-compatible embedding endpoint; a non-loopback endpoint starts blocked until `memory_embedding_consents` explicitly allows it |
 | `goal_verify_timeout_seconds` | Timeout for the Goal verification command (default 120 seconds; output capped at 32 KiB) |
 | `memory_provider_consents` | Optional per-provider/endpoint override for sending project memory to a model; missing records and new endpoints default to on |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |
@@ -477,11 +489,11 @@ Inside the interface:
 | `/model` | Switch model for the session; `profile/model` switches provider only when the prefix is a configured profile |
 | `/provider` | Switch the active provider profile |
 | `/connect` | Add/switch a provider (picker, masked key, Enter defaults) |
-| `/sessions`, `/session` | Pick a saved session · show current session info |
+| `/sessions`, `/session`, `/session delete [ID]` | Pick a saved session · show current session info · confirm and delete one |
 | `/plan`, `/build` | Read-only planning mode · full tool access |
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |
 | `/checkpoints`, `/checkpoint` | List · force a session checkpoint |
-| `/memory` | List, search, show, forget, export, or change endpoint consent with `/memory consent [on\|off]`; `/memory help` for forms |
+| `/memory` | List, search, show, forget, export, or manage chat/embedding consent with `/memory consent [embedding] [on\|off]`; `/memory help` for forms |
 | `/resume` | Continue, restore, or discard an interrupted run |
 | `/undo [n]`, `/undo [n] file <path>`, `/snapshots` | Roll the workspace or one file back · list snapshots |
 | `/image <path>`, `/image clear` | Attach a PNG/JPEG/WebP to the next turn (5 MiB each, 10 MiB per turn) |
@@ -494,11 +506,12 @@ Inside the interface:
 
 From the shell: `par [--workspace DIR] [--image PATH]`, `par ask [--workspace DIR]
 [--image PATH] [--allow-edits] "…"`, `par connect`, `par config …`, `par memory …`,
-`par plan …`, `par session list|show|export|fork …`, `par upgrade …`.
+`par plan …`, `par session list|show|export|fork|delete …`, `par upgrade …`.
 `par ask` refuses file changes by default; `--allow-edits` first creates a
 pre-turn snapshot. Use `par session export ID -o notes.md` for atomic Markdown,
 and `par memory consent [on|off]` to control project memory for the active
-endpoint.
+chat endpoint, or `par memory consent embedding [on|off]` for an independent
+embedding endpoint.
 
 ## How it works
 

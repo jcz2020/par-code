@@ -38,16 +38,7 @@ let source_string = function
   | User -> "user"
   | Remote -> "remote"
 
-let error_to_string (e : Types.error_category) =
-  match e with
-  | Types.Timeout -> "timeout"
-  | Types.Invalid_input s -> s
-  | Types.External_failure s -> s
-  | Types.Rate_limited -> "rate limited"
-  | Types.Permission_denied s -> s
-  | Types.Internal s -> s
-  | Types.Embedding_unsupported -> "embeddings unsupported"
-  | Types.Cancelled _ -> "cancelled"
+let error_to_string = Par_code_error.error_to_string
 
 (* -------------------------------------------------------------------------- *)
 (* v0.11.0 W3: remote skill sources                                         *)

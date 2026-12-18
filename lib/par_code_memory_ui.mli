@@ -11,6 +11,9 @@ type action =
   | Consent_status
   | Consent_on
   | Consent_off
+  | Embedding_consent_status
+  | Embedding_consent_on
+  | Embedding_consent_off
   | Help
   | Invalid of string
 

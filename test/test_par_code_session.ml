@@ -1,6 +1,30 @@
 open Par_code_session
 open Par
 
+let rec rm_rf path =
+  if Sys.file_exists path then
+    if Sys.is_directory path then begin
+      Array.iter
+        (fun entry -> rm_rf (Filename.concat path entry))
+        (Sys.readdir path);
+      Unix.rmdir path
+    end
+    else Sys.remove path
+
+let with_temp_home f =
+  let dir = Filename.temp_file "par_session_delete_" "" in
+  Sys.remove dir;
+  Unix.mkdir dir 0o755;
+  let old_home = Sys.getenv_opt "HOME" in
+  Unix.putenv "HOME" dir;
+  Fun.protect
+    ~finally:(fun () ->
+      (match old_home with
+       | Some home -> Unix.putenv "HOME" home
+       | None -> Unix.putenv "HOME" "");
+      rm_rf dir)
+    (fun () -> f dir)
+
 let with_captured_stderr f =
   let path = Filename.temp_file "test_stderr" ".log" in
   let fd = Unix.openfile path [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
@@ -237,6 +261,106 @@ let test_list_sessions_includes_fork_without_events () =
   ignore (Sqlite3.db_close db);
   Sys.remove path
 
+let scalar_int db sql =
+  let stmt = Sqlite3.prepare db sql in
+  Fun.protect
+    ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+    (fun () ->
+       match Sqlite3.step stmt with
+       | Sqlite3.Rc.ROW -> Sqlite3.column_int stmt 0
+       | _ -> -1)
+
+let test_delete_atomic_sdk_then_host () =
+  with_temp_home (fun _home ->
+      ignore (Par_code_config.config_dir ());
+      let path = Par_code_config.db_path () in
+      let sid = generate_uuid () in
+      let conv =
+        { Types.messages = [ message Types.User ];
+          metadata = [] }
+      in
+      (match Sqlite_persistence.create ~retention_ttl:0.0 path with
+       | Error _ -> Alcotest.fail "create persistence failed"
+       | Ok db ->
+         (match
+            Sqlite_persistence.save_conversation ~scope:"/project" db sid conv
+          with
+          | Ok () -> ()
+          | Error _ -> Alcotest.fail "save conversation failed");
+         Sqlite_persistence.close db);
+      let host = Sqlite3.db_open path in
+      ignore
+        (Sqlite3.exec host
+           "CREATE TABLE checkpoints (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, project_id TEXT NOT NULL, turn_number INTEGER NOT NULL, checkpoint_json TEXT NOT NULL, created_at REAL NOT NULL)");
+      ignore
+        (Sqlite3.exec host
+           "CREATE TABLE par_code_session_cost (session_id TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0, responses INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL)");
+      ignore
+        (Sqlite3.exec host
+           (Printf.sprintf
+              "INSERT INTO checkpoints VALUES ('c1', '%s', '/project', 1, '{}', 1.0)"
+              sid));
+      ignore
+        (Sqlite3.exec host
+           (Printf.sprintf
+              "INSERT INTO par_code_session_cost(session_id, updated_at) VALUES ('%s', 1.0)"
+              sid));
+      ignore (Sqlite3.db_close host);
+      (match delete sid with
+       | Error msg -> Alcotest.failf "delete failed: %s" msg
+       | Ok (_, cleanup) ->
+         Alcotest.(check (option string)) "host cleanup succeeded" None cleanup);
+      let check = Sqlite3.db_open path in
+      Alcotest.(check int) "SDK conversation removed" 0
+        (scalar_int check
+           (Printf.sprintf
+              "SELECT count(*) FROM conversations WHERE session_id='%s'" sid));
+      Alcotest.(check int) "host checkpoints removed" 0
+        (scalar_int check
+           (Printf.sprintf
+              "SELECT count(*) FROM checkpoints WHERE session_id='%s'" sid));
+      Alcotest.(check int) "host costs removed" 0
+        (scalar_int check
+           (Printf.sprintf
+              "SELECT count(*) FROM par_code_session_cost WHERE session_id='%s'"
+              sid));
+      ignore (Sqlite3.db_close check);
+      let tombstone_result =
+        match Sqlite_persistence.create ~retention_ttl:0.0 path with
+        | Error _ -> false
+        | Ok db ->
+          let rejected =
+            match
+              Sqlite_persistence.save_conversation ~scope:"/project" db sid
+                conv
+            with
+            | Error _ -> true
+            | Ok () -> false
+          in
+          Sqlite_persistence.close db;
+          rejected
+      in
+      Alcotest.(check bool) "tombstone rejects later save" true
+        tombstone_result;
+      let stale_host = Sqlite3.db_open path in
+      ignore
+        (Sqlite3.exec stale_host
+           (Printf.sprintf
+              "INSERT INTO par_code_session_cost(session_id, updated_at) VALUES ('%s', 2.0)"
+              sid));
+      ignore (Sqlite3.db_close stale_host);
+      (match delete sid with
+       | Error msg -> Alcotest.failf "idempotent cleanup retry failed: %s" msg
+       | Ok (_, cleanup) ->
+         Alcotest.(check (option string)) "retry cleanup succeeded" None cleanup);
+      let check_retry = Sqlite3.db_open path in
+      Alcotest.(check int) "retry removed stale host cost" 0
+        (scalar_int check_retry
+           (Printf.sprintf
+              "SELECT count(*) FROM par_code_session_cost WHERE session_id='%s'"
+              sid));
+      ignore (Sqlite3.db_close check_retry))
+
 let () =
   Alcotest.run "par_session"
     [ "format_age", [
@@ -268,5 +392,9 @@ let () =
         Alcotest.test_case "replay omitted" `Quick test_replay_omitted;
         Alcotest.test_case "fork_without_events_is_listed" `Quick
           test_list_sessions_includes_fork_without_events;
+      ];
+      "delete", [
+        Alcotest.test_case "atomic SDK and host cleanup" `Quick
+          test_delete_atomic_sdk_then_host;
       ];
     ]

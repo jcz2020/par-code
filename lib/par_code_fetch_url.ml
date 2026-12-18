@@ -154,30 +154,46 @@ let check_url_eio ~net ~clock raw_url =
   | Error _ as e -> e
   | Ok (uri, host) ->
     (try
+       let service =
+         match Uri.port uri with
+         | Some port -> string_of_int port
+         | None ->
+           (match Uri.scheme uri |> Option.map String.lowercase_ascii with
+            | Some "https" -> "443"
+            | _ -> "80")
+       in
        let addrs =
          Eio.Time.with_timeout_exn clock timeout_seconds (fun () ->
-             Eio.Net.getaddrinfo_stream net host ~service:"80")
+             Eio.Net.getaddrinfo_stream net host ~service)
        in
-       let ips =
+       let addresses =
          List.filter_map
            (function
-             | `Tcp (ip, _) ->
+             | (`Tcp (ip, _) as address) ->
                (try
-                  Some
-                    (Unix.inet_addr_of_string
-                       (Format.asprintf "%a" Eio.Net.Ipaddr.pp ip))
+                  let ip =
+                    Unix.inet_addr_of_string
+                      (Format.asprintf "%a" Eio.Net.Ipaddr.pp ip)
+                  in
+                  Some (address, ip)
                 with _ -> None)
              | `Unix _ -> None)
            addrs
        in
-       if ips = [] then
+       if addresses = [] then
          Error (Printf.sprintf "cannot resolve host %S" host)
-       else if List.exists (fun ip -> not (is_public_inet_addr ip)) ips then
+       else if
+         List.exists
+           (fun (_, ip) -> not (is_public_inet_addr ip))
+           addresses
+       then
          Error
            (Printf.sprintf
               "host %S resolves to a private, local, or reserved address"
               host)
-       else Ok (uri, host)
+       else
+         let address, _ = List.hd addresses in
+         Ok (uri, host, address)
      with
      | Eio.Time.Timeout ->
        Error (Printf.sprintf "DNS resolution timed out for %S" host)
@@ -200,7 +216,7 @@ let header_value headers name =
 exception Redirect of string
 exception Too_large
 
-let fetch_once ~net ~clock uri =
+let fetch_once ~net ~clock ~resolved_addr uri =
   let parsed = Http_client.parsed_url_of_uri uri in
   let host =
     match Uri.host uri with Some h -> h | None -> parsed.host
@@ -223,6 +239,10 @@ let fetch_once ~net ~clock uri =
   in
   Eio.Time.with_timeout_exn clock timeout_seconds (fun () ->
       Http_client.do_stream net parsed request
+        ~resolved_addr
+        ~max_line_bytes:max_body_bytes
+        ~max_chunk_bytes:max_body_bytes
+        ~max_body_bytes
         ~idle_timeout:timeout_seconds
         (fun ~status ~headers ~read_line ->
            if status = 301 || status = 302 || status = 303
@@ -263,7 +283,7 @@ let fetch_with_redirects ~net ~clock ~confirm raw_url =
   let rec go redirects current_url =
     match check_url_eio ~net ~clock current_url with
     | Error _ as e -> e
-    | Ok (uri, host) ->
+    | Ok (uri, host, resolved_addr) ->
       let scheme =
         Uri.scheme uri |> Option.map String.lowercase_ascii
         |> Option.value ~default:"http"
@@ -275,7 +295,7 @@ let fetch_with_redirects ~net ~clock ~confirm raw_url =
              (authority uri host))
       else
       (try
-         match fetch_once ~net ~clock uri with
+         match fetch_once ~net ~clock ~resolved_addr uri with
          | Ok (status, body) -> Ok (Uri.to_string uri, status, body, redirects)
          | Error _ as e -> e
        with
@@ -368,7 +388,7 @@ let make_tool ~net ~clock ~ui =
       match check_url_eio ~net ~clock url with
       | Error e ->
         tool_error ~retryable:false ~category:(Types.Invalid_input e) e
-      | Ok (uri, host) ->
+      | Ok (uri, host, _) ->
         let scheme =
           Uri.scheme uri |> Option.map String.lowercase_ascii
           |> Option.value ~default:"http"

@@ -39,19 +39,23 @@ let test_parse_actions () =
   check "consent" Consent_status;
   check "consent on" Consent_on;
   check "consent off" Consent_off;
+  check "consent embedding" Embedding_consent_status;
+  check "consent embedding on" Embedding_consent_on;
+  check "consent embedding off" Embedding_consent_off;
   check "help" Help;
   List.iter
     (fun needle ->
        Alcotest.(check bool) ("usage contains " ^ needle) true
          (string_contains Par_code_memory_ui.usage needle))
-    [ "/memory consent on"; "/memory consent off" ];
+    [ "/memory consent on"; "/memory consent off";
+      "/memory consent embedding" ];
   List.iter
     (fun args ->
        match Par_code_memory_ui.parse args with
        | Invalid _ -> ()
        | _ -> failf "expected Invalid for %S" args)
     [ "list 0"; "list -2"; "list abc"; "search"; "show"; "forget";
-      "consent maybe"; "bogus" ]
+      "consent maybe"; "consent embedding maybe"; "bogus" ]
 
 let test_format_table () =
   Alcotest.(check string) "empty"

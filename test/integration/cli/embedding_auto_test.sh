@@ -81,8 +81,12 @@ embedding_state() {
   python3 - "$HOME/.par/par.db" <<'PY'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
-row = db.execute("select model, dimension from par_code_embedding_state where id = 1").fetchone()
-print("%s %d" % row if row else "NO_STATE")
+row = db.execute("""
+select
+  (select value from memory_store_meta where key='embedding_model'),
+  (select value from memory_store_meta where key='embedding_dimension')
+""").fetchone()
+print("%s %s" % row if row and row[0] and row[1] else "NO_STATE")
 PY
 }
 
@@ -91,6 +95,14 @@ test_auto_detects_active_local_base() {
   export PAR_EMBEDDING_AUTO_DETECT=1
   start_mock embed "MOCK_EMBED_DIM=8"
   write_local_config "$MOCK_PORT"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_api_key"] = "must-not-leak-to-auto-discovered-endpoint"
+c["embedding_headers"] = {"X-Embed-Test": "must-not-leak"}
+open(p, "w").write(json.dumps(c))
+PY
   mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
   par_cli memory add --kind gotcha --summary "auth race" \
     --content "auth module has a race condition" >/dev/null 2>&1 \
@@ -101,6 +113,8 @@ test_auto_detects_active_local_base() {
   cat "$MOCK_LOG" | assert_contains '"path": "/v1/embeddings"'
   cat "$MOCK_LOG" | assert_contains '"model": "mock-embed"'
   cat "$MOCK_LOG" | assert_contains 'par embedding probe'
+  cat "$MOCK_LOG" | assert_not_contains 'must-not-leak-to-auto-discovered-endpoint'
+  cat "$MOCK_LOG" | assert_not_contains 'must-not-leak'
   if vec_extension_ready; then
     cat "$MOCK_LOG" | assert_contains 'auth module has a race condition'
     embedding_state | assert_contains 'mock-embed 8'
@@ -222,10 +236,42 @@ test_no_local_source_falls_back_to_fts() {
   par_cli memory search auth 2>&1 | assert_contains 'auth race'
 }
 
+test_explicit_embedding_credentials() {
+  if ! vec_extension_ready; then
+    echo "SKIP: sqlite-vec extension unavailable"
+    return 0
+  fi
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT"
+  start_mock embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=private-embed"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  write_local_config "$chat_port" "http://127.0.0.1:${embed_port}/v1"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_model"] = "private-embed"
+c["embedding_dimension"] = 8
+c["embedding_api_key"] = "embed-secret"
+c["embedding_headers"] = {"X-Embed-Test": "yes"}
+open(p, "w").write(json.dumps(c))
+PY
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1
+  par_cli ask "force explicit embedding" >/dev/null 2>&1
+  cat "$embed_log" | assert_contains '"path": "/v1/embeddings"'
+  cat "$embed_log" | assert_contains '"Authorization": "Bearer embed-secret"'
+  cat "$embed_log" | assert_contains '"X-Embed-Test": "yes"'
+  embedding_state | assert_contains 'private-embed 8'
+}
+
 test_case "auto-detect active local base" test_auto_detects_active_local_base
 test_case "auto-detect explicit embedding_base_url" test_embedding_base_url_discovery
 test_case "auto-detect can be disabled" test_auto_detect_can_be_disabled
 test_case "OLLAMA_HOST embedding source" test_ollama_host_finds_embedding_source
 test_case "no local source falls back to FTS" test_no_local_source_falls_back_to_fts
+test_case "explicit embedding key and headers" test_explicit_embedding_credentials
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
 run_tests "$@"

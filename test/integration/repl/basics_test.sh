@@ -53,6 +53,32 @@ test_session_command() {
   tmux_kill
 }
 
+test_session_delete_tui() {
+  setup_home; trap teardown_home EXIT
+  write_dummy_config
+  par_cli session list >/dev/null 2>&1 || true
+  local db="$HOME/.par/par.db"
+  local sid="b1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  local scope
+  scope="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+  sqlite3 "$db" "INSERT OR IGNORE INTO conversations
+    (session_id, messages_json, metadata_json, updated_at, turn_count, scope)
+    VALUES ('$sid', '[]', '{}', 1.0, 0, '$scope')"
+  tmux_spawn "--continue $sid"
+  tmux_wait_for '›' 8
+  tmux_send '/session delete'
+  tmux_wait_for 'Delete which session' 8
+  tmux_key Enter
+  tmux_wait_for 'Delete saved session' 8
+  tmux_key y
+  tmux_wait_for '\[session\] deleted' 8
+  tmux_assert_contains 'deleted the current conversation'
+  local remaining
+  remaining="$(sqlite3 "$db" "SELECT count(*) FROM conversations WHERE session_id='$sid'")"
+  [ "$remaining" = "0" ] || fail "TUI delete left conversation row"
+  tmux_kill
+}
+
 test_connect_starts_local_first() {
   setup_home; trap teardown_home EXIT
   tmux_spawn
@@ -143,6 +169,7 @@ test_case "startup banner"                   test_startup_banner
 test_case "/help lists commands"             test_help_command
 test_case "/help fits 80x24"                 test_help_fits_80x24
 test_case "/session shows info"              test_session_command
+test_case "/session delete removes saved"    test_session_delete_tui
 test_case "/connect starts local first"      test_connect_starts_local_first
 test_case "/connect Chinese prompts"         test_connect_chinese_prompts
 test_case "/cost shows token usage"          test_cost_command

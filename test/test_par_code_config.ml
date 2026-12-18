@@ -1143,6 +1143,46 @@ let sample_profile ~name ~base =
     headers = [];
     session_header = None }
 
+let test_hard_budget_config_roundtrip () =
+  let cfg =
+    { default with
+      max_tokens_per_turn = Some 4096;
+      max_total_tokens = Some 50000 }
+  in
+  match of_json (to_json cfg) with
+  | Error msg -> Alcotest.failf "budget config roundtrip failed: %s" msg
+  | Ok loaded ->
+    Alcotest.(check (option int)) "per-turn hard limit"
+      (Some 4096) loaded.max_tokens_per_turn;
+    Alcotest.(check (option int)) "runtime hard limit"
+      (Some 50000) loaded.max_total_tokens
+
+let test_embedding_config_and_consent () =
+  let endpoint = "https://embed.example.com/v1" in
+  let cfg =
+    { default with
+      embedding_api_key = "embed-secret";
+      embedding_headers = [ ("X-Test", "value") ] }
+  in
+  Alcotest.(check bool) "remote embedding starts disallowed" false
+    (embedding_memory_allowed cfg endpoint);
+  let allowed = set_embedding_memory_consent cfg endpoint true in
+  Alcotest.(check bool) "explicit consent allows endpoint" true
+    (embedding_memory_allowed allowed endpoint);
+  Alcotest.(check bool) "different endpoint remains disallowed" false
+    (embedding_memory_allowed allowed "https://other.example.com/v1");
+  Alcotest.(check bool) "loopback remains local-allowed" true
+    (embedding_memory_allowed allowed "http://127.0.0.1:11434/v1");
+  match of_json (to_json allowed) with
+  | Error msg -> Alcotest.failf "embedding config roundtrip failed: %s" msg
+  | Ok loaded ->
+    Alcotest.(check string) "embedding key roundtrip"
+      "embed-secret" loaded.embedding_api_key;
+    Alcotest.(check (list (pair string string))) "embedding headers roundtrip"
+      [ ("X-Test", "value") ] loaded.embedding_headers;
+    Alcotest.(check bool) "embedding consent roundtrip" true
+      (embedding_memory_allowed loaded endpoint)
+
 let test_memory_consent_defaults_and_inheritance () =
   let remote =
     sample_profile ~name:"remote-test" ~base:"https://example.invalid/v1"
@@ -1348,6 +1388,12 @@ let () =
         Alcotest.test_case "update_api"               `Quick test_update_api_field;
         Alcotest.test_case "merge_provider"           `Quick test_merge_provider_uses_preset;
         Alcotest.test_case "model_config_for"         `Quick test_model_config_for_profile;
+      ];
+      "hard_limits", [
+        Alcotest.test_case "budget roundtrip" `Quick
+          test_hard_budget_config_roundtrip;
+        Alcotest.test_case "embedding config and consent" `Quick
+          test_embedding_config_and_consent;
       ];
       "connect", [
         Alcotest.test_case "upsert_activates"          `Quick test_upsert_profile_activates;

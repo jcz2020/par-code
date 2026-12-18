@@ -63,6 +63,17 @@ _seed_checkpoint() {
     VALUES ('ckpt-$sid', '$sid', '$project_id', 1, '{\"task\":\"test\"}', $now)"
 }
 
+_seed_host_since() {
+  local sid="$1"
+  sqlite3 "$DB" "CREATE TABLE IF NOT EXISTS par_code_session_cost (
+    session_id TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
+    responses INTEGER NOT NULL DEFAULT 0, prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0, total_tokens INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL)"
+  sqlite3 "$DB" "INSERT OR REPLACE INTO par_code_session_cost
+    (session_id, updated_at) VALUES ('$sid', 1.0)"
+}
+
 # ── Test 1: empty DB ───────────────────────────────────────────────────
 test_session_list_empty() {
   setup_home; trap teardown_home EXIT
@@ -122,6 +133,49 @@ test_session_list_legacy_migration() {
   par_cli session list 2>&1 | assert_contains "$SID_SHORT"
 }
 
+# ── Test 8: destructive commands require explicit confirmation ─────────
+test_session_delete_requires_yes_noninteractively() {
+  setup_home; trap teardown_home EXIT
+  _ensure_db
+  _seed_session "$SID"
+  local rc=0
+  par_cli session delete "$SID_SHORT" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "noninteractive delete without --yes must fail"
+  par_cli session show "$SID" 2>&1 | assert_contains "$SID"
+}
+
+# ── Test 9: SDK rows, checkpoints, and host cost are all removed ───────
+test_session_delete_yes_cleans_all_rows() {
+  setup_home; trap teardown_home EXIT
+  write_dummy_config
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["memory_provider_consents"] = [{"provider":"openai","base":"https://api.openai.com/v1","allow":True}]
+c["memory_embedding_consents"] = [{"provider":"embedding","base":"https://embed.example/v1","allow":True}]
+open(p, "w").write(json.dumps(c))
+PY
+  _ensure_db
+  _seed_session "$SID"
+  _seed_checkpoint "$SID" "$SCOPE"
+  _seed_host_since "$SID"
+  par_cli session delete "$SID_SHORT" --yes 2>&1 | assert_contains "Deleted session $SID"
+  local remaining
+  remaining="$(sqlite3 "$DB" "SELECT
+    (SELECT count(*) FROM conversations WHERE session_id='$SID'),
+    (SELECT count(*) FROM events WHERE session_id='$SID'),
+    (SELECT count(*) FROM checkpoints WHERE session_id='$SID'),
+    (SELECT count(*) FROM par_code_session_cost WHERE session_id='$SID')")"
+  [ "$remaining" = "0|0|0|0" ] || fail "delete left rows: $remaining"
+  python3 - "$HOME/.par/config.json" <<'PY' || fail "provider consent changed during session delete"
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["memory_provider_consents"][0]["allow"] is True
+assert c["memory_embedding_consents"][0]["allow"] is True
+PY
+}
+
 # ── Registration ────────────────────────────────────────────────────────
 test_case "session list: empty DB"                       test_session_list_empty
 test_case "session list: scope-filtered (P0 #2)"         test_session_list_with_scope
@@ -130,4 +184,6 @@ test_case "session show: full ID"                        test_session_show_full_
 test_case "session show: prefix resolution"              test_session_show_prefix
 test_case "session show: bad ID exits non-zero"          test_session_show_bad_id
 test_case "session list: legacy scope migration"         test_session_list_legacy_migration
+test_case "session delete: confirmation required"        test_session_delete_requires_yes_noninteractively
+test_case "session delete: full host cleanup"            test_session_delete_yes_cleans_all_rows
 run_tests "$@"

@@ -77,5 +77,18 @@ val fork : string -> (string, string) result
 (** Fork a session: copy its conversation to a new session ID.
     Returns [Ok new_id] on success. The original session is untouched. *)
 
+val delete_host_data : string -> (unit, string) result
+(** Delete host-owned checkpoints and cost rows for one session in a single
+    transaction. Provider consent is endpoint-scoped and is intentionally
+    retained. *)
+
+val delete :
+  string ->
+  ((Par.Types.session_delete_result * string option), string) result
+(** Delete one session through PAR's atomic persistence API, then clean the
+    host-owned side tables. The second tuple component reports a cleanup error
+    after the SDK deletion already committed; rerunning this idempotent
+    operation retries that cleanup. *)
+
 val generate_uuid : unit -> string
 (** Mint a fresh session identifier. *)

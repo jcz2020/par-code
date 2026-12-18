@@ -445,6 +445,48 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              (Par_code_i18n.ts "memory.consent.save_failed"
                 [ Printexc.to_string exn ]))
     in
+    let handle_embedding_consent action =
+      match Par_code_config.load () with
+      | None ->
+        Par_code_ui.render_error ui
+          (Par_code_i18n.t "memory.consent.no_provider")
+      | Some cfg ->
+        (match Par_code_config.embedding_endpoint cfg with
+         | None ->
+           Par_code_ui.render_notice ui
+             (Par_code_i18n.t "memory.embedding_consent.none")
+         | Some endpoint ->
+           let current = Par_code_config.embedding_memory_allowed cfg endpoint in
+           let render current =
+             let state =
+               Par_code_i18n.t
+                 (if current then "memory.embedding_consent.on"
+                  else "memory.embedding_consent.off")
+             in
+             Par_code_ui.render_notice ui
+               (Par_code_i18n.ts "memory.embedding_consent.status"
+                  [ endpoint; state ])
+           in
+           (match action with
+            | `Status -> render current
+            | `Set allow ->
+              if Par_code_config.is_loopback_base endpoint then
+                render true
+              else
+                let updated =
+                  Par_code_config.set_embedding_memory_consent cfg endpoint allow
+                in
+                (try
+                   Par_code_config.save updated;
+                   render
+                     (Par_code_config.embedding_memory_allowed updated endpoint);
+                   Par_code_ui.render_notice ui
+                     (Par_code_i18n.t "memory.embedding_consent.saved")
+                 with exn ->
+                   Par_code_ui.render_error ui
+                     (Par_code_i18n.ts "memory.consent.save_failed"
+                        [ Printexc.to_string exn ]))))
+    in
     let parsed = Par_code_memory_ui.parse args in
     match parsed with
     | Par_code_memory_ui.Consent_status ->
@@ -463,6 +505,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               [ state; p.name; base ]))
     | Par_code_memory_ui.Consent_on -> handle_consent true
     | Par_code_memory_ui.Consent_off -> handle_consent false
+    | Par_code_memory_ui.Embedding_consent_status ->
+      handle_embedding_consent `Status
+    | Par_code_memory_ui.Embedding_consent_on ->
+      handle_embedding_consent (`Set true)
+    | Par_code_memory_ui.Embedding_consent_off ->
+      handle_embedding_consent (`Set false)
     | _ ->
     match mem_db with
     | None ->
@@ -551,7 +599,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         end
       | Par_code_memory_ui.Consent_status
       | Par_code_memory_ui.Consent_on
-      | Par_code_memory_ui.Consent_off -> assert false
+      | Par_code_memory_ui.Consent_off
+      | Par_code_memory_ui.Embedding_consent_status
+      | Par_code_memory_ui.Embedding_consent_on
+      | Par_code_memory_ui.Embedding_consent_off -> assert false
   in
   let discard_orphans ids =
     let remaining, failures =
@@ -2474,6 +2525,110 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         deliver_queued_turns (fuel - 1)
     end
   in
+  let begin_fresh_session () =
+    let fresh = Par_code_session.generate_uuid () in
+    conv := None;
+    saved_conv := None;
+    session_id := Some fresh;
+    (try Runtime.set_session_id rt fresh with _ -> ());
+    turn_count := 0;
+    cost := empty_cost;
+    session_warning_level := 0;
+    last_turn_tokens := 0;
+    turn_warning_shown := false;
+    refresh_status screen ~tokens:0
+  in
+  let delete_session_now (requested : string) =
+    let target =
+      let requested = String.trim requested in
+      if requested <> "" then
+        match Par_code_session.resolve_id requested with
+        | Ok id -> Some id
+        | Error msg ->
+          Par_code_ui.render_error ui (Printf.sprintf "[session] %s" msg);
+          None
+      else
+        match Par_code_session.list_sessions ~limit:100 with
+        | Error msg ->
+          Par_code_ui.render_error ui
+            (Printf.sprintf "[session] cannot list sessions: %s" msg);
+          None
+        | Ok [] ->
+          Par_code_ui.render_notice ui "[session] no saved sessions to delete";
+          None
+        | Ok sessions ->
+          let items =
+            List.map
+              (fun (s : Par_code_session.session_info) ->
+                 Printf.sprintf "%s  %s" s.id s.title)
+              sessions
+          in
+          (match
+             Par_code_screen.pick screen
+               ~title:"Delete which session?" ~items ~initial:0 ()
+           with
+           | None -> None
+           | Some item ->
+             String.sub item 0 (min 36 (String.length item)) |> Option.some)
+    in
+    match target with
+    | None -> ()
+    | Some sid ->
+      let confirmed =
+        Par_code_screen.ask screen
+          ~title:"Delete saved session?"
+          ~body:
+            [ sid;
+              "This removes its messages, search index, checkpoints, and cost ledger. Workspace files and provider consent are kept." ]
+          ~options:[ ("y", "delete"); ("n", "cancel") ]
+        = Some "y"
+      in
+      if not confirmed then
+        Par_code_ui.render_notice ui "[session] deletion cancelled"
+      else
+        let was_current =
+          match !session_id with
+          | Some current -> current = sid
+          | None -> false
+        in
+        let outcome =
+          if was_current then
+            match Runtime.delete_session rt sid with
+            | Error e ->
+              Error
+                (Printf.sprintf "delete_session failed: %s"
+                   (Par_code_setup.error_to_string e))
+            | Ok result ->
+              (match Par_code_session.delete_host_data sid with
+               | Ok () -> Ok (result, None)
+               | Error msg -> Ok (result, Some msg))
+          else Par_code_session.delete sid
+        in
+        (match outcome with
+         | Error msg ->
+           Par_code_ui.render_error ui (Printf.sprintf "[session] %s" msg)
+         | Ok (result, cleanup_error) ->
+           if was_current then begin
+             Par_code_screen.reset_transcript screen;
+             begin_fresh_session ();
+             Par_code_ui.render_notice ui
+               "[session] deleted the current conversation; started a fresh session"
+           end;
+           Par_code_ui.render_success ui
+             (Printf.sprintf
+                "[session] deleted %s (%d messages, %d events, %d approvals)"
+                (String.sub sid 0 (min 8 (String.length sid)))
+                result.Par.Types.conversation_messages_deleted
+                result.Par.Types.events_deleted
+                result.Par.Types.approvals_deleted);
+           (match cleanup_error with
+            | None -> ()
+            | Some msg ->
+              Par_code_ui.render_warning ui
+                (Printf.sprintf
+                   "[session] host cleanup incomplete: %s; retry with /session delete %s"
+                   msg sid)))
+  in
   let rec loop () =
     deliver_queued_turns 8;
     (* Flush first so output rendered by a slash command (which does not flush)
@@ -2844,15 +2999,27 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                             (List.length c.Types.messages))))));
            loop ()
          | "/session" ->
-           let msg_count = match !conv with
-             | None -> 0
-             | Some c -> List.length c.Types.messages
-           in
-           Par_code_ui.render_session_info ui
-             ~agent_id:Par_code_setup.agent_id
-             ~session_id:(match !session_id with Some s -> s | None -> "none")
-             ~turn_count:!turn_count
-             ~message_count:msg_count
+           if trimmed = "/session delete"
+              || String.starts_with ~prefix:"/session delete " trimmed
+           then begin
+             let requested =
+               if trimmed = "/session delete" then ""
+               else
+                 String.sub trimmed 16 (String.length trimmed - 16)
+             in
+             delete_session_now requested;
+             loop ()
+           end else begin
+             let msg_count = match !conv with
+               | None -> 0
+               | Some c -> List.length c.Types.messages
+             in
+             Par_code_ui.render_session_info ui
+               ~agent_id:Par_code_setup.agent_id
+               ~session_id:(match !session_id with Some s -> s | None -> "none")
+               ~turn_count:!turn_count
+               ~message_count:msg_count
+           end
          | "/verbosity" ->
            let arg =
              let n = String.length "/verbosity" in
@@ -3051,6 +3218,31 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             in
             let cfg_now = current_config () in
             let ledger = session_cost_snapshot () in
+            let quota = Runtime.quota_state rt () in
+            let budgets =
+              (match quota.Types.max_tokens_per_turn with
+               | Some limit ->
+                 [ Par_code_i18n.ts "cost.per_turn_limit"
+                     [ string_of_int limit ] ]
+               | None -> [])
+              @
+              (match quota.Types.max_total_tokens with
+               | Some limit ->
+                 [ Par_code_i18n.ts "cost.run_limit"
+                     [ string_of_int limit;
+                       string_of_int quota.Types.consumed_tokens;
+                       string_of_int quota.Types.reserved_tokens;
+                       string_of_int
+                         (Option.value quota.Types.remaining_tokens
+                            ~default:0) ] ]
+               | None -> [])
+              @
+              (match quota.Types.last_rejection with
+               | Some rejection ->
+                 [ Par_code_i18n.ts "cost.last_rejection"
+                     [ Par_code_error.quota_rejection_to_string rejection ] ]
+               | None -> [])
+            in
             let warnings =
               (match cfg_now.Par_code_config.session_warning_tokens with
                | Some limit when limit > 0 && ledger.total_tokens >= limit ->
@@ -3076,6 +3268,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               context_tokens;
               turn_count = !turn_count;
               metrics;
+              budgets;
               warnings;
             } in
             Par_code_ui.render_cost ui summary

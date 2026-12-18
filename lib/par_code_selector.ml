@@ -109,18 +109,7 @@ let parse_choice ~(n : int) (text : string) : choice option =
        | None -> Some { default_choice with reasoning })
     with _ -> None
 
-let error_to_string (e : Types.error_category) =
-  match e with
-  | Types.Timeout -> "Timeout"
-  | Types.Invalid_input s -> Printf.sprintf "Invalid input: %s" s
-  | Types.External_failure s -> Printf.sprintf "External failure: %s" s
-  | Types.Rate_limited -> "Rate limited"
-  | Types.Permission_denied s -> Printf.sprintf "Permission denied: %s" s
-  | Types.Internal s -> Printf.sprintf "Internal error: %s" s
-  | Types.Embedding_unsupported -> "Embedding unsupported"
-  | Types.Cancelled Types.User_cancelled -> "Cancelled by user"
-  | Types.Cancelled (Types.Guard_cancelled reason) ->
-    Printf.sprintf "Cancelled by guard: %s" reason
+let error_to_string = Par_code_error.error_to_string
 
 let choose ~(rt : Runtime.runtime) ~(user_message : string)
     (candidates : string list) : (choice, string) result =

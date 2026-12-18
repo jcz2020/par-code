@@ -16,6 +16,7 @@ let ui_notice msg = Par_code_ui.render_notice (Par_code_ui.create_backend ()) ms
 type t = {
   mem : Sqlite_memory.t;
   db : Sqlite3.db;
+  vector_available : bool;
 }
 
 (* Expose raw db handle for checkpoint schema (v0.4.0) *)
@@ -274,51 +275,35 @@ let secure_db_files path =
     (fun p -> (try Unix.chmod p 0o600 with Unix.Unix_error _ -> ()))
     [ path; path ^ "-wal"; path ^ "-shm" ]
 
-let parse_vec_dimension sql =
-  let n = String.length sql in
-  let sub = "float[" in
-  let slen = String.length sub in
-  let rec find i =
-    if i + slen > n then None
-    else if String.sub sql i slen = sub then Some (i + slen)
-    else find (i + 1)
+let vector_dimension t =
+  if t.vector_available then Some t.mem.Sqlite_memory.dimension else None
+
+let embedding_model t = t.mem.Sqlite_memory.embedding_model
+let embedding_dimension t = t.mem.Sqlite_memory.dimension
+
+let vector_extension_available () =
+  match Sqlite_memory.create ~dimension:1 ":memory:" with
+  | Error _ -> false
+  | Ok mem ->
+    let available =
+      match Sqlite_memory.rebuild_embeddings mem with
+      | Ok _ -> true
+      | Error _ -> false
+    in
+    Sqlite_memory.close mem;
+    available
+
+let needs_embedding_rebuild message =
+  let needle = "reopen with rebuild_embeddings=true" in
+  let n = String.length message and m = String.length needle in
+  let rec scan i =
+    i + m <= n
+    && (String.sub message i m = needle || scan (i + 1))
   in
-  match find 0 with
-  | None -> None
-  | Some start ->
-    let j = ref start in
-    while !j < n && (sql.[!j] = ' ' || sql.[!j] = '\t') do incr j done;
-    let digits = !j in
-    while !j < n && sql.[!j] >= '0' && sql.[!j] <= '9' do incr j done;
-    if !j = digits then None
-    else int_of_string_opt (String.sub sql digits (!j - digits))
+  m = 0 || scan 0
 
-let vector_dimension_of_db db =
-  try
-    let stmt = Sqlite3.prepare db
-      "SELECT sql FROM sqlite_master WHERE type='table' AND name=?" in
-    Fun.protect
-      ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
-      (fun () ->
-         ignore (Sqlite3.bind_text stmt 1 "memory_entries_vec");
-         match Sqlite3.step stmt with
-         | Sqlite3.Rc.ROW ->
-           if Sqlite3.column_is_null stmt 0 then None
-           else parse_vec_dimension (Sqlite3.column_text stmt 0)
-         | _ -> None)
-  with _ -> None
-
-let vector_dimension t = vector_dimension_of_db t.db
-
-let drop_vec_index db =
-  List.iter
-    (fun sql -> try ignore (Sqlite3.exec db sql) with _ -> ())
-    [ "DROP TRIGGER IF EXISTS memory_entries_vec_ad";
-      "DROP TRIGGER IF EXISTS memory_entries_vec_au";
-      "DROP TABLE IF EXISTS memory_entries_vec" ]
-
-let open_db ?embedding_fn ?(dimension = 1536) () =
-  let path = Par_code_config.db_path () in
+let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536) () =
+  let path = Option.value path ~default:(Par_code_config.db_path ()) in
   let migration_db = Sqlite3.db_open path in
   secure_db_files path;
   let old_memories = read_old_memories migration_db in
@@ -329,269 +314,67 @@ let open_db ?embedding_fn ?(dimension = 1536) () =
       (List.length old_memories))
   end;
   let _ = Sqlite3.db_close migration_db in
-  let open_mem ?embedding_fn () =
-    match embedding_fn with
-    | Some fn -> Sqlite_memory.create ~dimension ~embedding_fn:fn path
-    | None -> Sqlite_memory.create ~dimension path
+  let vector_available = vector_extension_available () in
+  let use_embeddings = vector_available && Option.is_some embedding_fn in
+  let open_mem ~rebuild_embeddings =
+    if use_embeddings then
+      Sqlite_memory.create ~dimension ?embedding_model
+        ~rebuild_embeddings ?embedding_fn path
+    else
+      (* Keep FTS usable when vec0 is unavailable: passing an embedding
+         function would make PAR write into a vector table that does not
+         exist. infer_dimension preserves an existing on-disk identity. *)
+      Sqlite_memory.create ~dimension ~infer_dimension:true path
   in
   let mem_result =
-    match open_mem ?embedding_fn () with
+    match open_mem ~rebuild_embeddings:false with
+    | Error e
+      when use_embeddings
+           && needs_embedding_rebuild (Memory_error.to_string e) ->
+      (match open_mem ~rebuild_embeddings:true with
+       | Error e -> Error (`Db_error (Memory_error.to_string e))
+       | Ok mem -> Ok mem)
     | Error e -> Error (`Db_error (Memory_error.to_string e))
-    | Ok mem ->
-      (match embedding_fn with
-       | None -> Ok mem
-       | Some fn ->
-         (match vector_dimension_of_db mem.Sqlite_memory.db with
-          | Some d when d = dimension -> Ok mem
-          | Some _ ->
-            (* The vec0 table keeps the old dimension until dropped; rebuild
-               it at the requested dimension. Existing vectors are rebuilt by
-               [sync_embedding_index] after the new service is attached. *)
-            drop_vec_index mem.Sqlite_memory.db;
-            Sqlite_memory.close mem;
-            (match open_mem ~embedding_fn:fn () with
-             | Error e -> Error (`Db_error (Memory_error.to_string e))
-             | Ok mem2 ->
-               (match vector_dimension_of_db mem2.Sqlite_memory.db with
-                | Some d2 when d2 = dimension -> Ok mem2
-                | _ ->
-                  Sqlite_memory.close mem2;
-                  (match open_mem () with
-                   | Error e -> Error (`Db_error (Memory_error.to_string e))
-                   | Ok mem3 -> Ok mem3)))
-          | None ->
-            (* vec0 is unavailable. A working embedding_fn would make every
-               add fail on INSERT into the missing vec table; keep memory
-               writes on FTS instead. *)
-            Sqlite_memory.close mem;
-            (match open_mem () with
-             | Error e -> Error (`Db_error (Memory_error.to_string e))
-             | Ok mem2 -> Ok mem2)))
+    | Ok mem -> Ok mem
   in
   match mem_result with
   | Error e -> Error e
   | Ok mem ->
     let db = mem.Sqlite_memory.db in
-    let t = { mem; db } in
+    let t = { mem; db; vector_available } in
     secure_db_files path;
     drop_legacy_conversation_fts db;
     if needs_drop then begin
       reinsert_migrated db old_memories;
+      if use_embeddings then
+        (match Sqlite_memory.rebuild_embeddings mem with
+         | Ok _ -> ()
+         | Error e ->
+           ui_notice
+             (Printf.sprintf
+                "[migration] memories kept for keyword search; embeddings unavailable: %s"
+                (Memory_error.to_string e)));
       ui_notice (Printf.sprintf "[migration] %d memories migrated successfully"
         (List.length old_memories))
     end;
+    (* This table only held the pre-PAR model identity. PAR's memory metadata
+       is now authoritative; dropping the host copy prevents split-brain on
+       downgrade or later model changes. *)
+    ignore (Sqlite3.exec db "DROP TABLE IF EXISTS par_code_embedding_state");
     Ok t
 
 let close t =
   Sqlite_memory.close t.mem
 
-(* -- embedding index state/rebuild --------------------------------------- *)
+(* -- embedding identity/rebuild ------------------------------------------ *)
 
-let run_sql t sql =
-  try
-    match Sqlite3.exec t.db sql with
-    | Sqlite3.Rc.OK -> Ok ()
-    | rc ->
-      Error (`Db_error (Printf.sprintf "%s: %s" (Sqlite3.Rc.to_string rc)
-                          (Sqlite3.errmsg t.db)))
-  with Sqlite3.Error msg -> Error (`Db_error msg)
-
-let ensure_embedding_state_table t =
-  run_sql t
-    "CREATE TABLE IF NOT EXISTS par_code_embedding_state (\
-     id INTEGER PRIMARY KEY CHECK(id = 1), \
-     base_url TEXT NOT NULL, \
-     model TEXT NOT NULL, \
-     dimension INTEGER NOT NULL, \
-     updated_at REAL NOT NULL)"
-
-type embedding_state = {
-  state_base_url : string;
-  state_model : string;
-  state_dimension : int;
-}
-
-let read_embedding_state t =
-  wrap_sqlite_error (fun () ->
-      let stmt = Sqlite3.prepare t.db
-        "SELECT base_url, model, dimension FROM par_code_embedding_state WHERE id = 1" in
-      Fun.protect
-        ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
-        (fun () ->
-           match Sqlite3.step stmt with
-           | Sqlite3.Rc.ROW ->
-             Some
-               { state_base_url = Sqlite3.column_text stmt 0;
-                 state_model = Sqlite3.column_text stmt 1;
-                 state_dimension = Sqlite3.column_int stmt 2 }
-           | Sqlite3.Rc.DONE -> None
-           | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))))
-
-let write_embedding_state t ~base_url ~model ~dimension =
-  wrap_sqlite_error (fun () ->
-      let stmt = Sqlite3.prepare t.db
-        "INSERT OR REPLACE INTO par_code_embedding_state \
-         (id, base_url, model, dimension, updated_at) \
-         VALUES (1, ?, ?, ?, ?)" in
-      Fun.protect
-        ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
-        (fun () ->
-           ignore (Sqlite3.bind_text stmt 1 base_url);
-           ignore (Sqlite3.bind_text stmt 2 model);
-           ignore (Sqlite3.bind_int stmt 3 dimension);
-           ignore (Sqlite3.bind_double stmt 4 (Unix.gettimeofday ()));
-           match Sqlite3.step stmt with
-           | Sqlite3.Rc.DONE -> ()
-           | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))))
-
-let read_vector_rowids t =
-  wrap_sqlite_error (fun () ->
-      let stmt = Sqlite3.prepare t.db
-        "SELECT rowid FROM memory_entries_vec" in
-      let seen = Hashtbl.create 64 in
-      Fun.protect
-        ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
-        (fun () ->
-           let rec loop () =
-             match Sqlite3.step stmt with
-             | Sqlite3.Rc.ROW ->
-               Hashtbl.replace seen
-                 (Int64.to_int (Sqlite3.column_int64 stmt 0)) ();
-               loop ()
-             | Sqlite3.Rc.DONE -> ()
-             | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))
-           in
-           loop (); seen))
-
-let float_array_to_blob (arr : float array) : string =
-  let len = Array.length arr in
-  let buf = Bytes.create (len * 4) in
-  Array.iteri
-    (fun i f ->
-       let bits = Int32.bits_of_float f in
-       Bytes.set_int32_le buf (i * 4) bits)
-    arr;
-  Bytes.to_string buf
-
-let read_memory_rows t =
-  wrap_sqlite_error (fun () ->
-      let stmt = Sqlite3.prepare t.db
-        "SELECT id, content FROM memory_entries ORDER BY id" in
-      Fun.protect
-        ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
-        (fun () ->
-           let rows = ref [] in
-           let rec loop () =
-             match Sqlite3.step stmt with
-             | Sqlite3.Rc.ROW ->
-               let id = Int64.to_int (Sqlite3.column_int64 stmt 0) in
-               let content = Sqlite3.column_text stmt 1 in
-               rows := (id, content) :: !rows;
-               loop ()
-             | Sqlite3.Rc.DONE -> ()
-             | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))
-           in
-           loop (); List.rev !rows))
-
-let insert_vector_batch t pairs =
-  wrap_sqlite_error (fun () ->
-      ignore (Sqlite3.exec t.db "BEGIN IMMEDIATE");
-      try
-        List.iter
-          (fun (rowid, vec) ->
-             let stmt = Sqlite3.prepare t.db
-               "INSERT INTO memory_entries_vec(rowid, embedding) VALUES (?, ?)" in
-             Fun.protect
-               ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
-               (fun () ->
-                  ignore (Sqlite3.bind_int64 stmt 1 (Int64.of_int rowid));
-                  ignore (Sqlite3.bind_blob stmt 2 (float_array_to_blob vec));
-                  match Sqlite3.step stmt with
-                  | Sqlite3.Rc.DONE -> ()
-                  | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))))
-          pairs;
-        match Sqlite3.exec t.db "COMMIT" with
-        | Sqlite3.Rc.OK -> ()
-        | rc -> raise (Sqlite3.Error (Sqlite3.Rc.to_string rc))
-      with exn ->
-        (try ignore (Sqlite3.exec t.db "ROLLBACK") with _ -> ());
-        raise exn)
-
-let chunk n xs =
-  let rec go acc current count = function
-    | [] -> List.rev (List.rev current :: acc)
-    | x :: rest when count = n ->
-      go (List.rev current :: acc) [ x ] 1 rest
-    | x :: rest -> go acc (x :: current) (count + 1) rest
-  in
-  if n <= 0 then [] else go [] [] 0 xs
-
-let sync_embedding_index t ~embedding_fn ~base_url ~model ~dimension =
-  match vector_dimension t with
-  | None -> Error (`Db_error "sqlite-vec extension unavailable")
-  | Some actual when actual <> dimension ->
-    Error (`Db_error
-              (Printf.sprintf
-                 "vector table dimension %d does not match %d"
-                 actual dimension))
-  | Some _ ->
-    let* () = ensure_embedding_state_table t in
-    let* state = read_embedding_state t in
-    let state_matches =
-      match state with
-      | Some s ->
-        s.state_base_url = base_url && s.state_model = model
-        && s.state_dimension = dimension
-      | None -> false
-    in
-    let* () =
-      if state_matches then Ok ()
-      else
-        (match Sqlite3.exec t.db "DELETE FROM memory_entries_vec" with
-         | Sqlite3.Rc.OK -> Ok ()
-         | rc ->
-           Error (`Db_error (Printf.sprintf "%s: %s"
-                               (Sqlite3.Rc.to_string rc) (Sqlite3.errmsg t.db))))
-    in
-    let* rows = read_memory_rows t in
-    let* occupied =
-      if state_matches then read_vector_rowids t
-      else Ok (Hashtbl.create 8)
-    in
-    let missing =
-      List.filter (fun (id, _) -> not (Hashtbl.mem occupied id)) rows
-    in
-    let rec embed acc = function
-      | [] -> Ok acc
-      | batch :: rest ->
-        let contents = List.map snd batch in
-        (match embedding_fn contents with
-         | Error msg ->
-           Error (`Db_error ("embedding failed: " ^ msg))
-         | Ok vectors ->
-           if List.length vectors <> List.length batch then
-             Error (`Db_error "embedding response count mismatch")
-           else if
-             List.exists
-               (fun vec -> Array.length vec <> dimension)
-               vectors
-           then
-             Error (`Db_error
-                       (Printf.sprintf
-                          "embedding dimension mismatch (expected %d)"
-                          dimension))
-           else
-             let pairs =
-               List.map2
-                 (fun (id, _) vec -> (id, vec))
-                 batch vectors
-             in
-             let* () = insert_vector_batch t pairs in
-             embed (acc + List.length batch) rest)
-    in
-    let* count = embed 0 (chunk 32 missing) in
-    let* () = write_embedding_state t ~base_url ~model ~dimension in
-    Ok count
+(* PAR 0.22 owns embedding identity, transactional rebuilds, and vector-table
+   replacement. Keep this host-facing wrapper so callers can request a
+   rebuild, but never mutate SDK-owned vector tables here. *)
+let rebuild_embedding_index t =
+  match Sqlite_memory.rebuild_embeddings t.mem with
+  | Ok count -> Ok count
+  | Error e -> Error (`Db_error (Memory_error.to_string e))
 
 let resolve_project_id () =
   let ic = Unix.open_process_in "git rev-parse --show-toplevel 2>/dev/null" in

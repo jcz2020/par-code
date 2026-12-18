@@ -4515,3 +4515,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_{ui,screen,repl,repl_io,connect,config,memory_ui,setup,i18n}.ml|.mli`、`bin/{main,cli_args}.ml`、README、单测与 `test/integration/{cli/ordinary_user_test.sh,repl/basics_test.sh,lib/openai_mock.py}`；`memory_provider_consents` JSON 结构不变的默认语义修正，旧配置无需迁移；不改 PAR pin、版本号或 release tag。
 
 **回退方式**: 可分别回退 TUI ordering 屏障、记忆默认/命令和帮助/本地化改动；显式 `false` 记录和数据库结构均兼容旧版本。回退新默认会恢复远端不可见关闭及误导入口，不建议回退。
+
+## [2026-12-18] PAR 0.22 能力接入：硬预算、会话删除、独立 embedding 与安全边界
+
+**Tag**: PAR boundary / Cost / Sessions / Memory / Security
+
+**变更前**: PAR 0.21 的 `resource_quota` 只部分执行，宿主仅有成本告警；会话删除、独立 embedding provider、workspace symlink 加固和 HTTP DNS 绑定/分配前流式上限都缺少公共 API。Windows 原生支持也因此被 PAR #57 阻塞。Linux 发布镜像为兼容旧 liburing 固定 `uring 2.7.0` 并把 Eio 降到 1.3，无法满足 PAR 0.22 的 Eio 1.7 地板。
+
+**变更后**: PAR pin 升到 `v0.22.0-beta.20261218`；Linux 容器改用 digest 固定的 `manylinux_2_28` x86_64/aarch64 镜像并移除旧 uring pin，保留 glibc 2.28 用户基线。宿主将可选 `max_tokens_per_turn`/`max_total_tokens` 原样映射到 `runtime_config.default_quota`，默认关闭；PAR 统一执行并在 `/cost` 展示运行时 token、预留、剩余和最后拒绝，`Quota_exceeded` 区分请求前/后。新增 `par session delete ID [--yes]` 与 TUI `/session delete [ID]`：SDK 原子删除后，宿主在同一 SQLite 事务清理成本账本和 checkpoints；供应商/端点同意不属于会话数据，明确保留；清理失败用幂等全 ID 重试。embedding 配置补充独立 API key/static headers，宿主仍负责本地发现，模型/维度身份和事务性重建由 PAR `Sqlite_memory` 持有，旧宿主状态表只在成功迁移后删除；远端 embedding 使用与聊天分离的 `memory_embedding_consents`，回环地址本地放行。`fetch_url` 将 Eio 解析并校验后的具体地址传给每次 `Http_client.do_stream`，同时传入行、chunk、正文上限；workspace symlink 逃逸由 PAR 修复并经宿主回归覆盖。
+
+**原因**: PAR 0.22 已交付公共契约，宿主继续保留私有预算拦截、直接操作 SDK 向量表或自行做 HTTP/workspace 替代实现会形成第二套语义并掩盖上游缺陷。硬 `max_total_tokens` 是 PAR 当前 runtime 生命周期状态，不跨进程持久化；把它伪装成跨重启限额会让用户看到错误余额，因此继续与持久成本账本分开显示。独立 embedding 会把项目记忆文本发往另一端点，聊天 provider 的许可不能自动外推。Windows 的 PAR 内部 `Portable_process_pipe` 尚未作为公开宿主 API 导出，已报 [jcz2020/par#71](https://github.com/jcz2020/par/issues/71)；`notty-community 0.2.4` 也仍标记 `os != win32`，继续不生成 Windows 产物，不宣称 v1.0。
+
+**影响范围**: `dune-project`、`par_code.opam`、CI/release/release Dockerfile、`lib/par_code_{config,setup,memory,error,i18n,repl,session,fetch_url,ui,memory_ui}.*`、`bin/{main,cli_args}.ml`、相关单元/集成测试、README/CHANGES/AGENTS。SQLite 只继续使用宿主表 `par_code_session_cost` 与 checkpoints；SDK schema 不变，旧配置均可读取。不修改版本号、PAR 仓库或既有 release tag。
+
+**回退方式**: 依赖 pin 与 Linux builder 必须整体回退到可共同求解的 PAR/Eio/uring 组合；功能可按模块回退，新增配置字段均为可选且旧版本忽略。新 `par_code_session_cost`/checkpoint 删除仅作用于对应 session，回退不会破坏 SDK 数据；已由 PAR 重写的向量元数据若回退到旧宿主版本，会触发旧版本重新发现/重建。安全边界、未授权远端 embedding 和 Windows 门禁不得用静默放宽开关回退。

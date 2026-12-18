@@ -311,6 +311,51 @@ PY
   local rc=0
   par_cli memory consent maybe >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 0 ] || fail "invalid memory consent mode must fail"
+  par_cli config set embedding_base_url https://embed.example/v1 >/dev/null 2>&1
+  par_cli memory consent embedding | assert_contains 'keyword memory only'
+  par_cli memory consent embedding on | assert_contains 'restart par-code'
+  par_cli memory consent embedding | assert_contains 'allowed to create memory embeddings'
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+items = cfg.get("memory_embedding_consents", [])
+assert any(
+    x.get("provider") == "embedding"
+    and x.get("base") == "https://embed.example/v1"
+    and x.get("allow") is True
+    for x in items
+), items
+PY
+}
+
+test_hard_token_quota_enforced() {
+  command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed" >&2; exit 0; }
+  command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+  start_mock MOCK_USAGE_TOTAL=5000
+  write_mock_config
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["max_total_tokens"] = 5000
+open(p, "w").write(json.dumps(c))
+PY
+  safe_project
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send 'first turn'
+  tmux_wait_for 'MOCK_OK' 15
+  tmux_wait_for '\[turn\]' 15
+  tmux_send 'second turn'
+  tmux_wait_for 'Token quota|token 配额' 15
+  tmux_send '/cost'
+  tmux_wait_for 'Runtime total limit|本次运行总量上限' 8
+  tmux_assert_contains 'Last rejection|最后一次拒绝'
+  local chat_requests
+  chat_requests="$(grep -c '"path": "/v1/chat/completions"' "$MOCK_LOG" || true)"
+  [ "$chat_requests" = "1" ] || fail "hard quota allowed $chat_requests provider calls, expected 1"
+  tmux_kill
 }
 
 test_doom_warning_after_tool_rows() {
@@ -348,5 +393,6 @@ test_case "/reset clears session cost"                  test_reset_clears_sessio
 test_case "message order with reasoning and tools"      test_message_order_with_reasoning_and_tools
 test_case "memory consent toggle"                       test_memory_consent_toggle
 test_case "memory consent CLI"                          test_memory_consent_cli
+test_case "hard token quota is enforced"                test_hard_token_quota_enforced
 test_case "doom warning follows tool rows"             test_doom_warning_after_tool_rows
 run_tests "$@"

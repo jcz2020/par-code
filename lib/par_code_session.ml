@@ -35,8 +35,15 @@ let format_age ts =
   else if delta < 86400.0 then Printf.sprintf "%dh ago" (int_of_float (delta /. 3600.0))
   else Printf.sprintf "%dd ago" (int_of_float (delta /. 86400.0))
 
+let persistence_path () =
+  match Par_code_config.load () with
+  | None -> Par_code_config.db_path ()
+  | Some cfg ->
+    (match Par_code_config.to_persistence_config cfg with
+     | `Sqlite path -> path)
+
 let with_persistence f =
-  let path = Par_code_config.db_path () in
+  let path = persistence_path () in
   let retention = 30.0 *. 24.0 *. 60.0 *. 60.0 in
   match Sqlite_persistence.create ~retention_ttl:retention path with
   | Error e ->
@@ -397,4 +404,82 @@ let fork (source_id : string) : (string, string) result =
       | Error e ->
         Error (Printf.sprintf "save_conversation failed: %s"
           (Par_code_setup.error_to_string e)))
+
+let table_exists db name =
+  let stmt =
+    Sqlite3.prepare db
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+  in
+  Fun.protect
+    ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+    (fun () ->
+       ignore (Sqlite3.bind_text stmt 1 name);
+       Sqlite3.step stmt = Sqlite3.Rc.ROW)
+
+let delete_host_data (session_id : string) : (unit, string) result =
+  let path = persistence_path () in
+  if not (Sys.file_exists path) then Ok ()
+  else
+    let db = Sqlite3.db_open path in
+    let result =
+      try
+        ignore (Sqlite3.exec db "PRAGMA busy_timeout = 5000");
+        if Sqlite3.exec db "BEGIN IMMEDIATE" <> Sqlite3.Rc.OK then
+          Error (Sqlite3.errmsg db)
+        else
+          let delete_table table =
+            if not (table_exists db table) then Ok ()
+            else
+              let stmt =
+                Sqlite3.prepare db
+                  (Printf.sprintf
+                     "DELETE FROM %s WHERE session_id = ?" table)
+              in
+              Fun.protect
+                ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+                (fun () ->
+                   ignore (Sqlite3.bind_text stmt 1 session_id);
+                   match Sqlite3.step stmt with
+                   | Sqlite3.Rc.DONE -> Ok ()
+                   | rc ->
+                     Error
+                       (Printf.sprintf "%s: %s" table
+                          (Sqlite3.Rc.to_string rc)))
+          in
+          (match
+             delete_table "checkpoints",
+             delete_table "par_code_session_cost"
+           with
+           | Ok (), Ok () ->
+             if Sqlite3.exec db "COMMIT" = Sqlite3.Rc.OK then Ok ()
+             else begin
+               ignore (Sqlite3.exec db "ROLLBACK");
+               Error (Sqlite3.errmsg db)
+             end
+           | Error msg, _ | _, Error msg ->
+             ignore (Sqlite3.exec db "ROLLBACK");
+             Error msg)
+      with Sqlite3.Error msg ->
+        ignore (Sqlite3.exec db "ROLLBACK");
+        Error msg
+    in
+    ignore (Sqlite3.db_close db);
+    result
+
+let delete (session_id : string) :
+    (Types.session_delete_result * string option, string) result =
+  match
+    with_persistence (fun db ->
+        match Sqlite_persistence.delete_session db session_id with
+        | Ok result -> Ok result
+        | Error e ->
+          Error
+            (Printf.sprintf "delete_session failed: %s"
+               (Par_code_setup.error_to_string e)))
+  with
+  | Error _ as e -> e
+  | Ok result ->
+    (match delete_host_data session_id with
+     | Ok () -> Ok (result, None)
+     | Error msg -> Ok (result, Some msg))
 

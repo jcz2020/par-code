@@ -32,8 +32,10 @@ let with_temp_home f =
       rm_rf tmpdir)
     (fun () -> f ~tmpdir)
 
-let open_ok ?embedding_fn ?dimension () =
-  match Par_code_memory.open_db ?embedding_fn ?dimension () with
+let open_ok ?embedding_fn ?embedding_model ?dimension () =
+  match
+    Par_code_memory.open_db ?embedding_fn ?embedding_model ?dimension ()
+  with
   | Ok db -> db
   | Error (`Db_error msg) -> failf "open_db failed: %s" msg
 
@@ -179,9 +181,7 @@ let test_embedding_without_vec0_does_not_break_add () =
                 Alcotest.(check (option int)) "no vec table exposed" None
                   (Par_code_memory.vector_dimension db);
                 (match
-                   Par_code_memory.sync_embedding_index db
-                     ~embedding_fn:embed_fn ~base_url:"http://mock/v1"
-                     ~model:"mock-embed" ~dimension:3
+                   Par_code_memory.rebuild_embedding_index db
                  with
                  | Error (`Db_error _) -> ()
                  | Ok n ->
@@ -268,17 +268,11 @@ let test_vector_index_sync_and_rebuild () =
              ~content:"auth module has a race condition"
              ~summary:"auth race");
         Par_code_memory.close seed;
-        let db = open_ok ~embedding_fn:embed8 ~dimension:8 () in
+        let db =
+          open_ok ~embedding_fn:embed8 ~embedding_model:"embed-a" ~dimension:8 ()
+        in
         Alcotest.(check (option int)) "vec dimension 8" (Some 8)
           (Par_code_memory.vector_dimension db);
-        Alcotest.(check int) "no semantic hit before sync" 0
-          (List.length (recall_ok db ~project_id:"p" ~query:"认证"));
-        (match
-           Par_code_memory.sync_embedding_index db ~embedding_fn:embed8
-             ~base_url:"http://mock/v1" ~model:"embed-a" ~dimension:8
-         with
-         | Ok n -> Alcotest.(check int) "first sync embeds one row" 1 n
-         | Error (`Db_error msg) -> failf "first sync failed: %s" msg);
         let hits = recall_ok db ~project_id:"p" ~query:"认证" in
         Alcotest.(check bool) "semantic recall via vec0" true
           (List.exists
@@ -288,35 +282,30 @@ let test_vector_index_sync_and_rebuild () =
         let raw = Par_code_memory.raw_db db in
         Alcotest.(check int) "one vector row" 1
           (raw_int raw "SELECT count(*) FROM memory_entries_vec");
-        Alcotest.(check string) "state model recorded" "embed-a"
+        Alcotest.(check string) "PAR metadata model recorded" "embed-a"
           (raw_text raw
-             "SELECT model FROM par_code_embedding_state WHERE id = 1");
+             "SELECT value FROM memory_store_meta WHERE key = 'embedding_model'");
+        Par_code_memory.close db;
         calls := [];
-        (match
-           Par_code_memory.sync_embedding_index db ~embedding_fn:embed8
-             ~base_url:"http://mock/v1" ~model:"embed-b" ~dimension:8
-         with
-         | Ok n -> Alcotest.(check int) "model change re-embeds all" 1 n
-         | Error (`Db_error msg) -> failf "model switch sync failed: %s" msg);
+        let db =
+          open_ok ~embedding_fn:embed8 ~embedding_model:"embed-b" ~dimension:8 ()
+        in
+        let raw2 = Par_code_memory.raw_db db in
         Alcotest.(check int) "embedding called for new model" 1
           (List.length !calls);
-        Alcotest.(check string) "state model updated" "embed-b"
-          (raw_text raw
-             "SELECT model FROM par_code_embedding_state WHERE id = 1");
+        Alcotest.(check string) "PAR metadata model updated" "embed-b"
+          (raw_text raw2
+             "SELECT value FROM memory_store_meta WHERE key = 'embedding_model'");
         Par_code_memory.close db;
         let embed4 texts = Ok (List.map (vec_of 4) texts) in
-        let db4 = open_ok ~embedding_fn:embed4 ~dimension:4 () in
+        let db4 =
+          open_ok ~embedding_fn:embed4 ~embedding_model:"embed-b" ~dimension:4 ()
+        in
         Fun.protect
           ~finally:(fun () -> Par_code_memory.close db4)
           (fun () ->
              Alcotest.(check (option int)) "dimension switch rebuilds vec table" (Some 4)
                (Par_code_memory.vector_dimension db4);
-             (match
-                Par_code_memory.sync_embedding_index db4 ~embedding_fn:embed4
-                  ~base_url:"http://mock/v1" ~model:"embed-b" ~dimension:4
-              with
-              | Ok n -> Alcotest.(check int) "dimension change re-embeds" 1 n
-              | Error (`Db_error msg) -> failf "dimension switch sync failed: %s" msg);
              let hits4 = recall_ok db4 ~project_id:"p" ~query:"认证" in
              Alcotest.(check bool) "semantic recall after dimension switch" true
                (List.exists
@@ -326,9 +315,9 @@ let test_vector_index_sync_and_rebuild () =
              let raw4 = Par_code_memory.raw_db db4 in
              Alcotest.(check int) "one vector row after rebuild" 1
                (raw_int raw4 "SELECT count(*) FROM memory_entries_vec");
-             Alcotest.(check int) "state dimension updated" 4
-               (raw_int raw4
-                  "SELECT dimension FROM par_code_embedding_state WHERE id = 1"))))
+             Alcotest.(check string) "PAR metadata dimension updated" "4"
+               (raw_text raw4
+                  "SELECT value FROM memory_store_meta WHERE key = 'embedding_dimension'"))))
 
 let () =
   Alcotest.run "par_code_memory_eval"
