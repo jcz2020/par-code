@@ -82,7 +82,7 @@ RUN opam init --disable-sandboxing -y --bare --no-setup && \
 # Pin PAR to its release tag rather than a branch tip so repeated builds of one
 # par-code tag use the same SDK. Do not pin uring: Eio 1.7 needs >= 2.15.1.
 RUN eval $(opam env --switch=default) && \
-    opam pin add par https://github.com/jcz2020/par.git#v0.22.0-beta.20261218 -y; \
+    opam pin add par https://github.com/jcz2020/par.git#v0.23.0-beta.20261219 -y; \
     rc=$?; \
     if [ "$rc" -ne 0 ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
 

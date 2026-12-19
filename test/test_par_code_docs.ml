@@ -113,7 +113,7 @@ let count_substring hay needle =
   if needle = "" then 0 else loop 0 0
 
 let test_par_pin_consistency () =
-  let version = "0.22.0-beta.20261218" in
+  let version = "0.23.0-beta.20261219" in
   let versioned = "v" ^ version in
   let project = repo_file "dune-project" in
   Alcotest.(check bool) "dune-project floor" true

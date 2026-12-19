@@ -4529,3 +4529,31 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `dune-project`、`par_code.opam`、CI/release/release Dockerfile、`lib/par_code_{config,setup,memory,error,i18n,repl,session,fetch_url,ui,memory_ui}.*`、`bin/{main,cli_args}.ml`、相关单元/集成测试、README/CHANGES/AGENTS。SQLite 只继续使用宿主表 `par_code_session_cost` 与 checkpoints；SDK schema 不变，旧配置均可读取。不修改版本号、PAR 仓库或既有 release tag。
 
 **回退方式**: 依赖 pin 与 Linux builder 必须整体回退到可共同求解的 PAR/Eio/uring 组合；功能可按模块回退，新增配置字段均为可选且旧版本忽略。新 `par_code_session_cost`/checkpoint 删除仅作用于对应 session，回退不会破坏 SDK 数据；已由 PAR 重写的向量元数据若回退到旧宿主版本，会触发旧版本重新发现/重建。安全边界、未授权远端 embedding 和 Windows 门禁不得用静默放宽开关回退。
+
+## [2026-12-19] PAR 0.23 接入便携进程运输；Windows 门禁剩终端层
+
+**Tag**: PAR boundary / Process / Windows
+
+**变更前**: PAR 0.22 的 `Portable_process_pipe` 是内部模块。`Par_code_shell` 为 `!command` 维护自启动 `--par-internal-spawn-pgid` shim、`/proc/self/exe`/`PATH` 解析、私有 `Eio_unix.pipe` 和直接 `kill(-pid)`，仍无法编译或清理原生 Windows 进程树；Goal 验证固定调用 `/bin/sh`。PAR #71 已记录该公共宿主接口缺口。
+
+**变更后**: PAR #71 由 PR #72 关闭，`v0.23.0-beta.20261219` 发布 `Par.Process_transport`。本仓将 PAR pin 升到该 tag，`Par_code_shell.run_streaming` 直接使用 `create_pipes`、`spawn`、`await` 与 `terminate`，删除所有自启动/进程组 shim 和直接 Unix pipe/kill；`!command` 与 Goal 验证共享该路径，Goal 在 Windows 使用 `cmd.exe /d /s /c`、其他平台继续 `/bin/sh -c`。Windows 进程运输缺口解除，但 `notty-community` 仍标记 `os != win32`，`Par_code_screen`/composer 还依赖 `Notty_unix`、termios、Unix.select 与信号；Windows 继续不生成 artifact，不宣称 v1.0。
+
+**原因**: 匿名管道读写、取消所有权、POSIX 进程组与 Windows 进程树清理属于 PAR 公共运行时边界；宿主继续维护 shim 会复制语义并掩盖平台缺陷。终端输入/整帧渲染是宿主终端库职责，PAR 的 process transport 不解决 `Notty_unix` 不可用问题，因此不能把 #71 关闭误报成 Windows 已可用。
+
+**影响范围**: `dune-project`、`par_code.opam`、CI/release/Docker PAR pins、`lib/par_code_shell.ml`、`lib/par_code_goal_verify.ml|.mli`、文档和既有 shell/goal 回归。无配置或 SQLite schema 变化，不修改 PAR 仓库，不 bump par-code 版本号。
+
+**回退方式**: 依赖 pin 与 shell/goal 改动必须整体回退到可编译的 PAR 0.22 及其旧实现；只回退 PAR pin 会缺 `Process_transport`。回退后 POSIX 行为可恢复，但原生 Windows 进程树阻塞重新出现。
+
+## [2026-12-19] Windows 临时策略改为只支持 WSL2
+
+**Tag**: Decision / Platform / Windows
+
+**变更前**: 平台表把 Windows 标为未支持，并等待原生终端后端、Windows 路径层、DLL 打包与签名之后才讨论 Windows；这与用户当前希望覆盖 Windows 普通用户的目标不匹配，也使已经在 PAR 0.23 完成的 Linux 产物无法服务 Windows 用户。
+
+**变更后**: 临时将“支持 Windows”定义为在 WSL2 Linux 发行版中运行现有 Linux x86_64/arm64 artifact。README 给出在 WSL2 内运行 Linux `install.sh` 的步骤，并要求项目位于 WSL2 Linux 文件系统；不新增 native `par.exe`、PowerShell installer、Windows TUI 或 Windows release job。native Windows 的终端、路径、剪贴板、安装/升级与代码签名条件保留为未来恢复项，不能由 WSL 支持文案暗示已经完成。
+
+**原因**: WSL2 中的 par-code 是普通 Linux 进程，可以复用已测试的 Linux 终端、`/undo`、路径门禁、SQLite、升级和 `Par.Process_transport` 语义，避免维护第二套终端与权限实现。Native Windows 仍需 `notty-community` 之外的完整屏幕/输入后端及多项宿主移植，成本与风险不属于当前阶段。WSL interop 调用 `.exe` 会绕开 WSL 内路径、进程和撤销边界，故明确排除。
+
+**影响范围**: `README.md` 平台表与 WSL2 安装说明、`CHANGES.md`、`AGENTS.md`、`docs/v0.22.0-ACCEPTANCE-MATRIX.md`；不修改代码、PAR pin、版本号、release workflow 或已有 Linux/macOS artifact。
+
+**回退方式**: 删除本策略条目和 README 的 WSL2 支持声明即可回到“Windows 未支持、等待 native port”的口径；已有 Linux artifact 无需变化。未来启动 native Windows 时，重新以终端、路径、安装/升级、签名和原生 CI 为完整门禁，不能用 WSL2 验收替代。

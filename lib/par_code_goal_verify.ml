@@ -41,6 +41,12 @@ let run ~rt ~command ~timeout ~is_cancelled () =
     let result =
       try
         Eio.Switch.run @@ fun sw ->
+        let shell_argv =
+          if Sys.os_type = "Win32" then
+            [ "cmd.exe"; "/d"; "/s"; "/c"; command ]
+          else
+            [ "/bin/sh"; "-c"; command ]
+        in
         Par_code_shell.run_streaming ~sw
           ~process_mgr:(Eio.Stdenv.process_mgr env)
           ~cwd:(Eio.Stdenv.cwd env)
@@ -49,7 +55,7 @@ let run ~rt ~command ~timeout ~is_cancelled () =
           (* Keep one sentinel byte so a single-stream overflow is still visible
              to [cap_output] and gets the truncation marker. *)
           ~max_capture_bytes:(max_output_bytes + 1)
-          [ "/bin/sh"; "-c"; command ]
+          shell_argv
       with _exn -> None
     in
     if !timed_out then

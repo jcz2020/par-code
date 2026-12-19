@@ -77,7 +77,8 @@ par-code/
 - bash approval 三类：`ask` / `auto_project` / `always`；`ask` 下只有 inspection 命令且路径全部在项目内才自动放行，项目外/敏感/未解析、`find -exec/-delete`、`env`、shell `-c` 必问；`a` 只保存完整命令，历史通配 pattern 忽略；goal 活跃时 `ask` 自动升级 `auto_project`；持久化在 `.par/approvals.json`
 - v0.20.2 配置入口分层：默认只用 `par connect` / TUI `/connect`（预设列表、密钥不回显且不入历史、提供商 `/models` 列表选择默认模型、保存即激活）；`par config` 是短摘要+菜单，tuning 字段只在 `par config advanced`，`par config show --all` 才输出全量；`par config set` 保持脚本可用。旧配置无需迁移，`providers` 仍是权威。模型目录缓存在 `~/.par/models-cache.json`，交互启动由 detached child 后台刷新（`PAR_NO_MODEL_REFRESH=1` 关闭）。
 - 会话检索归 PAR SDK：`Runtime.search_conversation_history` + `Runtime.reindex_conversation_search`（消息按 `conversation_messages` 行存储，索引在保存事务里维护）；宿主侧不要再建 `conversations` 上的 FTS 或自己注册 `search_history` 工具
-- PAR SDK 依赖 `0.22.0-beta.20261218`；tag 固定在 `dune-project` 地板、`ci.yml`、`release.yml` 每个 macOS pin、`docker/linux-bundle.Dockerfile`，`install.sh` / `build-macos.sh` 从 dune-project 解析；Eio ≥ 1.7，Linux release 用 digest 固定的 `manylinux_2_28` x86_64/aarch64 镜像保留 glibc 2.28
+- PAR SDK 依赖 `0.23.0-beta.20261219`；tag 固定在 `dune-project` 地板、`ci.yml`、`release.yml` 每个 macOS pin、`docker/linux-bundle.Dockerfile`，`install.sh` / `build-macos.sh` 从 dune-project 解析；Eio ≥ 1.7，Linux release 用 digest 固定的 `manylinux_2_28` x86_64/aarch64 镜像保留 glibc 2.28；宿主子进程统一用 `Par.Process_transport`，不自建 Windows/POSIX 进程树 shim
+- Windows 临时支持策略：只支持 WSL2 内运行现有 Linux artifact，项目放在 WSL2 Linux 文件系统；不构建 native `par.exe`，不支持 PowerShell-hosted TUI、`C:\` workspace、Windows 剪贴板或经 WSL interop 调用 Windows 工具。native Windows 仍可另行评估，但不得由 WSL 支持文案暗示已完成
 - 缩进：OCaml 2 空格、dune 1 空格（`.editorconfig`）
 - 历史记录 append-only：`CHANGES.md` 记"做了什么"、`DECISIONS.md` 记"为什么"，条目只追加不改写
 
@@ -95,7 +96,7 @@ par-code/
 2. **版本号不可自动 bump**：`dune-project` 的 `(version …)` 只在用户明确说"发布"时改；同步改 `test/test_par_code.ml:2` 断言；commit `dune build` 重新生成的 `par_code.opam`。
 3. **FTS5 必须从 amalgamation 编译**（`-DSQLITE_ENABLE_FTS5`），OS 包 sqlite3 不进 release binary。版本锁 `scripts/sqlite-amalgamation.version`（Linux Dockerfile 与 macOS 脚本共用同一版本号）；Dockerfile 提取版本只用 `grep -E '^[0-9]+'`，绝不用 `cat | tr -d`（注释行会被拼进去）。
 4. **并行 agent 禁止 git 写操作**（`stash` / `checkout -- .` / `revert` / `reset` / `clean`）；build 失败只修自己的文件，不动别人的；隔离验证用 `dune build` 的 `_build/`。违反会互相覆盖丢工作（v0.3.1 Wave 1 踩过）。
-5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project` 的 `(par (>= 0.22.0-beta.20261218))`；硬编码在 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 每个 macOS pin 和 `scripts/docker/linux-bundle.Dockerfile`，并由 `test_par_code_docs` 校验。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）。
+5. **PAR SDK 钉 tag，不钉分支 tip**：地板写在 `dune-project` 的 `(par (>= 0.23.0-beta.20261219))`；硬编码在 `.github/workflows/ci.yml`、`.github/workflows/release.yml` 每个 macOS pin 和 `scripts/docker/linux-bundle.Dockerfile`，并由 `test_par_code_docs` 校验。`scripts/install.sh` 与 `scripts/build-macos.sh` 从 dune-project 读取同一版本再 pin（各自写死的那份曾与源码脱节，报成 opam 的“no matching version”）。
 6. **披露规则**：committed 产物不得出现外部项目 / 公司名。
 7. `lib/par_code_version.ml` 由 dune 生成（gitignored），不可手编。
 8. **embedding 绝不阻断启动**：`embedding_model` 未配置或创建失败必须降级为关键词检索（`disabled_embedding_service`），不能 exit；空 key 的 OpenAI 兼容本地端点必须能聊天（Custom transport，无空 Bearer），Ollama 占位 key 保持。

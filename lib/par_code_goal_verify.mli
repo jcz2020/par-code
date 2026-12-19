@@ -13,6 +13,6 @@ val run :
   is_cancelled:(unit -> bool) ->
   unit ->
   outcome
-(** Run [command] through [/bin/sh -c] with a bounded captured output
+(** Run [command] through the platform shell with a bounded captured output
     (32 KiB), cancellation polling, and a wall-clock timeout. The caller
     owns user approval and rendering. *)

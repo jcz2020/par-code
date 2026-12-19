@@ -1,5 +1,35 @@
 # CHANGES
 
+## Unreleased — WSL-only Windows support
+
+- **Windows scope**: temporary Windows support now means running the existing
+  Linux build inside WSL2. README documents installation and requires projects
+  to live in the WSL2 filesystem. This does not add a native Windows artifact
+  or a PowerShell installer.
+- **Explicit exclusions**: native `par.exe`, PowerShell-hosted TUI, `C:\`
+  workspaces, Windows clipboard integration, and Windows tools launched
+  through WSL interop are not covered. Native Windows remains deferred rather
+  than being disabled by the unavailable `notty-community` package.
+- **No runtime shim needed**: par-code runs as a Linux process inside WSL2, so
+  its existing Linux terminal, snapshots, paths, upgrade path and
+  `Par.Process_transport` behavior remain the supported implementation.
+
+## Unreleased — PAR 0.23 portable process transport
+
+- **PAR 0.23 baseline**: pin moves to `v0.23.0-beta.20261219`, which publishes
+  `Par.Process_transport` with portable anonymous pipes, argv spawning,
+  cancellation ownership, timeout handling, and POSIX process-group/Windows
+  process-tree cleanup.
+- **Portable shell and Goal processes**: `!command`, streaming shell output,
+  and Goal verification now use `Par.Process_transport` directly. The host's
+  self-reexec `setsid` shim, `/proc/self/exe` executable discovery, private
+  `Eio_unix.pipe` wiring, and direct `kill(-pid)` cleanup are removed.
+  Cancellation and timeout now delegate process-tree cleanup to PAR.
+- **Native Windows gate remains honest**: native `notty-community` support is
+  still unavailable and the screen/composer code depends on its Unix backend.
+  The separate WSL-only strategy is recorded above; no native artifact or
+  native-Windows claim is added.
+
 ## Unreleased — PAR 0.22 capability adoption
 
 - **PAR 0.22 baseline**: OCaml pin moves to `v0.22.0-beta.20261218`, adding

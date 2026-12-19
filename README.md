@@ -347,11 +347,32 @@ Release archives ship a `checksums.txt`.
 | Linux arm64 (aarch64) | ✅ Pre-built binary | Raspberry Pi 4/5, AWS Graviton |
 | macOS arm64 (Apple Silicon) | ✅ Pre-built binary | Native |
 | macOS x86_64 (Intel) | ✅ Pre-built binary | Native x64 runner; `darwin-x64` zip and checksum |
-| Windows x86_64 | ❌ Not yet | PAR's internal native process layer is available; a public host pipe transport is tracked in [jcz2020/par#71](https://github.com/jcz2020/par/issues/71) and par-code still needs a Windows-capable terminal backend |
+| Windows x86_64 via WSL2 | ✅ Supported | Run the existing Linux build inside a WSL2 distribution; native Windows `.exe`, `C:\` workspaces and PowerShell-hosted TUI are not supported |
 | Alpine / musl | ❌ Not yet | Static musl build is a stretch goal |
 
 Binaries bundle SQLite (FTS5, vector extension) and GMP, so they run without
 system SQLite or OCaml/opam installed.
+
+### Windows via WSL2
+
+Windows support is temporarily defined as running par-code inside WSL2, not
+as a native Windows port:
+
+1. Install or start a supported WSL2 Linux distribution.
+2. Open that distribution's shell and install par-code with the normal Linux
+   command:
+
+   ```sh
+   curl -fsSL https://github.com/jcz2020/par-code/releases/latest/download/install.sh | bash
+   ```
+
+3. Keep projects under the WSL2 Linux filesystem, for example
+   `~/projects/<name>`, and invoke `par` from inside the distribution.
+
+Native `par.exe`, PowerShell-hosted TUI, Windows drive-letter workspaces, and
+Windows tools invoked through WSL interop are outside this support statement.
+WSL2 support uses the existing Linux x86_64/arm64 artifact; there is no
+separate Windows download.
 
 ### From source
 

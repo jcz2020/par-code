@@ -72,7 +72,7 @@ jobs:
 
       - name: Pin PAR SDK
         run: |
-          opam pin add par https://github.com/jcz2020/par.git#v0.22.0-beta.20261218 -y || rc=$?
+          opam pin add par https://github.com/jcz2020/par.git#v0.23.0-beta.20261219 -y || rc=$?
           if [ -n "${rc:-}" ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
 
       - name: Install dependencies
@@ -207,7 +207,7 @@ jobs:
       # a fixed SDK version, not whatever upstream's branch tip is at build time.
       - name: Pin PAR SDK
         run: |
-          opam pin add par https://github.com/jcz2020/par.git#v0.22.0-beta.20261218 -y || rc=$?
+          opam pin add par https://github.com/jcz2020/par.git#v0.23.0-beta.20261219 -y || rc=$?
           if [ -n "${rc:-}" ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
 
       - name: Build + bundle + package
@@ -273,7 +273,7 @@ jobs:
 
       - name: Pin PAR SDK
         run: |
-          opam pin add par https://github.com/jcz2020/par.git#v0.22.0-beta.20261218 -y || rc=$?
+          opam pin add par https://github.com/jcz2020/par.git#v0.23.0-beta.20261219 -y || rc=$?
           if [ -n "${rc:-}" ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
 
       - name: Build + bundle + package
