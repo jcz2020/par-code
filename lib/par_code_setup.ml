@@ -569,7 +569,8 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            Par_code_embedding.discover
              ~net:(net :> [ `Generic ] Eio.Net.ty Eio.Net.t)
              ~embedding_base_url:cfg.Par_code_config.embedding_base_url
-             ~active_profile:(Some active_profile) ()
+             ~active_profile:(Some active_profile)
+             ~allow_candidate:(Par_code_config.embedding_memory_allowed cfg) ()
          with
          | Found src ->
            (match

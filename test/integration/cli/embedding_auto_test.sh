@@ -308,6 +308,65 @@ print(db.execute("select count(*) from memory_entries_vec").fetchone()[0])
 PY
 }
 
+test_remote_ollama_host_consent_boundary() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  local remote_ip
+  remote_ip="$(python3 - <<'PY'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+try:
+    s.connect(("1.1.1.1", 80))
+    print(s.getsockname()[0])
+except Exception:
+    print("")
+finally:
+    s.close()
+PY
+)"
+  if [ -z "$remote_ip" ] || case "$remote_ip" in 127.*) true;; *) false;; esac; then
+    echo "SKIP: no non-loopback IPv4 available"
+    return 0
+  fi
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT"
+  start_mock remote_embed "MOCK_BIND=0.0.0.0" "MOCK_EMBED_DIM=8" \
+    "MOCK_EMBED_MODEL=remote-embed"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  export OLLAMA_HOST="${remote_ip}:${embed_port}"
+  write_local_config "$chat_port"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "remote unconsented" 2>&1)" \
+    || fail "par ask failed before consent: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  if [ -s "$embed_log" ]; then
+    fail "unconsented remote OLLAMA_HOST was probed: $(cat "$embed_log")"
+  fi
+  par_cli memory consent embedding 2>&1 | assert_contains "${remote_ip}:${embed_port}"
+  par_cli memory consent embedding 2>&1 | assert_contains 'keyword memory only'
+  par_cli memory consent embedding on 2>&1 | assert_contains 'restart par-code'
+  python3 - "$HOME/.par/config.json" "$remote_ip" "$embed_port" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+want = "http://%s:%s/v1" % (sys.argv[2], sys.argv[3])
+items = cfg.get("memory_embedding_consents", [])
+assert any(x.get("base") == want and x.get("allow") is True for x in items), (want, items)
+PY
+  out="$(par_cli ask "remote consented" 2>&1)" \
+    || fail "par ask failed after consent: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$embed_log" | assert_contains '"path": "/v1/embeddings"'
+  cat "$embed_log" | assert_contains '"model": "remote-embed"'
+  cat "$embed_log" | assert_contains 'auth module has a race condition'
+  if vec_extension_ready; then
+    embedding_state | assert_contains 'remote-embed 8'
+  fi
+}
+
 test_case "auto-detect active local base" test_auto_detects_active_local_base
 test_case "auto-detect explicit embedding_base_url" test_embedding_base_url_discovery
 test_case "auto-detect can be disabled" test_auto_detect_can_be_disabled
@@ -316,4 +375,5 @@ test_case "no local source falls back to FTS" test_no_local_source_falls_back_to
 test_case "explicit embedding key and headers" test_explicit_embedding_credentials
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
 test_case "explicit model infers dimension" test_explicit_model_without_dimension_infers
+test_case "remote OLLAMA_HOST consent boundary" test_remote_ollama_host_consent_boundary
 run_tests "$@"

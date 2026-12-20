@@ -384,6 +384,58 @@ assert tool < warning < done, (tool, warning, done, text)
 PY
 }
 
+test_distill_respects_memory_consent() {
+  command -v python3 >/dev/null 2>&1 || { echo "SKIP: python3 not installed" >&2; exit 0; }
+  command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not installed" >&2; exit 0; }
+  setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+  start_mock "MOCK_DISTILL=1"
+  write_mock_config
+  safe_project
+  par_cli memory add --kind gotcha --summary "distill consent sentinel" \
+    --content "distill memory marker" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  par_cli memory consent off >/dev/null 2>&1 || fail "consent off failed"
+  : > "$MOCK_LOG"
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send '/distill turn the audit into a skill'
+  tmux_wait_for 'Write this skill' 20
+  tmux_kill
+  python3 - "$MOCK_LOG" <<'PY'
+import json, sys
+entries = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+reqs = [json.dumps(e.get("body"), ensure_ascii=False) for e in entries
+        if e.get("path", "").endswith("/chat/completions")]
+targets = [r for r in reqs if "turn the audit" in r or "skill distiller" in r.lower()]
+assert targets, [r[:300] for r in reqs]
+joined = "\n".join(targets)
+pos = joined.find("Project memory index")
+assert pos < 0, joined[max(0, pos - 80):pos + 80]
+pos = joined.find("distill consent sentinel")
+assert pos < 0, joined[max(0, pos - 80):pos + 80]
+PY
+  par_cli memory consent on >/dev/null 2>&1 || fail "consent on failed"
+  : > "$MOCK_LOG"
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send '/distill turn the audit into a skill'
+  tmux_wait_for 'Write this skill' 20
+  tmux_kill
+  python3 - "$MOCK_LOG" <<'PY'
+import json, sys
+entries = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+reqs = [json.dumps(e.get("body"), ensure_ascii=False) for e in entries
+        if e.get("path", "").endswith("/chat/completions")]
+targets = [r for r in reqs if "turn the audit" in r or "skill distiller" in r.lower()]
+assert targets, [r[:300] for r in reqs]
+joined = "\n".join(targets)
+pos = joined.find("Project memory index")
+assert pos >= 0, joined[:200]
+pos = joined.find("distill consent sentinel")
+assert pos >= 0, joined[max(0, pos - 80):pos + 80]
+PY
+}
+
 test_case "workspace root is rejected"                  test_workspace_is_required_and_safe
 test_case "piped stdin uses single-shot"               test_piped_stdin_is_single_shot
 test_case "invalid image is rejected"                  test_invalid_image_is_rejected
@@ -395,4 +447,5 @@ test_case "memory consent toggle"                       test_memory_consent_togg
 test_case "memory consent CLI"                          test_memory_consent_cli
 test_case "hard token quota is enforced"                test_hard_token_quota_enforced
 test_case "doom warning follows tool rows"             test_doom_warning_after_tool_rows
+test_case "/distill respects memory consent"           test_distill_respects_memory_consent
 run_tests "$@"

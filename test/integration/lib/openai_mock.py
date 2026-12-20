@@ -19,6 +19,8 @@ LOCK = threading.Lock()
 EMBED_MODEL = os.environ.get("MOCK_EMBED_MODEL", "mock-embed")
 EMBED_DIM = int(os.environ.get("MOCK_EMBED_DIM", "8"))
 CHAT_ONLY = os.environ.get("MOCK_CHAT_ONLY", "") in ("1", "true", "yes")
+MOCK_BIND = os.environ.get("MOCK_BIND", "127.0.0.1")
+MOCK_DISTILL = os.environ.get("MOCK_DISTILL", "") in ("1", "true", "yes")
 MOCK_TOOL_PATH = os.environ.get("MOCK_TOOL_PATH", "")
 MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
 MOCK_MEMORY_TOOL = os.environ.get("MOCK_MEMORY_TOOL", "") in ("1", "true", "yes")
@@ -168,6 +170,13 @@ class Handler(BaseHTTPRequestHandler):
                 "files_changed": ["compact_sentinel.txt"],
                 "interfaces": ["compact_interface_sentinel"],
                 "open_threads": ["compact_thread_sentinel"],
+            })
+        elif MOCK_DISTILL and "skill distiller" in system_text:
+            text = json.dumps({
+                "id": "mock-distilled-skill",
+                "name": "Mock distilled skill",
+                "description": "Mock proposal for consent tests",
+                "body": "1. Inspect the project.\n2. Run the checks.",
             })
         has_tool_result = any(
             m.get("role") in ("tool", "function") for m in messages
@@ -326,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ThreadingHTTPServer((MOCK_BIND, 0), Handler)
     with open(PORT_FILE, "w", encoding="utf-8") as f:
         f.write(str(server.server_address[1]))
         f.flush()

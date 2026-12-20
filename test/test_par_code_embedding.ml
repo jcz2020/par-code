@@ -144,6 +144,68 @@ let test_parse_dimension () =
   Alcotest.(check (option int)) "malformed" None
     (ok {|{"error":"nope"}|})
 
+let test_consent_filter_and_endpoint () =
+  let cands =
+    Par_code_embedding.candidates
+      ~embedding_base_url:"https://embed.example/v1"
+      ~ollama_host:"192.168.1.9:11434" ()
+  in
+  let seen = ref [] in
+  let allowed =
+    Par_code_embedding.filter_candidates
+      ~allow_candidate:(fun url ->
+        seen := url :: !seen;
+        not (string_contains url "192.168.1.9"))
+      cands
+  in
+  Alcotest.(check bool) "remote candidate filtered out" false
+    (List.exists
+       (fun (c : Par_code_embedding.candidate) ->
+          string_contains c.base_url "192.168.1.9")
+       allowed);
+  Alcotest.(check bool) "explicit base remains" true
+    (List.exists
+       (fun (c : Par_code_embedding.candidate) ->
+          string_contains c.base_url "embed.example")
+       allowed);
+  Alcotest.(check bool) "filter consulted every candidate" true
+    (List.exists (fun u -> string_contains u "192.168.1.9") !seen);
+  let no_env = function _ -> None in
+  let cfg_with_base =
+    { Par_code_config.default with
+      embedding_base_url = Some "https://embed.example/v1" }
+  in
+  Alcotest.(check (option string)) "explicit base wins for consent"
+    (Some "https://embed.example/v1")
+    (Par_code_embedding.consent_endpoint
+       ~getenv:(function
+         | "OLLAMA_HOST" -> Some "192.168.1.9:11434"
+         | _ -> None)
+       cfg_with_base);
+  let cfg_no_base =
+    { Par_code_config.default with embedding_base_url = None }
+  in
+  Alcotest.(check (option string)) "OLLAMA_HOST is the consent endpoint"
+    (Some "http://192.168.1.9:11434/v1")
+    (Par_code_embedding.consent_endpoint
+       ~getenv:(function
+         | "OLLAMA_HOST" -> Some "192.168.1.9:11434"
+         | _ -> None)
+       cfg_no_base);
+  let allowed_cfg =
+    Par_code_config.set_embedding_memory_consent cfg_no_base
+      "http://192.168.1.9:11434/v1" true
+  in
+  Alcotest.(check bool) "consent authorizes exact OLLAMA_HOST endpoint" true
+    (Par_code_config.embedding_memory_allowed allowed_cfg
+       "http://192.168.1.9:11434/v1");
+  Alcotest.(check bool) "other endpoint stays refused" false
+    (Par_code_config.embedding_memory_allowed allowed_cfg
+       "http://192.168.1.9:11435/v1");
+  Alcotest.(check (option string)) "falls back to active endpoint"
+    (Par_code_config.embedding_endpoint cfg_no_base)
+    (Par_code_embedding.consent_endpoint ~getenv:no_env cfg_no_base)
+
 let test_auto_disable_and_status () =
   let env kv = function
     | "PAR_EMBEDDING_AUTO_DETECT" -> List.assoc_opt "PAR_EMBEDDING_AUTO_DETECT" kv
@@ -221,6 +283,8 @@ let () =
         Alcotest.test_case "model probe ranking" `Quick test_models_to_probe;
         Alcotest.test_case "embedding dimension parsing" `Quick
           test_parse_dimension;
+        Alcotest.test_case "consent filter and endpoint" `Quick
+          test_consent_filter_and_endpoint;
         Alcotest.test_case "auto disable and status format" `Quick
           test_auto_disable_and_status;
       ] ]

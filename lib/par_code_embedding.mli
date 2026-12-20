@@ -45,6 +45,19 @@ val is_loopback_url : string -> bool
 val normalize_openai_base : string -> string
 val ollama_host_base : string -> string option
 
+val consent_endpoint :
+  ?getenv:(string -> string option) ->
+  Par_code_config.config ->
+  string option
+(** Endpoint the memory-embedding consent commands act on: explicit
+    [embedding_base_url], otherwise a configured [OLLAMA_HOST], otherwise the
+    active provider's embedding endpoint. *)
+
+val filter_candidates :
+  allow_candidate:(string -> bool) -> candidate list -> candidate list
+(** Apply the consent boundary before any HTTP probe; rejected candidates are
+    dropped without touching them. *)
+
 val candidates :
   ?embedding_base_url:string ->
   ?active_profile:Par_code_providers.profile ->
@@ -77,6 +90,7 @@ val discover :
   net:[ `Generic ] Eio.Net.ty Eio.Net.t ->
   embedding_base_url:string option ->
   active_profile:Par_code_providers.profile option ->
+  allow_candidate:(string -> bool) ->
   unit ->
   discovery_result
 (** Probe local candidates and confirm a model by POSTing a tiny embedding

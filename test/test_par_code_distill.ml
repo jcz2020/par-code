@@ -188,6 +188,20 @@ let test_write_existing_backup () =
          Alcotest.(check bool) "backup has old body" true
            (contains (read_file b) "step 1")))
 
+let test_memory_index_consent_gate () =
+  let allowed =
+    Par_code_distill.memory_index_section ~memory_allowed:true
+      "- secret project memory"
+  in
+  Alcotest.(check bool) "allowed keeps section and content" true
+    (contains allowed "## Project memory index"
+     && contains allowed "secret project memory");
+  let denied =
+    Par_code_distill.memory_index_section ~memory_allowed:false
+      "- secret project memory"
+  in
+  Alcotest.(check string) "denied emits neither heading nor body" "" denied
+
 let () =
   Alcotest.run "par_code_distill"
     [ "parse", [
@@ -200,6 +214,8 @@ let () =
         Alcotest.test_case "proposal rules" `Quick test_validate;
         Alcotest.test_case "parse args" `Quick test_parse_args;
         Alcotest.test_case "pinned id" `Quick test_pin_target_id;
+        Alcotest.test_case "memory index consent gate" `Quick
+          test_memory_index_consent_gate;
       ];
       "write", [
         Alcotest.test_case "write and read" `Quick test_write_and_read;

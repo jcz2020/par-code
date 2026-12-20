@@ -451,7 +451,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         Par_code_ui.render_error ui
           (Par_code_i18n.t "memory.consent.no_provider")
       | Some cfg ->
-        (match Par_code_config.embedding_endpoint cfg with
+        (match Par_code_embedding.consent_endpoint cfg with
          | None ->
            Par_code_ui.render_notice ui
              (Par_code_i18n.t "memory.embedding_consent.none")
@@ -3911,8 +3911,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 Par.Cancellation.create_token (Par.Runtime.cancellation_root rt)
               in
               with_progress ~handle_keys:false (fun () ->
-                Par_code_distill.run ~rt ~ui ~mem_db ~conv:!conv ~args:rest
-                  ~cancellation_token:tok
+                Par_code_distill.run ~rt ~ui ~mem_db
+                  ~memory_allowed:
+                    (Par_code_config.memory_allowed_for_active
+                       (current_config ()))
+                  ~conv:!conv ~args:rest ~cancellation_token:tok
                   ~on_invoke:(fun active ->
                     if active then begin
                       cancel_pending := false;

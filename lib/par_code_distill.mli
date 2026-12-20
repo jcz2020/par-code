@@ -59,10 +59,16 @@ val pin_target_id : string option -> proposal -> proposal
     [/distill --id foo --force] rewrites [foo] instead of hoping the model
     picks it. *)
 
+val memory_index_section : memory_allowed:bool -> string -> string
+(** Empty when project-memory sharing is not allowed; otherwise the
+    [## Project memory index] section. Keeps the consent gate pure and
+    testable. *)
+
 val run :
   rt:Par.Runtime.runtime ->
   ui:Par_code_ui.backend ->
   mem_db:Par_code_memory.t option ->
+  memory_allowed:bool ->
   conv:Par.Types.conversation option ->
   ?cancellation_token:Par.Types.cancellation_token ->
   ?on_invoke:(bool -> unit) ->

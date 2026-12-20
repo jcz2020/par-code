@@ -165,6 +165,23 @@ let kind_of_url url =
   | Some 1234 -> Lm_studio
   | _ -> Openai_compatible
 
+let consent_endpoint ?(getenv = Sys.getenv_opt)
+    (cfg : Par_code_config.config) : string option =
+  match cfg.Par_code_config.embedding_base_url with
+  | Some base when String.trim base <> "" -> Some (String.trim base)
+  | _ ->
+    let from_ollama =
+      match getenv "OLLAMA_HOST" with
+      | Some host when String.trim host <> "" -> ollama_host_base host
+      | _ -> None
+    in
+    (match from_ollama with
+     | Some base -> Some base
+     | None -> Par_code_config.embedding_endpoint cfg)
+
+let filter_candidates ~(allow_candidate : string -> bool) cands : candidate list =
+  List.filter (fun (c : candidate) -> allow_candidate c.base_url) cands
+
 let candidates ?embedding_base_url ?active_profile ?ollama_host () =
   let seen = Hashtbl.create 8 in
   let acc = ref [] in
@@ -422,7 +439,8 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
   loop try_models
 
 let discover ?(getenv = Sys.getenv_opt) ?(timeout_get = 0.35)
-    ?(timeout_embed = 0.8) ~net ~embedding_base_url ~active_profile () =
+    ?(timeout_embed = 0.8) ~net ~embedding_base_url ~active_profile
+    ~allow_candidate () =
   if not (auto_detect_enabled ~getenv ()) then Disabled
   else
     let ollama_host =
@@ -432,6 +450,7 @@ let discover ?(getenv = Sys.getenv_opt) ?(timeout_get = 0.35)
     in
     let cands =
       candidates ?embedding_base_url ?active_profile ?ollama_host ()
+      |> filter_candidates ~allow_candidate
     in
     let rec loop = function
       | [] -> Not_found

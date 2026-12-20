@@ -216,20 +216,26 @@ let write_skill ~base_dir ~(force : bool) (p : proposal) :
       Error (Printf.sprintf "%s: %s%s" fn (Unix.error_message e)
                (if arg = "" then "" else " (" ^ arg ^ ")"))
 
+let memory_index_section ~(memory_allowed : bool) (memory_index : string) =
+  if not memory_allowed then ""
+  else Printf.sprintf "\n\n## Project memory index\n%s" memory_index
+
 let build_context ~(rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
-    ~(conv : Types.conversation option) ~(target_id : string option)
-    (request : string) =
+    ~(memory_allowed : bool) ~(conv : Types.conversation option)
+    ~(target_id : string option) (request : string) =
   let transcript =
     match conv with
     | Some c -> last_n (Par_code_extractor.serialize_transcript c) 8000
     | None -> ""
   in
   let memory_index =
-    match mem_db with
-    | Some t ->
-      let pid = Par_code_memory.resolve_project_id () in
-      last_n (Par_code_memory.render_index t ~project_id:pid) 4000
-    | None -> ""
+    if not memory_allowed then ""
+    else
+      match mem_db with
+      | Some t ->
+        let pid = Par_code_memory.resolve_project_id () in
+        last_n (Par_code_memory.render_index t ~project_id:pid) 4000
+      | None -> ""
   in
   let existing =
     Runtime.list_skills rt
@@ -246,8 +252,10 @@ let build_context ~(rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
          overwrites it." id
   in
   Printf.sprintf
-    "## Request\n%s%s\n\n## Recent session\n%s\n\n## Project memory index\n%s\n\n## Existing skill ids\n%s"
-    request target transcript memory_index existing
+    "## Request\n%s%s\n\n## Recent session\n%s%s\n\n## Existing skill ids\n%s"
+    request target transcript
+    (memory_index_section ~memory_allowed memory_index)
+    existing
 
 let confirm_and_write ~(rt : Runtime.runtime) ~(ui : Par_code_ui.backend)
     (parsed : args) (proposal : proposal) =
@@ -301,7 +309,8 @@ let confirm_and_write ~(rt : Runtime.runtime) ~(ui : Par_code_ui.backend)
     Par_code_ui.render_notice ui "[distill] cancelled"
 
 let run ~(rt : Runtime.runtime) ~(ui : Par_code_ui.backend)
-    ~(mem_db : Par_code_memory.t option) ~(conv : Types.conversation option)
+    ~(mem_db : Par_code_memory.t option) ~(memory_allowed : bool)
+    ~(conv : Types.conversation option)
     ?cancellation_token ?(on_invoke = fun _ -> ()) ~(args : string) () : unit =
   match parse_args args with
   | Error msg -> Par_code_ui.render_warning ui msg
@@ -311,7 +320,8 @@ let run ~(rt : Runtime.runtime) ~(ui : Par_code_ui.backend)
     let proceed () =
       Par_code_ui.render_notice ui "[distilling...]";
       let message =
-        build_context ~rt ~mem_db ~conv ~target_id:parsed.target_id parsed.request
+        build_context ~rt ~mem_db ~memory_allowed ~conv
+          ~target_id:parsed.target_id parsed.request
       in
       let result =
         on_invoke true;

@@ -1208,6 +1208,25 @@ let test_embedding_config_and_consent () =
     (embedding_memory_allowed allowed "https://other.example.com/v1");
   Alcotest.(check bool) "loopback remains local-allowed" true
     (embedding_memory_allowed allowed "http://127.0.0.1:11434/v1");
+  let getenv = function
+    | "OLLAMA_HOST" -> Some "192.168.1.9:11434"
+    | _ -> None
+  in
+  let cfg_no_base = { default with embedding_base_url = None } in
+  let ollama_endpoint =
+    Par_code_embedding.consent_endpoint ~getenv cfg_no_base
+  in
+  Alcotest.(check (option string)) "OLLAMA_HOST consent endpoint"
+    (Some "http://192.168.1.9:11434/v1") ollama_endpoint;
+  let ollama_allowed =
+    match ollama_endpoint with
+    | Some ep -> set_embedding_memory_consent cfg_no_base ep true
+    | None -> cfg_no_base
+  in
+  Alcotest.(check bool) "OLLAMA_HOST consent authorizes exact endpoint" true
+    (embedding_memory_allowed ollama_allowed "http://192.168.1.9:11434/v1");
+  Alcotest.(check bool) "other OLLAMA_HOST port stays refused" false
+    (embedding_memory_allowed ollama_allowed "http://192.168.1.9:11435/v1");
   match of_json (to_json allowed) with
   | Error msg -> Alcotest.failf "embedding config roundtrip failed: %s" msg
   | Ok loaded ->

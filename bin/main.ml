@@ -867,7 +867,7 @@ let cmd_memory_consent modes =
     in
     (match modes with
      | "embedding" :: rest ->
-       (match Par_code_config.embedding_endpoint cfg with
+       (match Par_code_embedding.consent_endpoint cfg with
         | None ->
           Par_code_ui.render_notice ui
             (Par_code_i18n.t "memory.embedding_consent.none")
