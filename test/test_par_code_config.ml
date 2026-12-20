@@ -355,6 +355,35 @@ let test_update_embedding_dimension () =
     Alcotest.(check (option int)) "empty clears to auto" None
       r3.embedding_dimension)
 
+let test_update_embedding_headers () =
+  setup_test_home (fun _ ->
+    let r =
+      update_field ~field:"embedding_headers"
+        ~value:{|{"X-Test":"value","X-Other":"v2"}|}
+    in
+    Alcotest.(check (list (pair string string))) "headers parsed in order"
+      [ ("X-Test", "value"); ("X-Other", "v2") ] r.embedding_headers;
+    let r2 = update_field ~field:"embedding_headers" ~value:"none" in
+    Alcotest.(check (list (pair string string))) "none clears headers" []
+      r2.embedding_headers;
+    let r3 = update_field ~field:"embedding_headers" ~value:"" in
+    Alcotest.(check (list (pair string string))) "empty clears headers" []
+      r3.embedding_headers)
+
+let test_show_masks_embedding_secrets () =
+  let cfg =
+    { default with
+      embedding_api_key = "embed-secret";
+      embedding_headers = [ ("X-Secret", "header-secret") ] }
+  in
+  let out = capture_stdout (fun () -> show cfg) in
+  Alcotest.(check bool) "header names are shown" true
+    (string_contains out "X-Secret");
+  Alcotest.(check bool) "header value is hidden" false
+    (string_contains out "header-secret");
+  Alcotest.(check bool) "embedding key is hidden" false
+    (string_contains out "embed-secret")
+
 let test_embedding_dimension_auto_defaults_and_json () =
   let cfg = default in
   Alcotest.(check (option int)) "default dimension is auto" None
@@ -578,6 +607,7 @@ let test_unknown_field_lists_all () =
         "checkpoint_enabled"; "checkpoint_interval";
         "context_budget_tokens"; "context_window_tokens"; "db_uri"; "default_mode";
         "embedding_base_url"; "embedding_dimension"; "embedding_model";
+        "embedding_headers";
         "event_retention_days";
         "max_iterations"; "max_tokens"; "model";
         "parallel_tool_execution"; "persistence"; "planner_max_iterations";
@@ -1394,6 +1424,10 @@ let () =
         Alcotest.test_case "embedding_dimension"        `Quick test_update_embedding_dimension;
         Alcotest.test_case "embedding_dimension_auto"   `Quick
           test_embedding_dimension_auto_defaults_and_json;
+        Alcotest.test_case "embedding_headers"           `Quick
+          test_update_embedding_headers;
+        Alcotest.test_case "embedding_secrets_masked"    `Quick
+          test_show_masks_embedding_secrets;
         Alcotest.test_case "db_uri"                     `Quick test_update_db_uri;
         Alcotest.test_case "event_retention_days"       `Quick test_update_event_retention_days;
         Alcotest.test_case "tool_output"                `Quick test_update_tool_output;

@@ -1171,6 +1171,33 @@ let update_field ~field ~value =
     | "embedding_api_key" ->
       let v = String.trim value in
       { cfg with embedding_api_key = if is_clear v then "" else v }
+    | "embedding_headers" ->
+      let v = String.trim value in
+      if is_clear v then { cfg with embedding_headers = [] }
+      else
+        (match (try Ok (Yojson.Safe.from_string v) with
+                | Yojson.Json_error msg -> Error msg) with
+         | Ok (`Assoc fields) ->
+           let rec parse acc = function
+             | [] -> Ok (List.rev acc)
+             | (name, `String value) :: rest when String.trim name <> "" ->
+               parse ((name, value) :: acc) rest
+             | _ ->
+               Error "expected a JSON object mapping header names to string values"
+           in
+           (match parse [] fields with
+            | Ok embedding_headers -> { cfg with embedding_headers }
+            | Error msg ->
+              Printf.eprintf "Invalid value for embedding_headers: %s\n" msg;
+              exit 1)
+         | Ok _ ->
+           Printf.eprintf
+             "Invalid value for embedding_headers: expected a JSON object\n";
+           exit 1
+         | Error msg ->
+           Printf.eprintf
+             "Invalid value for embedding_headers: invalid JSON (%s)\n" msg;
+           exit 1)
     (* ── Required float ── *)
     | "temperature" ->
       (match float_of_string_opt (String.trim value) with
@@ -1478,7 +1505,7 @@ let update_field ~field ~value =
           "context_budget_tokens"; "context_window_tokens"; "db_uri"; "default_mode";
           "doom_action_streak"; "doom_bash_retries"; "doom_edit_matches";
           "embedding_base_url"; "embedding_dimension"; "embedding_model";
-          "embedding_api_key";
+          "embedding_api_key"; "embedding_headers";
           "event_retention_days";
           "goal_auto_chain"; "goal_max_steps"; "goal_verify_command";
           "goal_verify_timeout_seconds";

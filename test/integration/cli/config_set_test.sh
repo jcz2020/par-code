@@ -14,6 +14,7 @@ declare -a FIELDS=(
   "embedding_base_url https://embed.test.com https://embed.test.com"
   "embedding_model text-embed-001 text-embed-001"
   "embedding_api_key embed-secret \\*\\*\\*\\*"
+  "embedding_headers {\"X-Test\":\"value\"} embedding_headers"
   "temperature 0.5 0\\.50"
   "event_retention_days 60 60\\.0"
   "top_p 0.9 0\\.9000"
@@ -310,6 +311,72 @@ assert p["api_base"] == "http://127.0.0.1:9/v1"
 PY
 }
 
+test_set_embedding_api_key_output_masked() {
+  setup_home; trap teardown_home EXIT
+  local out
+  out="$(par_cli config set embedding_api_key embed-secret-123 2>&1)" \
+    || fail "config set embedding_api_key failed"
+  printf '%s\n' "$out" | assert_contains 'Set embedding_api_key = \*\*\*\*'
+  printf '%s\n' "$out" | assert_not_contains 'embed-secret-123'
+  par_cli config show --all 2>&1 | assert_contains 'embedding_api_key.*\*\*\*\*'
+  par_cli config show --all 2>&1 | assert_not_contains 'embed-secret-123'
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["embedding_api_key"] == "embed-secret-123", c.get("embedding_api_key")
+PY
+}
+
+test_embedding_headers_roundtrip_and_mask() {
+  setup_home; trap teardown_home EXIT
+  local out
+  out="$(par_cli config set embedding_headers '{"X-Secret":"header-secret-1","X-Two":"v2"}' 2>&1)" \
+    || fail "config set embedding_headers failed"
+  printf '%s\n' "$out" | assert_contains 'Set embedding_headers = <headers>'
+  printf '%s\n' "$out" | assert_not_contains 'header-secret-1'
+  par_cli config show --all 2>&1 | assert_contains 'embedding_headers:.*X-Secret'
+  par_cli config show --all 2>&1 | assert_not_contains 'header-secret-1'
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["embedding_headers"] == {"X-Secret": "header-secret-1", "X-Two": "v2"}, c.get("embedding_headers")
+PY
+  par_cli config set embedding_headers none >/dev/null 2>&1 \
+    || fail "clearing embedding_headers failed"
+  par_cli config show --all 2>&1 | assert_contains 'embedding_headers:.*<none>'
+}
+
+test_invalid_embedding_headers_preserves_config() {
+  setup_home; trap teardown_home EXIT
+  par_cli config set embedding_headers '{"X-Test":"ok"}' >/dev/null 2>&1 \
+    || fail "initial headers set failed"
+  local before rc=0
+  before="$(cat "$HOME/.par/config.json")"
+  par_cli config set embedding_headers not-json >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "invalid headers JSON must exit non-zero"
+  for bad in '[]' '{"X":1}' '{"":"v"}'; do
+    rc=0
+    par_cli config set embedding_headers "$bad" >/dev/null 2>&1 || rc=$?
+    [ "$rc" -ne 0 ] || fail "invalid embedding_headers $bad must exit non-zero"
+  done
+  [ "$(cat "$HOME/.par/config.json")" = "$before" ] \
+    || fail "invalid embedding_headers modified config bytes"
+}
+
+test_clear_embedding_dimension_auto() {
+  setup_home; trap teardown_home EXIT
+  par_cli config set embedding_dimension 512 >/dev/null 2>&1 \
+    || fail "set embedding_dimension failed"
+  par_cli config set embedding_dimension none >/dev/null 2>&1 \
+    || fail "clear embedding_dimension failed"
+  par_cli config show --all 2>&1 | assert_contains 'embedding_dimension:.*<auto>'
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["embedding_dimension"] is None, c.get("embedding_dimension")
+PY
+}
+
 test_case "summary hides advanced"              test_summary_default_hides_advanced
 
 test_case "connect rejects blank model"         test_connect_rejects_blank_model
@@ -356,5 +423,10 @@ test_case "unknown field lists supported"      test_unknown_field_lists_supporte
 test_case "max_iterations 0 rejected"          test_max_iterations_zero_rejected
 test_case "checkpoint_interval 0 rejected"     test_checkpoint_interval_zero_rejected
 test_case "context_budget_tokens 500 rejected" test_context_budget_tokens_500_rejected
+
+test_case "embedding api key output masked"     test_set_embedding_api_key_output_masked
+test_case "embedding headers roundtrip+mask"    test_embedding_headers_roundtrip_and_mask
+test_case "invalid headers preserve config"     test_invalid_embedding_headers_preserves_config
+test_case "clear embedding dimension auto"     test_clear_embedding_dimension_auto
 
 run_tests "$@"

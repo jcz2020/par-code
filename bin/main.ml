@@ -270,7 +270,11 @@ let cmd_config_set field_opt value_opt =
     let _cfg = Par_code_config.update_field ~field ~value in
     let display =
       match String.lowercase_ascii field with
-      | "api_key" | "judge_api_key" -> Par_code_config.mask_api_key value
+      | f when f = "api_key" || f = "judge_api_key"
+               || f = "embedding_api_key"
+               || String.ends_with ~suffix:"_api_key" f ->
+        Par_code_config.mask_api_key value
+      | "embedding_headers" -> "<headers>"
       | _ -> value
     in
     Par_code_ui.render_notice ui (Printf.sprintf "Set %s = %s" field display)
