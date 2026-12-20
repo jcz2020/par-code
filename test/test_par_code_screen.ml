@@ -177,6 +177,108 @@ let tool_summary_counts_by_kind () =
     (Par_code_screen.summarize_tool_names [ "bash" ]);
   Alcotest.(check string) "empty" "" (Par_code_screen.summarize_tool_names [])
 
+(* Doom-loop warnings must wait for every parallel tool row to finish before
+   flushing the block, or the pending rows are committed twice. *)
+let doom_warning_waits_for_parallel_tools () =
+  let contains hay needle =
+    let hn = String.length hay and nn = String.length needle in
+    let rec go i =
+      if i + nn > hn then false
+      else String.sub hay i nn = needle || go (i + 1)
+    in
+    nn = 0 || go 0
+  in
+  let id0 = Par.Types.Task_id.create () in
+  let id1 = Par.Types.Task_id.create () in
+  let id2 = Par.Types.Task_id.create () in
+  let tool_name = "read" in
+  let warning_texts = ref [] in
+  let pending = ref [] in
+  let committed = ref [] in
+  let flushes = ref 0 in
+  let replacements = ref [] in
+  let events = ref [] in
+  let sink img =
+    let text =
+      Par_code_ui.lines img
+      |> List.map (fun runs -> String.concat "" (List.map fst runs))
+      |> String.concat "\n"
+    in
+    warning_texts := text :: !warning_texts;
+    events := "warning" :: !events
+  in
+  let backend = Par_code_ui.create_screen_backend ~sink in
+  let line _name key _img = pending := !pending @ [ key ] in
+  let replace key _img _detail =
+    replacements := key :: !replacements;
+    if not (List.mem key !pending) then pending := !pending @ [ key ]
+  in
+  let flush () =
+    incr flushes;
+    committed := !committed @ !pending;
+    pending := [];
+    events := "flush" :: !events
+  in
+  let doom =
+    Par_code_doom_loop.create ~bash_retries:100 ~edit_matches:100
+      ~action_streak:2 ()
+  in
+  let callback =
+    Par_code_repl_io.make_tool_event_callback backend ~doom:(Some doom) ()
+  in
+  let key id = Par.Types.Task_id.to_string id in
+  Fun.protect
+    ~finally:(fun () ->
+      Par_code_ui.set_tool_hooks
+        ~line:(fun _ _ _ -> ()) ~replace:(fun _ _ _ -> ())
+        ~flush:(fun () -> ()))
+    (fun () ->
+       Par_code_ui.set_tool_hooks ~line ~replace ~flush;
+       let invoked id =
+         callback
+           (Par.Types.Tool_invoked
+              { task_id = id; tool_name; tool_call_id = None })
+       in
+       let completed id =
+         callback
+           (Par.Types.Tool_completed
+              { task_id = id; tool_name; tool_call_id = None;
+                duration_ms = 1.0; result_preview = Some "ok" })
+       in
+       (* Prime the action streak with one identical completed call. *)
+       invoked id0;
+       completed id0;
+       Par_code_ui.flush_tool_block ();
+       pending := [];
+       committed := [];
+       flushes := 0;
+       replacements := [];
+       events := [];
+       warning_texts := [];
+       invoked id1;
+       invoked id2;
+       completed id1;
+       Alcotest.(check int) "no flush while sibling tool is active" 0 !flushes;
+       Alcotest.(check int) "no warning before the block is complete" 0
+         (List.length !warning_texts);
+       Alcotest.(check (list string)) "replaced the completed row only"
+         [ key id1 ] !replacements;
+       completed id2;
+       Alcotest.(check (list string)) "rows stay one each after completion"
+         (List.sort compare [ key id1; key id2 ])
+         (List.sort compare !committed);
+       Alcotest.(check int) "one block flush" 1 !flushes;
+       Alcotest.(check int) "warnings rendered once after block commit" 1
+         (List.length !warning_texts);
+       Alcotest.(check bool) "warning content preserved" true
+         (List.exists
+            (fun s -> contains s "Action streak signal")
+            !warning_texts);
+       Alcotest.(check string) "warning lands after flush" "warning"
+         (List.hd !events);
+       Alcotest.(check string) "flush precedes warning" "flush"
+         (List.nth !events 1))
+
 (* v0.15.4: the tail of a split mouse report must never become typed text. *)
 let mouse_tail_is_dropped () =
   let check name expected input =
@@ -757,6 +859,8 @@ let () =
         ; Alcotest.test_case "fold_adds_up" `Quick fold_adds_up
         ; Alcotest.test_case "tool_summary_counts_by_kind" `Quick
             tool_summary_counts_by_kind
+        ; Alcotest.test_case "doom_warning_waits_for_parallel_tools" `Quick
+            doom_warning_waits_for_parallel_tools
         ; Alcotest.test_case "verbosity_fold_plan" `Quick verbosity_fold_plan
         ; Alcotest.test_case "paste_chips_expand" `Quick paste_chips_expand
         ; Alcotest.test_case "picker_filter_matches" `Quick

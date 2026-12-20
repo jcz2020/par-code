@@ -36,9 +36,24 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
     ?(on_doom_action : Par_code_doom_loop.action -> unit = fun _ -> ())
     ?rt () =
   let tool_args_buf : (string, string) Hashtbl.t = Hashtbl.create 8 in
+  let active_tools : (string, unit) Hashtbl.t = Hashtbl.create 8 in
+  let pending_warnings : string Queue.t = Queue.create () in
+  let flush_pending_warnings () =
+    if Hashtbl.length active_tools = 0 && not (Queue.is_empty pending_warnings)
+    then begin
+      Par_code_ui.flush_tool_block ();
+      Queue.iter (fun msg -> Par_code_ui.render_warning ui msg) pending_warnings;
+      Queue.clear pending_warnings
+    end
+  in
   let warning_after_tools msg =
-    Par_code_ui.flush_tool_block ();
-    Par_code_ui.render_warning ui msg
+    (* Doom-loop warnings belong after the whole tool block. Flushing while a
+       sibling call is still running commits a half block and reopens the
+       remaining rows; queue until the last active tool finishes. *)
+    if Hashtbl.length active_tools = 0 then begin
+      Par_code_ui.flush_tool_block ();
+      Par_code_ui.render_warning ui msg
+    end else Queue.push msg pending_warnings
   in
   fun (evt : Types.event) ->
     (* PAR 0.12-beta defines Metrics.incr_tool_invocations but never calls it,
@@ -82,10 +97,20 @@ let make_tool_event_callback (ui : Par_code_ui.backend) ?(doom = None)
         Some (`Failed (tool_name, args_json))
       | _ -> None
     in
+    (match evt with
+     | Types.Tool_invoked { task_id; _ } ->
+       Hashtbl.replace active_tools (Types.Task_id.to_string task_id) ()
+     | Types.Tool_completed { task_id; _ }
+     | Types.Tool_failed { task_id; _ } ->
+       Hashtbl.remove active_tools (Types.Task_id.to_string task_id)
+     | _ -> ());
     (* Every tool event renders through [render_tool_event]: a failed call is
        one row like a successful one, instead of the legacy bare
        "-> name x (0.0ms)" line that duplicated the row. *)
     Par_code_ui.render_tool_event ui evt;
+    (match evt with
+     | Types.Tool_completed _ | Types.Tool_failed _ -> flush_pending_warnings ()
+     | _ -> ());
     (match doom_input, doom with
      | Some (`Completed (tool_name, args_json, result_preview)), Some d ->
        let action = Par_code_doom_loop.record d {
