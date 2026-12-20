@@ -346,7 +346,42 @@ let test_update_persistence () =
 let test_update_embedding_dimension () =
   setup_test_home (fun _ ->
     let r = update_field ~field:"embedding_dimension" ~value:"768" in
-    Alcotest.(check int) "embedding_dimension set" 768 r.embedding_dimension)
+    Alcotest.(check (option int)) "embedding_dimension set" (Some 768)
+      r.embedding_dimension;
+    let r2 = update_field ~field:"embedding_dimension" ~value:"none" in
+    Alcotest.(check (option int)) "none clears to auto" None
+      r2.embedding_dimension;
+    let r3 = update_field ~field:"embedding_dimension" ~value:"" in
+    Alcotest.(check (option int)) "empty clears to auto" None
+      r3.embedding_dimension)
+
+let test_embedding_dimension_auto_defaults_and_json () =
+  let cfg = default in
+  Alcotest.(check (option int)) "default dimension is auto" None
+    cfg.embedding_dimension;
+  (match Yojson.Safe.Util.member "embedding_dimension" (to_json cfg) with
+   | `Null -> ()
+   | _ -> Alcotest.fail "auto dimension must serialize as null");
+  let out = capture_stdout (fun () -> show cfg) in
+  Alcotest.(check bool) "show labels auto" true
+    (string_contains out "<auto>");
+  let parse s =
+    match of_json (Yojson.Safe.from_string s) with
+    | Ok c -> c
+    | Error e -> Alcotest.fail e
+  in
+  let missing =
+    parse
+      {|{"provider":"openai","api_key":"","model":"gpt-4o","persistence":"sqlite","temperature":0.7,"system_prompt":"h","max_iterations":1,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":false,"checkpoint_enabled":false,"checkpoint_interval":10,"context_budget_tokens":100000}|}
+  in
+  Alcotest.(check (option int)) "missing dimension loads as auto" None
+    missing.embedding_dimension;
+  let legacy =
+    parse
+      {|{"provider":"openai","api_key":"","model":"gpt-4o","persistence":"sqlite","temperature":0.7,"system_prompt":"h","max_iterations":1,"parallel_tool_execution":true,"event_retention_days":7.0,"auto_extract":false,"embedding_dimension":1536,"checkpoint_enabled":false,"checkpoint_interval":10,"context_budget_tokens":100000}|}
+  in
+  Alcotest.(check (option int)) "legacy integer still loads" (Some 1536)
+    legacy.embedding_dimension
 
 let test_update_db_uri () =
   setup_test_home (fun _ ->
@@ -1338,6 +1373,8 @@ let () =
         Alcotest.test_case "default_mode"               `Quick test_update_default_mode;
         Alcotest.test_case "persistence"                `Quick test_update_persistence;
         Alcotest.test_case "embedding_dimension"        `Quick test_update_embedding_dimension;
+        Alcotest.test_case "embedding_dimension_auto"   `Quick
+          test_embedding_dimension_auto_defaults_and_json;
         Alcotest.test_case "db_uri"                     `Quick test_update_db_uri;
         Alcotest.test_case "event_retention_days"       `Quick test_update_event_retention_days;
         Alcotest.test_case "tool_output"                `Quick test_update_tool_output;

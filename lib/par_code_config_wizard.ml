@@ -329,11 +329,18 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
       in
       let emb_dim =
         let current = base.embedding_dimension in
+        let current_s =
+          match current with Some n -> string_of_int n | None -> "auto"
+        in
         match read_line ui
-                ~prompt:(text (Printf.sprintf "Embedding dimension [%d]: " current)) with
+                ~prompt:(text (Printf.sprintf "Embedding dimension [%s]: " current_s)) with
         | Some line when String.trim line <> "" ->
-          (match int_of_string_opt (String.trim line) with
-           | Some n -> n | None -> current)
+          let v = String.trim line in
+          if String.lowercase_ascii v = "auto"
+             || String.lowercase_ascii v = "none" then None
+          else (match int_of_string_opt v with
+                | Some n when n > 0 -> Some n
+                | _ -> current)
         | Some _ -> current
         | None -> current
       in

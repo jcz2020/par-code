@@ -167,7 +167,7 @@ let test_auto_disable_and_status () =
     Par_code_embedding.format_status
       (Ready
          { origin = Configured; base_url = "https://embed.example/v1";
-           model = "text-embedding-3-small"; dimension = 1536;
+           model = "text-embedding-3-small"; dimension = Some 1536;
            index = Indexed })
   in
   Alcotest.(check bool) "configured status fields" true
@@ -181,7 +181,7 @@ let test_auto_disable_and_status () =
          { origin = Auto_local "Ollama";
            base_url = "http://127.0.0.1:11434/v1";
            model = "nomic-embed-text";
-           dimension = 768; index = Unavailable })
+           dimension = Some 768; index = Unavailable })
   in
   Alcotest.(check bool) "auto status names origin and fallback" true
     (string_contains auto_unavailable "auto"
@@ -193,13 +193,23 @@ let test_auto_disable_and_status () =
       (Ready
          { origin = Auto_local "LM Studio";
            base_url = "http://127.0.0.1:1234/v1";
-           model = "nomic-embed-text"; dimension = 768;
+           model = "nomic-embed-text"; dimension = Some 768;
            index = Sync_failed "db busy" })
   in
   Alcotest.(check bool) "sync failure names reason and fallback" true
     (string_contains sync_failed "vector index sync failed"
      && string_contains sync_failed "db busy"
-     && string_contains sync_failed "keyword fallback")
+     && string_contains sync_failed "keyword fallback");
+  let auto_dimension =
+    Par_code_embedding.format_status
+      (Ready
+         { origin = Configured; base_url = "https://embed.example/v1";
+           model = "text-embedding-3-small"; dimension = None;
+           index = Indexed })
+  in
+  Alcotest.(check bool) "unknown dimension displays auto" true
+    (string_contains auto_dimension "auto"
+     && not (string_contains auto_dimension "1536 dims"))
 
 let () =
   Alcotest.run "par_code_embedding"

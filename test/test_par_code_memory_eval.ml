@@ -365,6 +365,43 @@ let test_backfill_failure_falls_back_to_keyword () =
                 (fun (m : Par_code_memory.memory) -> m.summary = "auth race")
                 (recall_ok keyword ~project_id:"p" ~query:"auth")))))
 
+let test_infer_dimension_from_first_write () =
+  with_vec_extension (fun () ->
+    with_temp_home (fun ~tmpdir:_ ->
+        let embed8 texts =
+          Ok
+            (List.map
+               (fun s -> Array.init 8 (fun i -> if string_contains s "auth" then (if i = 0 then 1.0 else 0.0) else if i = 1 then 1.0 else 0.0))
+               texts)
+        in
+        let db =
+          match
+            Par_code_memory.open_db ~embedding_fn:embed8
+              ~embedding_model:"embed-infer" ~infer_dimension:true ()
+          with
+          | Ok db -> db
+          | Error (`Db_error msg) -> failf "infer open failed: %s" msg
+        in
+        Fun.protect
+          ~finally:(fun () -> Par_code_memory.close db)
+          (fun () ->
+             ignore
+               (add_mem db ~project_id:"p" ~kind:Gotcha
+                  ~content:"auth module has a race condition"
+                  ~summary:"auth race");
+             Alcotest.(check (option int)) "dimension inferred from vector" (Some 8)
+               (Par_code_memory.vector_dimension db);
+             let raw = Par_code_memory.raw_db db in
+             Alcotest.(check string) "meta records inferred dimension" "8"
+               (raw_text raw
+                  "SELECT value FROM memory_store_meta WHERE key = 'embedding_dimension'");
+             Alcotest.(check int) "vector row inserted" 1
+               (raw_int raw "SELECT count(*) FROM memory_entries_vec");
+             Alcotest.(check bool) "semantic recall works after inference" true
+               (List.exists
+                  (fun (m : Par_code_memory.memory) -> m.summary = "auth race")
+                  (recall_ok db ~project_id:"p" ~query:"认证")))))
+
 let () =
   Alcotest.run "par_code_memory_eval"
     [ "memory_eval", [
@@ -382,4 +419,6 @@ let () =
           test_vector_index_sync_and_rebuild;
         Alcotest.test_case "backfill failure falls back to keyword" `Quick
           test_backfill_failure_falls_back_to_keyword;
+        Alcotest.test_case "infer dimension from first write" `Quick
+          test_infer_dimension_from_first_write;
       ] ]

@@ -246,8 +246,47 @@ test_health_without_vec0_keyword_fallback() {
   tmux_kill
 }
 
+test_health_shows_auto_for_configured_dimension() {
+  if ! vec_extension_ready; then
+    echo "SKIP: PAR_VEC_EXTENSION_PATH is not a usable sqlite-vec extension"
+    return 0
+  fi
+  setup_home; trap 'cleanup_mock; tmux_kill; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  start_mock embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=mock-embed"
+  write_local_config
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_model"] = "mock-embed"
+# omit embedding_dimension so PAR infers it at first vector write
+open(p, "w").write(json.dumps(c))
+PY
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send '/health'
+  tmux_wait_for 'Embedding:' 8
+  tmux_assert_contains 'Embedding:.*configured'
+  tmux_assert_contains 'mock-embed'
+  tmux_assert_contains '\(auto;'
+  tmux_assert_contains 'vector index ready'
+  tmux_send '/memory search 认证'
+  tmux_wait_for 'auth race' 8
+  tmux_assert_contains 'auth race'
+  embedding_state | assert_contains 'mock-embed 8'
+  vec_count | assert_contains '^1$'
+  vec_schema | assert_contains 'float\[8\]'
+  tmux_kill
+}
+
 test_case "/health shows auto embeddings" test_health_shows_auto_embedding
 test_case "/memory semantic recall" test_memory_search_uses_vectors
 test_case "TUI model/dimension switch rebuilds vectors" test_tui_model_dimension_switch_rebuilds_vectors
 test_case "missing vec0 keeps keyword memory" test_health_without_vec0_keyword_fallback
+test_case "/health shows auto for omitted dimension" test_health_shows_auto_for_configured_dimension
 run_tests "$@"

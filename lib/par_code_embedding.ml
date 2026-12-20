@@ -37,7 +37,7 @@ type status =
       origin : origin;
       base_url : string;
       model : string;
-      dimension : int;
+      dimension : int option;
       index : index_state;
     }
 
@@ -464,7 +464,12 @@ let format_status = function
       | Sync_failed msg ->
         Printf.sprintf "vector index sync failed (%s); keyword fallback" msg
     in
-    Printf.sprintf "%s: %s @ %s (%d dims; %s)"
-      origin_s model base_url dimension index_s
+    let dims_s =
+      match dimension with
+      | Some n -> Printf.sprintf "%d dims" n
+      | None -> "auto"
+    in
+    Printf.sprintf "%s: %s @ %s (%s; %s)"
+      origin_s model base_url dims_s index_s
 
 let status_line () = format_status !current_status

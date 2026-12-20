@@ -338,7 +338,8 @@ let vector_row_count db =
       ~default:0
   else 0
 
-let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536) () =
+let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
+    ?(infer_dimension = false) () =
   let path = Option.value path ~default:(Par_code_config.db_path ()) in
   let migration_db = Sqlite3.db_open path in
   secure_db_files path;
@@ -354,7 +355,7 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536) () =
   let use_embeddings = vector_available && Option.is_some embedding_fn in
   let open_mem ~rebuild_embeddings =
     if use_embeddings then
-      Sqlite_memory.create ~dimension ?embedding_model
+      Sqlite_memory.create ~dimension ?embedding_model ~infer_dimension
         ~rebuild_embeddings ?embedding_fn path
     else
       (* Keep FTS usable when vec0 is unavailable: passing an embedding

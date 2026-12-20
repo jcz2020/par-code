@@ -33,7 +33,7 @@ type status =
       origin : origin;
       base_url : string;
       model : string;
-      dimension : int;
+      dimension : int option;
       index : index_state;
     }
 

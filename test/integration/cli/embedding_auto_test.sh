@@ -267,6 +267,47 @@ PY
   embedding_state | assert_contains 'private-embed 8'
 }
 
+test_explicit_model_without_dimension_infers() {
+  if ! vec_extension_ready; then
+    echo "SKIP: sqlite-vec extension unavailable"
+    return 0
+  fi
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT"
+  start_mock embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=mock-embed"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  write_local_config "$chat_port" "http://127.0.0.1:${embed_port}/v1"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_model"] = "mock-embed"
+# intentionally omit embedding_dimension: PAR must infer it from the first vector
+open(p, "w").write(json.dumps(c))
+PY
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "infer embedding dimension" 2>&1)" \
+    || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$embed_log" | assert_contains '"path": "/v1/embeddings"'
+  cat "$embed_log" | assert_contains '"model": "mock-embed"'
+  embedding_state | assert_contains 'mock-embed 8'
+  par_cli config show --all 2>&1 | assert_contains '<auto>'
+  python3 - "$HOME/.par/par.db" "$(dirname "$PAR_BIN")/vec0.so" <<'PY' | assert_contains '1'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.enable_load_extension(True)
+db.load_extension(sys.argv[2])
+db.enable_load_extension(False)
+print(db.execute("select count(*) from memory_entries_vec").fetchone()[0])
+PY
+}
+
 test_case "auto-detect active local base" test_auto_detects_active_local_base
 test_case "auto-detect explicit embedding_base_url" test_embedding_base_url_discovery
 test_case "auto-detect can be disabled" test_auto_detect_can_be_disabled
@@ -274,4 +315,5 @@ test_case "OLLAMA_HOST embedding source" test_ollama_host_finds_embedding_source
 test_case "no local source falls back to FTS" test_no_local_source_falls_back_to_fts
 test_case "explicit embedding key and headers" test_explicit_embedding_credentials
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
+test_case "explicit model infers dimension" test_explicit_model_without_dimension_infers
 run_tests "$@"

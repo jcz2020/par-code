@@ -467,7 +467,7 @@ type embedding_selection =
       origin : Par_code_embedding.origin;
       base_url : string;
       model : string;
-      dimension : int;
+      dimension : int option;
       api_key : string option;
       headers : (string * string) list;
     }
@@ -581,7 +581,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
                 { service;
                   origin = Par_code_embedding.Auto_local src.label;
                   base_url = src.base_url; model = src.model;
-                  dimension = src.dimension; api_key = None;
+                  dimension = Some src.dimension; api_key = None;
                   headers = [] }
             | Error msg ->
               ui_render_warning
@@ -607,7 +607,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
           api_key = selection.api_key;
           headers = selection.headers;
           model = selection.model;
-          dimension = Some selection.dimension;
+          dimension = selection.dimension;
         }
   in
   let runtime_config =
@@ -664,8 +664,9 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
     in
     let embedding_dimension =
       match embedding_selection with
-      | Embedding_off _ -> cfg.Par_code_config.embedding_dimension
-      | Embedding_service s -> s.dimension
+      | Embedding_off _ ->
+        Option.value cfg.Par_code_config.embedding_dimension ~default:1536
+      | Embedding_service s -> Option.value s.dimension ~default:1536
     in
     let embedding_open_error = ref None in
     let mem_db =
@@ -676,7 +677,9 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
           Some
             (Par_code_memory.open_db ~path:host_db_path
                ?embedding_fn:memory_embedding_fn
-               ~embedding_model:s.model ~dimension:s.dimension ())
+               ~embedding_model:s.model
+               ~dimension:(Option.value s.dimension ~default:1536)
+               ~infer_dimension:(Option.is_none s.dimension) ())
       in
       match with_embedding with
       | None ->

@@ -40,7 +40,7 @@ type config = {
   auto_extract : bool;
   embedding_base_url : string option;
   embedding_model : string option;
-  embedding_dimension : int;
+  embedding_dimension : int option;
   embedding_api_key : string;
   embedding_headers : (string * string) list;
   checkpoint_enabled : bool;
@@ -179,7 +179,7 @@ let default = {
   auto_extract = true;
   embedding_base_url = None;
   embedding_model = None;
-  embedding_dimension = 1536;
+  embedding_dimension = None;
   embedding_api_key = "";
   embedding_headers = [];
   checkpoint_enabled = true;
@@ -305,7 +305,7 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("auto_extract", `Bool cfg.auto_extract);
     ("embedding_base_url", opt_str cfg.embedding_base_url);
     ("embedding_model", opt_str cfg.embedding_model);
-    ("embedding_dimension", `Int cfg.embedding_dimension);
+    ("embedding_dimension", opt_int cfg.embedding_dimension);
     ("embedding_api_key", `String cfg.embedding_api_key);
     ("embedding_headers",
      `Assoc
@@ -507,7 +507,10 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
       auto_extract = get_b "auto_extract" default.auto_extract;
       embedding_base_url = get_os "embedding_base_url";
       embedding_model = get_os "embedding_model";
-      embedding_dimension = get_i "embedding_dimension" default.embedding_dimension;
+      embedding_dimension =
+        (match json |> member "embedding_dimension" with
+         | `Int n when n > 0 -> Some n
+         | _ -> None);
       embedding_api_key = get_s "embedding_api_key";
       embedding_headers;
       checkpoint_enabled = get_b "checkpoint_enabled" default.checkpoint_enabled;
@@ -998,7 +1001,7 @@ let merge
     ?(max_tokens = None) ?(top_p = None) ?(parallel_tool_execution = None)
     ?(event_retention_days = None) ?(auto_extract = None)
     ?(embedding_base_url = None) ?(embedding_model = None)
-    ?(embedding_dimension = None)
+    ?(embedding_dimension : int option = None)
     ?(checkpoint_enabled = None) ?(checkpoint_interval = None)
     ?(context_budget_tokens = None)
     ?(context_window_tokens = None)
@@ -1025,7 +1028,8 @@ let merge
     auto_extract = Option.value auto_extract ~default:cfg.auto_extract;
     embedding_base_url = (match embedding_base_url with Some _ as v -> v | None -> cfg.embedding_base_url);
     embedding_model = (match embedding_model with Some _ as v -> v | None -> cfg.embedding_model);
-    embedding_dimension = Option.value embedding_dimension ~default:cfg.embedding_dimension;
+    embedding_dimension =
+      (match embedding_dimension with Some _ as v -> v | None -> cfg.embedding_dimension);
     embedding_api_key = cfg.embedding_api_key;
     embedding_headers = cfg.embedding_headers;
     checkpoint_enabled = Option.value checkpoint_enabled ~default:cfg.checkpoint_enabled;
@@ -1208,8 +1212,9 @@ let update_field ~field ~value =
          Printf.eprintf "Invalid value for planner_max_iterations: expected int, got '%s'\n" value;
          exit 1)
     | "embedding_dimension" ->
-      (match int_of_string_opt (String.trim value) with
-       | Some n when n > 0 -> { cfg with embedding_dimension = n }
+      if is_clear value then { cfg with embedding_dimension = None }
+      else (match int_of_string_opt (String.trim value) with
+       | Some n when n > 0 -> { cfg with embedding_dimension = Some n }
        | Some _ ->
          Printf.eprintf "Invalid value for embedding_dimension: must be > 0, got '%s'\n" value;
          exit 1
@@ -1581,7 +1586,8 @@ let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
     line "auto_extract:" (string_of_bool cfg.auto_extract);
     line "embedding_base_url:" (match cfg.embedding_base_url with Some s -> mask_url s | None -> "<default>");
     line "embedding_model:" (match cfg.embedding_model with Some s -> s | None -> "<default>");
-    line "embedding_dimension:" (string_of_int cfg.embedding_dimension);
+    line "embedding_dimension:"
+      (match cfg.embedding_dimension with Some n -> string_of_int n | None -> "<auto>");
     line "embedding_api_key:" (mask_api_key cfg.embedding_api_key);
     line "embedding_headers:"
       (if cfg.embedding_headers = [] then "<none>"

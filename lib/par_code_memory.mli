@@ -22,7 +22,12 @@ val open_db : ?path:string ->
   ?embedding_fn:Par_memory.Memory_service.embedding_fn ->
   ?embedding_model:string ->
   ?dimension:int ->
+  ?infer_dimension:bool ->
   unit -> (t, [> `Db_error of string]) result
+(** [infer_dimension] forwards to PAR's memory store when an embedding
+    function is active: the first real vector decides the table dimension
+    instead of requiring a preconfigured integer. *)
+
 
 val vector_dimension : t -> int option
 (** Dimension of the active PAR vector index, or [None] when the
