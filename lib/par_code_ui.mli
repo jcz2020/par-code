@@ -265,6 +265,11 @@ val prompt_confirm : ?backend:backend -> ?style:style -> string -> string option
     - [Tool_call_delta]: no-op (could show spinner)
     - [Usage_update]: no-op (could update live counter)
     - [Done]: flushes markdown state *)
+val finish_reason_notice : Par.Types.finish_reason -> string option
+(** Human-facing notice for abnormal response termination: [Max_tokens] and
+    [Content_filter] produce one warning string; [Stop] and [Tool_calls]
+    produce [None]. *)
+
 val render_llm_chunk : backend -> Par.Types.llm_response_chunk -> unit
 
 (** Render a PAR SDK tool event.  Handles [Tool_invoked]/[completed]/[failed]/[progress],

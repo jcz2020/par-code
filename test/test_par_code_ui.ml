@@ -573,6 +573,22 @@ let test_permission_lines () =
   Alcotest.(check bool) "shows the always pattern" true (has "rm *");
   Alcotest.(check bool) "deny is the default" true (has "[Enter] deny")
 
+let finish_reason_notice_mapping () =
+  let notice = Par_code_ui.finish_reason_notice in
+  (match notice Par.Types.Max_tokens with
+   | Some s ->
+     Alcotest.(check bool) "max_tokens mentions truncation" true
+       (contains s "truncated" && contains s "max_tokens")
+   | None -> Alcotest.fail "max_tokens must warn");
+  (match notice Par.Types.Content_filter with
+   | Some s ->
+     Alcotest.(check bool) "content filter names filter" true
+       (contains s "content filter" && contains s "content_filter")
+   | None -> Alcotest.fail "content_filter must warn");
+  Alcotest.(check (option string)) "stop is clean" None (notice Par.Types.Stop);
+  Alcotest.(check (option string)) "tool calls are clean" None
+    (notice Par.Types.Tool_calls)
+
 let () =
   Alcotest.run "par_code_ui"
     [ "composition", [
@@ -654,6 +670,10 @@ let () =
         Alcotest.test_case "styles_map_to_runs" `Quick ansi_styles_map_to_runs;
         Alcotest.test_case "streamed_text_reaches_sink" `Quick
           streamed_text_reaches_the_sink;
+      ];
+      "finish_reason", [
+        Alcotest.test_case "notice mapping" `Quick
+          finish_reason_notice_mapping;
       ];
       "thinking", [
         Alcotest.test_case "first_meaningful_line" `Quick

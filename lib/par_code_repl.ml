@@ -2226,23 +2226,35 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    Par_code_ui.render_cancel ui "[cancelled by user]"
                  end else begin
                    Par_code_ui.flush_markdown ui;
-                  if not !streamed_text then begin
-                    (match resp.Types.text with
-                     | Some text when text <> "" ->
-                       (* Not streamed, but the answer is still markdown: run it
-                          through the same renderer so `**bold**`, headings and
-                          tables come out styled instead of raw. *)
-                       Par_code_ui.render_llm_chunk ui (Par.Types.Text_delta { text });
-                       Par_code_ui.flush_markdown ui
-                     | Some _ | None ->
-                       let reason = match resp.Types.finish_reason with
-                         | Types.Content_filter -> " (content filter)"
-                         | Types.Max_tokens -> " (max tokens)"
-                         | _ -> ""
-                       in
-                       Par_code_ui.render_warning ui
-                         (Printf.sprintf "[model returned no text%s]" reason))
-                  end;
+                  let has_visible_text =
+                    if not !streamed_text then
+                      (match resp.Types.text with
+                       | Some text when text <> "" ->
+                         (* Not streamed, but the answer is still markdown: run it
+                            through the same renderer so `**bold**`, headings and
+                            tables come out styled instead of raw. *)
+                         Par_code_ui.render_llm_chunk ui
+                           (Par.Types.Text_delta { text });
+                         Par_code_ui.flush_markdown ui;
+                         true
+                       | Some _ | None ->
+                         let reason = match resp.Types.finish_reason with
+                           | Types.Content_filter -> " (content filter)"
+                           | Types.Max_tokens -> " (max tokens)"
+                           | _ -> ""
+                         in
+                         Par_code_ui.render_warning ui
+                           (Printf.sprintf "[model returned no text%s]" reason);
+                         false)
+                    else true
+                  in
+                  if has_visible_text then
+                    (match
+                       Par_code_ui.finish_reason_notice
+                         resp.Types.finish_reason
+                     with
+                     | Some notice -> Par_code_ui.render_warning ui notice
+                     | None -> ());
                   Par_code_ui.render_line ui Par_code_ui.empty;
                  end;
                  if not !cost_precounted then cost := add_usage !cost resp.Types.usage;
@@ -4052,20 +4064,28 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
      exit 1
     | Ok { Types.response = resp; conversation = conv; _ } ->
       Par_code_ui.flush_markdown ui;
-       if not !streamed_text then begin
-         (match resp.Types.text with
-          | Some text when text <> "" ->
-            Par_code_ui.render_llm_chunk ui (Par.Types.Text_delta { text });
-            Par_code_ui.flush_markdown ui
-          | Some _ | None ->
-            let reason = match resp.Types.finish_reason with
-              | Types.Content_filter -> " (content filter)"
-              | Types.Max_tokens -> " (max tokens)"
-              | _ -> ""
-            in
-            Par_code_ui.render_warning ui
-              (Printf.sprintf "[model returned no text%s]" reason))
-       end;
+       let has_visible_text =
+         if not !streamed_text then
+           (match resp.Types.text with
+            | Some text when text <> "" ->
+              Par_code_ui.render_llm_chunk ui (Par.Types.Text_delta { text });
+              Par_code_ui.flush_markdown ui;
+              true
+            | Some _ | None ->
+              let reason = match resp.Types.finish_reason with
+                | Types.Content_filter -> " (content filter)"
+                | Types.Max_tokens -> " (max tokens)"
+                | _ -> ""
+              in
+              Par_code_ui.render_warning ui
+                (Printf.sprintf "[model returned no text%s]" reason);
+              false)
+         else true
+       in
+       if has_visible_text then
+         (match Par_code_ui.finish_reason_notice resp.Types.finish_reason with
+          | Some notice -> Par_code_ui.render_warning ui notice
+          | None -> ());
       Par_code_ui.render_line ui Par_code_ui.empty;
       let conv =
         Par_code_image.sanitize_conversation ~images conv

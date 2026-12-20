@@ -21,6 +21,8 @@ EMBED_DIM = int(os.environ.get("MOCK_EMBED_DIM", "8"))
 CHAT_ONLY = os.environ.get("MOCK_CHAT_ONLY", "") in ("1", "true", "yes")
 MOCK_BIND = os.environ.get("MOCK_BIND", "127.0.0.1")
 MOCK_DISTILL = os.environ.get("MOCK_DISTILL", "") in ("1", "true", "yes")
+MOCK_REPLY_TEXT = os.environ.get("MOCK_REPLY_TEXT", "MOCK_OK")
+MOCK_FINISH_REASON = os.environ.get("MOCK_FINISH_REASON", "")
 MOCK_TOOL_PATH = os.environ.get("MOCK_TOOL_PATH", "")
 MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
 MOCK_MEMORY_TOOL = os.environ.get("MOCK_MEMORY_TOOL", "") in ("1", "true", "yes")
@@ -140,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(404, {"error": {"message": "not found"}})
             return
         model = body.get("model", "mock-chat")
-        text = "MOCK_OK"
+        text = MOCK_REPLY_TEXT
         messages = body.get("messages") or []
 
         def msg_text(m):
@@ -296,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                 }]})
             stream_chunk(
                 {},
-                finish="tool_calls" if tool_call else "stop",
+                finish=("tool_calls" if tool_call else (MOCK_FINISH_REASON or "stop")),
                 usage={
                     "prompt_tokens": MOCK_USAGE_PROMPT,
                     "completion_tokens": MOCK_USAGE_COMPLETION,
@@ -307,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.flush()
             return
         message = {"role": "assistant", "content": text}
-        finish_reason = "stop"
+        finish_reason = MOCK_FINISH_REASON or "stop"
         if tool_call is not None:
             message = {
                 "role": "assistant",

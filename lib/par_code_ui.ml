@@ -898,6 +898,13 @@ let replace_tool_line ?(key = "") ?(detail = None) backend img =
   with _ -> ()
 
 
+let finish_reason_notice = function
+  | Par.Types.Max_tokens ->
+    Some "Response was truncated (finish_reason=max_tokens)."
+  | Par.Types.Content_filter ->
+    Some "Response was stopped by content filtering (finish_reason=content_filter)."
+  | Par.Types.Stop | Par.Types.Tool_calls -> None
+
 let render_llm_chunk backend (chunk : Par.Types.llm_response_chunk) =
   let close_thinking_window () = close_thinking_window backend in
   match chunk with
