@@ -188,9 +188,17 @@ run_tests() {
     # a helper that only did `return 1` (tmux_wait_for) let the rest of the
     # case run and a later success made the runner print PASS after a FAIL:
     # line. A FAIL: marker in the output is treated as failure too.
-    local out rc
+    local out rc had_e=0
+    # Bash propagates an ignored-errexit context (from `if` / `||` /
+    # command substitution in a condition) into subshells, which would make
+    # `( set -e; ... )` ignore helper failures. Pause errexit only around
+    # the capture, keep it on inside the case subshell, restore it after,
+    # and judge rc below so failures never abort or get swallowed.
+    case "$-" in *e*) had_e=1 ;; esac
+    set +e
     out="$( ( set -e; "$func" ) 2>&1 )"
     rc=$?
+    [ "$had_e" -eq 1 ] && set -e
     if [ "$rc" -eq 0 ] && ! printf '%s\n' "$out" | grep -q '^FAIL:'; then
       echo "PASS"
       passed=$((passed + 1))
