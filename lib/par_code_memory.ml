@@ -302,6 +302,42 @@ let needs_embedding_rebuild message =
   in
   m = 0 || scan 0
 
+(* PAR owns embedding identity, transactional rebuilds, and vector-table
+   replacement. Keep this host-facing wrapper so callers can request a
+   rebuild, but never mutate SDK-owned vector tables here. *)
+let rebuild_embedding_index t =
+  match Sqlite_memory.rebuild_embeddings t.mem with
+  | Ok count -> Ok count
+  | Error e -> Error (`Db_error (Memory_error.to_string e))
+
+(* -- vector backfill detection (read-only) -------------------------------- *)
+
+(* PAR only reports a model/dimension mismatch when the vector table already
+   has rows, so a store whose memories were written without embeddings (or
+   with a different identity while the table was empty) opens happily with an
+   empty vector index. Detect that gap with read-only counts and ask PAR to
+   rebuild; the host never writes into [memory_entries_vec] itself. *)
+let count_rows db sql =
+  try
+    let stmt = Sqlite3.prepare db sql in
+    let count =
+      match Sqlite3.step stmt with
+      | Sqlite3.Rc.ROW -> Sqlite3.column_int stmt 0
+      | _ -> 0
+    in
+    let _ = Sqlite3.finalize stmt in
+    Some count
+  with _ -> None
+
+let memory_row_count db =
+  Option.value (count_rows db "SELECT count(*) FROM memory_entries") ~default:0
+
+let vector_row_count db =
+  if table_exists db "memory_entries_vec" then
+    Option.value (count_rows db "SELECT count(*) FROM memory_entries_vec")
+      ~default:0
+  else 0
+
 let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536) () =
   let path = Option.value path ~default:(Par_code_config.db_path ()) in
   let migration_db = Sqlite3.db_open path in
@@ -344,37 +380,53 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536) () =
     let t = { mem; db; vector_available } in
     secure_db_files path;
     drop_legacy_conversation_fts db;
-    if needs_drop then begin
-      reinsert_migrated db old_memories;
-      if use_embeddings then
-        (match Sqlite_memory.rebuild_embeddings mem with
-         | Ok _ -> ()
-         | Error e ->
-           ui_notice
-             (Printf.sprintf
-                "[migration] memories kept for keyword search; embeddings unavailable: %s"
-                (Memory_error.to_string e)));
-      ui_notice (Printf.sprintf "[migration] %d memories migrated successfully"
-        (List.length old_memories))
-    end;
-    (* This table only held the pre-PAR model identity. PAR's memory metadata
-       is now authoritative; dropping the host copy prevents split-brain on
-       downgrade or later model changes. *)
-    ignore (Sqlite3.exec db "DROP TABLE IF EXISTS par_code_embedding_state");
-    Ok t
+    let backfill =
+      if needs_drop then begin
+        reinsert_migrated db old_memories;
+        ui_notice (Printf.sprintf "[migration] %d memories migrated successfully"
+          (List.length old_memories));
+        if use_embeddings then
+          (match rebuild_embedding_index t with
+           | Ok _ -> Ok ()
+           | Error (`Db_error msg) ->
+             Error
+               (Printf.sprintf
+                  "embedding backfill for %d migrated memories failed: %s"
+                  (List.length old_memories) msg))
+        else Ok ()
+      end else if use_embeddings then
+        let entries = memory_row_count db in
+        let vectors = vector_row_count db in
+        if entries > 0 && vectors < entries then
+          (match rebuild_embedding_index t with
+           | Ok _ -> Ok ()
+           | Error (`Db_error msg) ->
+             Error
+               (Printf.sprintf
+                  "embedding backfill for %d existing memories \
+                   (%d indexed) failed: %s"
+                  entries vectors msg))
+        else Ok ()
+      else Ok ()
+    in
+    match backfill with
+    | Error msg ->
+      (* Keyword/FTS search stays usable: close this handle and let the caller
+         fall back to a keyword-only open instead of silently keeping an
+         incomplete vector index. *)
+      Sqlite_memory.close mem;
+      Error (`Db_error msg)
+    | Ok () ->
+      (* This table only held the pre-PAR model identity. PAR's memory metadata
+         is now authoritative; dropping the host copy prevents split-brain on
+         downgrade or later model changes. *)
+      ignore (Sqlite3.exec db "DROP TABLE IF EXISTS par_code_embedding_state");
+      Ok t
 
 let close t =
   Sqlite_memory.close t.mem
 
 (* -- embedding identity/rebuild ------------------------------------------ *)
-
-(* PAR 0.22 owns embedding identity, transactional rebuilds, and vector-table
-   replacement. Keep this host-facing wrapper so callers can request a
-   rebuild, but never mutate SDK-owned vector tables here. *)
-let rebuild_embedding_index t =
-  match Sqlite_memory.rebuild_embeddings t.mem with
-  | Ok count -> Ok count
-  | Error e -> Error (`Db_error (Memory_error.to_string e))
 
 let resolve_project_id () =
   let ic = Unix.open_process_in "git rev-parse --show-toplevel 2>/dev/null" in

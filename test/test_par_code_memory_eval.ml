@@ -267,21 +267,34 @@ let test_vector_index_sync_and_rebuild () =
           (add_mem seed ~project_id:"p" ~kind:Gotcha
              ~content:"auth module has a race condition"
              ~summary:"auth race");
+        ignore
+          (add_mem seed ~project_id:"p" ~kind:Convention
+             ~content:"认证流程需要审计"
+             ~summary:"auth audit");
         Par_code_memory.close seed;
         let db =
           open_ok ~embedding_fn:embed8 ~embedding_model:"embed-a" ~dimension:8 ()
         in
         Alcotest.(check (option int)) "vec dimension 8" (Some 8)
           (Par_code_memory.vector_dimension db);
+        Alcotest.(check int) "backfill embedded both legacy memories" 2
+          (List.length !calls);
         let hits = recall_ok db ~project_id:"p" ~query:"认证" in
         Alcotest.(check bool) "semantic recall via vec0" true
           (List.exists
              (fun (m : Par_code_memory.memory) ->
                 m.summary = "auth race")
              hits);
+        Alcotest.(check bool) "semantic recall includes second memory" true
+          (List.exists
+             (fun (m : Par_code_memory.memory) ->
+                m.summary = "auth audit")
+             hits);
         let raw = Par_code_memory.raw_db db in
-        Alcotest.(check int) "one vector row" 1
+        Alcotest.(check int) "two vector rows after backfill" 2
           (raw_int raw "SELECT count(*) FROM memory_entries_vec");
+        Alcotest.(check int) "two memory rows survive" 2
+          (raw_int raw "SELECT count(*) FROM memory_entries");
         Alcotest.(check string) "PAR metadata model recorded" "embed-a"
           (raw_text raw
              "SELECT value FROM memory_store_meta WHERE key = 'embedding_model'");
@@ -291,7 +304,7 @@ let test_vector_index_sync_and_rebuild () =
           open_ok ~embedding_fn:embed8 ~embedding_model:"embed-b" ~dimension:8 ()
         in
         let raw2 = Par_code_memory.raw_db db in
-        Alcotest.(check int) "embedding called for new model" 1
+        Alcotest.(check int) "embedding called for both memories on new model" 2
           (List.length !calls);
         Alcotest.(check string) "PAR metadata model updated" "embed-b"
           (raw_text raw2
@@ -313,11 +326,44 @@ let test_vector_index_sync_and_rebuild () =
                      m.summary = "auth race")
                   hits4);
              let raw4 = Par_code_memory.raw_db db4 in
-             Alcotest.(check int) "one vector row after rebuild" 1
+             Alcotest.(check int) "two vector rows after rebuild" 2
                (raw_int raw4 "SELECT count(*) FROM memory_entries_vec");
              Alcotest.(check string) "PAR metadata dimension updated" "4"
                (raw_text raw4
                   "SELECT value FROM memory_store_meta WHERE key = 'embedding_dimension'"))))
+
+let test_backfill_failure_falls_back_to_keyword () =
+  with_vec_extension (fun () ->
+    with_temp_home (fun ~tmpdir:_ ->
+      let seed = open_ok ~dimension:8 () in
+      ignore
+        (add_mem seed ~project_id:"p" ~kind:Gotcha
+           ~content:"auth module has a race condition"
+           ~summary:"auth race");
+      ignore
+        (add_mem seed ~project_id:"p" ~kind:Convention
+           ~content:"项目统一使用两空格缩进"
+           ~summary:"indent rule");
+      Par_code_memory.close seed;
+      let failing _ = Error "embedding endpoint offline" in
+      (match
+         Par_code_memory.open_db ~embedding_fn:failing ~embedding_model:"embed-x"
+           ~dimension:8 ()
+       with
+       | Error (`Db_error msg) ->
+         Alcotest.(check bool) "error explains backfill failure" true
+           (string_contains msg "embedding backfill")
+       | Ok _ -> Alcotest.fail "open must fail when backfilling old memories fails");
+      let keyword = open_ok () in
+      Fun.protect
+        ~finally:(fun () -> Par_code_memory.close keyword)
+        (fun () ->
+           Alcotest.(check int) "memories remain after failed backfill" 2
+             (List.length (summaries keyword ~project_id:"p"));
+           Alcotest.(check bool) "keyword recall still works" true
+             (List.exists
+                (fun (m : Par_code_memory.memory) -> m.summary = "auth race")
+                (recall_ok keyword ~project_id:"p" ~query:"auth")))))
 
 let () =
   Alcotest.run "par_code_memory_eval"
@@ -334,4 +380,6 @@ let () =
           test_embedding_without_vec0_does_not_break_add;
         Alcotest.test_case "vector index sync and rebuild" `Quick
           test_vector_index_sync_and_rebuild;
+        Alcotest.test_case "backfill failure falls back to keyword" `Quick
+          test_backfill_failure_falls_back_to_keyword;
       ] ]
