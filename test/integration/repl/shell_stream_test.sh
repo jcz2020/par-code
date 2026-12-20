@@ -36,6 +36,17 @@ test_shell_escape_cancels_only_the_command() {
   tmux_kill
 }
 
+test_shell_missing_command_shows_error() {
+  setup_home; trap teardown_home EXIT
+  tmux_spawn
+  tmux_wait_for '›' 8
+  tmux_send '!definitely-no-such-command-for-shell-test'
+  tmux_wait_for 'command not found' 8
+  tmux_assert_contains 'command not found'
+  tmux_kill
+}
+
 test_case "shell output streams before the command exits" test_shell_output_streams_before_exit
 test_case "Esc cancels only the running command"          test_shell_escape_cancels_only_the_command
+test_case "missing command error is visible"              test_shell_missing_command_shows_error
 run_tests "$@"

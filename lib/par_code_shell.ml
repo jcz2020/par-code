@@ -10,6 +10,21 @@ let is_space = function ' ' | '\t' -> true | _ -> false
 
 exception Spawn_error of string
 
+(** [contains_substring haystack needle] — Eio reports spawn failures through
+    [Printexc.to_string], which prefixes the payload with the exception path
+    ([Eio.Io Process Executable_not_found "..."]), so the error kind can only be
+    recognised as a substring, never as a prefix. *)
+let contains_substring haystack needle =
+  let n = String.length haystack and m = String.length needle in
+  if m = 0 then true
+  else
+    let rec go i =
+      if i + m > n then false
+      else if String.sub haystack i m = needle then true
+      else go (i + 1)
+    in
+    go 0
+
 (** Split a command line into argv with shell-like quoting but no expansion:
     single quotes are literal, a backslash escapes the next byte, and an
     unterminated quote yields the tokens collected so far. *)
@@ -86,17 +101,25 @@ let rec run ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
   | None -> None
   | Some (code, out, err, _cancelled) -> Some (code, out, err)
 
-(** Stream stdout/stderr through PAR's portable process transport. Cancellation
-    terminates the whole POSIX process group or Windows process tree; readers
-    then receive EOF when the transport closes the inherited pipe handles.
-    [sleep] comes from the caller because this module has no clock.
+(** Stream stdout/stderr through PAR's portable process transport.
+
+    Cancellation is two-stage: the first time [cancelled] returns [true] the
+    direct child gets [SIGTERM] through [Par.Process_transport.signal] and the
+    command has [grace_seconds] (default 2.0, injectable for tests) to flush
+    and exit on its own; once the grace period is over [terminate] kills the
+    whole POSIX process group or Windows process tree. On Windows
+    [Par.Process_transport.signal] maps every signal to [TerminateProcess] and
+    only reaches the direct child, so there is no graceful stage and
+    cancellation goes straight to [terminate]. Readers receive EOF when the
+    transport closes the inherited pipe handles. [sleep] comes from the caller
+    because this module has no clock.
     Returns [(code, stdout, stderr, cancelled)]. *)
 and run_streaming ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
     ~(cwd : Eio.Fs.dir_ty Eio.Path.t)
     ?(on_line : [ `Stdout | `Stderr ] -> string -> unit = fun _ _ -> ())
     ?(cancelled : unit -> bool = fun () -> false)
     ?(sleep : float -> unit = fun _ -> Eio.Fiber.yield ())
-    ?(max_capture_bytes = max_int) (argv : string list) :
+    ?(grace_seconds = 2.0) ?(max_capture_bytes = max_int) (argv : string list) :
     (int * string * string * bool) option =
   match argv with
   | [] -> None
@@ -139,7 +162,7 @@ and run_streaming ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
             (Spawn_error
                (match error with
                 | Par.Types.External_failure msg
-                  when String.starts_with ~prefix:"Executable_not_found" msg ->
+                  when contains_substring msg "Executable_not_found" ->
                   Printf.sprintf "command not found: %s" prog
                 | _ -> Par_code_error.error_to_string error))
       in
@@ -162,14 +185,36 @@ and run_streaming ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
                `Stop_daemon);
            let finished = ref false in
            let was_cancelled = ref false in
+           let poll = 0.05 in
            Eio.Fiber.fork ~sw:sw2 (fun () ->
-               while not !finished do
-                 if cancelled () && not !was_cancelled then begin
-                   was_cancelled := true;
-                   Par.Process_transport.terminate proc
-                 end;
-                 sleep 0.05
-               done);
+               (* [grace_left] is [None] while nothing was cancelled yet, then
+                  counts the remaining grace period down to the forced
+                  [terminate]. *)
+               let rec go grace_left =
+                 if !finished then ()
+                 else
+                   match grace_left with
+                   | None ->
+                     if cancelled () then begin
+                       was_cancelled := true;
+                       if Sys.os_type = "Win32" then
+                         Par.Process_transport.terminate proc
+                       else begin
+                         Par.Process_transport.signal proc Sys.sigterm;
+                         go (Some grace_seconds)
+                       end
+                     end else begin
+                       sleep poll;
+                       go None
+                     end
+                   | Some left ->
+                     if left <= 0.0 then Par.Process_transport.terminate proc
+                     else begin
+                       sleep poll;
+                       go (Some (left -. poll))
+                     end
+               in
+               go None);
            let status = Par.Process_transport.await proc in
            finished := true;
            let waited = ref 0.0 in

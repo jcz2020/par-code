@@ -2665,8 +2665,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
             | None ->
               (let started = Unix.gettimeofday () in
                let rendered = ref 0 in
+               let stderr_rendered = ref false in
                let announced_truncation = ref false in
                let on_line tag line =
+                 (match tag with
+                  | `Stderr -> stderr_rendered := true
+                  | `Stdout -> ());
                  if String.trim line <> "" then
                    if !rendered < 1000 then begin
                      incr rendered;
@@ -2688,7 +2692,16 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                | None ->
                  Par_code_ui.render_warning ui
                    "[shell] no process manager in this runtime"
-               | Some (code, _out, _err, was_cancelled) ->
+               | Some (code, _out, err, was_cancelled) ->
+                 (* Spawn errors (notably a missing executable) are returned in
+                    [err] without ever flowing through [on_line]. Surface them
+                    on screen; ordinary stderr was already streamed with the
+                    [! ] prefix. *)
+                 if String.trim err <> "" && not !stderr_rendered then
+                   String.split_on_char '\n' err
+                   |> List.iter (fun line ->
+                          if String.trim line <> "" then
+                            Par_code_screen.append_text screen ("! " ^ line));
                  let elapsed = Unix.gettimeofday () -. started in
                  if was_cancelled then
                    Par_code_ui.render_cancel ui
