@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT_FILE = sys.argv[1]
@@ -23,6 +24,8 @@ MOCK_BIND = os.environ.get("MOCK_BIND", "127.0.0.1")
 MOCK_DISTILL = os.environ.get("MOCK_DISTILL", "") in ("1", "true", "yes")
 MOCK_REPLY_TEXT = os.environ.get("MOCK_REPLY_TEXT", "MOCK_OK")
 MOCK_FINISH_REASON = os.environ.get("MOCK_FINISH_REASON", "")
+MOCK_CHECKPOINT_DELAY = float(os.environ.get("MOCK_CHECKPOINT_DELAY", "0") or "0")
+MOCK_CHAT_DELAY = float(os.environ.get("MOCK_CHAT_DELAY", "0") or "0")
 MOCK_TOOL_PATH = os.environ.get("MOCK_TOOL_PATH", "")
 MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
 MOCK_MEMORY_TOOL = os.environ.get("MOCK_MEMORY_TOOL", "") in ("1", "true", "yes")
@@ -165,7 +168,12 @@ class Handler(BaseHTTPRequestHandler):
             msg_text(m) for m in messages if m.get("role") == "system"
         ).lower()
         reasoning = None
-        if "session checkpoint agent" in system_text:
+        is_checkpoint = "session checkpoint agent" in system_text
+        if is_checkpoint and MOCK_CHECKPOINT_DELAY > 0:
+            time.sleep(MOCK_CHECKPOINT_DELAY)
+        if (not is_checkpoint) and MOCK_CHAT_DELAY > 0:
+            time.sleep(MOCK_CHAT_DELAY)
+        if is_checkpoint:
             text = json.dumps({
                 "task": "COMPACT_TASK_SENTINEL",
                 "decisions": ["COMPACT_DECISION_SENTINEL"],

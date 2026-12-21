@@ -636,7 +636,8 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
     Par_code_cost.create ~path:host_db_path
   in
   let event_bus =
-    Par_code_cost.make_event_bus cost_ledger ~switch
+    Par_code_cost.make_event_bus
+      ~on_event:Par_code_ui.emit_event cost_ledger ~switch
   in
   match
     Runtime.create ~persistence:pers ~llm ~embeddings ~config:runtime_config

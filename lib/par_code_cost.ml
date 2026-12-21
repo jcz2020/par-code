@@ -122,7 +122,7 @@ let record t ~session_id (event : Types.event) =
       ~total:usage.Types.total_tokens
   | _ -> ()
 
-let make_event_bus t ~switch =
+let make_event_bus ?(on_event = fun _ -> ()) t ~switch =
   let bus = Par.Event_bus.create Par.Runtime.default_event_bus_config in
   Par.Event_bus.start_dispatcher bus switch;
   let raw = Par.Event_bus.to_service bus in
@@ -131,6 +131,7 @@ let make_event_bus t ~switch =
     publish_fn =
       (fun evt ->
          record t ~session_id:!current_session evt;
+         (try on_event evt with _ -> ());
          raw.publish_fn evt);
     set_session_id_fn =
       (fun session_id ->

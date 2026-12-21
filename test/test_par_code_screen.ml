@@ -279,6 +279,62 @@ let doom_warning_waits_for_parallel_tools () =
        Alcotest.(check string) "flush precedes warning" "flush"
          (List.nth !events 1))
 
+(* Background notices queue until the single paint boundary drains them after
+   the streamed answer; draining twice must never duplicate a notice. *)
+let notification_queue_drains_after_streamed_text () =
+  Par_code_ui.install_notification_queue ();
+  let images = ref [] in
+  let backend =
+    Par_code_ui.create_screen_backend ~sink:(fun img ->
+        images := img :: !images)
+  in
+  let image_text img =
+    Par_code_ui.lines img
+    |> List.map (fun runs -> String.concat "" (List.map fst runs))
+    |> String.concat "\n"
+  in
+  Fun.protect
+    ~finally:(fun () ->
+      Par_code_ui.set_notification_hook None;
+      Par_code_ui.clear_notification_queue ())
+    (fun () ->
+       Par_code_ui.render_llm_chunk backend
+         (Par.Types.Text_delta { text = "STREAMED_BODY" });
+       Par_code_ui.flush_markdown backend;
+       let before = List.length !images in
+       Par_code_ui.notify_notice "BG_CHECKPOINT_DONE";
+       Par_code_ui.notify_event "[event] workflow completed";
+       Alcotest.(check int) "no paint from background enqueue" before
+         (List.length !images);
+       Par_code_ui.drain_notifications backend;
+       Par_code_ui.drain_notifications backend;
+       let all = List.rev !images |> List.map image_text |> String.concat "\n" in
+       let pos needle =
+         let rec go i =
+           if i + String.length needle > String.length all then -1
+           else if String.sub all i (String.length needle) = needle then i
+           else go (i + 1)
+         in
+         go 0
+       in
+       Alcotest.(check bool) "streamed body before notices" true
+         (pos "STREAMED_BODY" >= 0
+          && pos "STREAMED_BODY" < pos "BG_CHECKPOINT_DONE"
+          && pos "BG_CHECKPOINT_DONE" < pos "[event] workflow completed");
+       let count needle =
+         let c = ref 0 in
+         for i = 0 to String.length all - String.length needle do
+           if String.sub all i (String.length needle) = needle then incr c
+         done;
+         !c
+       in
+       Alcotest.(check int) "checkpoint notice once" 1
+         (count "BG_CHECKPOINT_DONE");
+       Alcotest.(check int) "event notice once" 1
+         (count "[event] workflow completed");
+       Alcotest.(check int) "queue empty" 0
+         (Par_code_ui.pending_notification_count ()))
+
 (* v0.15.4: the tail of a split mouse report must never become typed text. *)
 let mouse_tail_is_dropped () =
   let check name expected input =
@@ -861,6 +917,8 @@ let () =
             tool_summary_counts_by_kind
         ; Alcotest.test_case "doom_warning_waits_for_parallel_tools" `Quick
             doom_warning_waits_for_parallel_tools
+        ; Alcotest.test_case "notification_queue_drains_after_streamed_text" `Quick
+            notification_queue_drains_after_streamed_text
         ; Alcotest.test_case "verbosity_fold_plan" `Quick verbosity_fold_plan
         ; Alcotest.test_case "paste_chips_expand" `Quick paste_chips_expand
         ; Alcotest.test_case "picker_filter_matches" `Quick

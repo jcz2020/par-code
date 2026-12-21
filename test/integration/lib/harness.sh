@@ -44,7 +44,7 @@ tmux_spawn() {
   # REPL test time out because the unquoted command split at the first space.
   local vec_env="PAR_VEC_EXTENSION_PATH=$(printf '%q' "${PAR_VEC_EXTENSION_PATH:-}")"
   tmux new-session -d -s "$SESSION_ID" -x 200 -y 50 \
-    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=1 PAR_NO_CHECKPOINT=1 PAR_EMBEDDING_AUTO_DETECT=${PAR_EMBEDDING_AUTO_DETECT:-1} $vec_env $(printf '%q' "$PAR_BIN") $extra_args"
+    "env TERM=screen-256color HOME=$(printf '%q' "$HOME") PAR_NO_UPDATE_CHECK=1 PAR_NO_MODEL_REFRESH=1 PAR_NO_AUTO_EXTRACT=${PAR_NO_AUTO_EXTRACT:-1} PAR_NO_CHECKPOINT=${PAR_NO_CHECKPOINT:-1} PAR_EMBEDDING_AUTO_DETECT=${PAR_EMBEDDING_AUTO_DETECT:-1} $vec_env $(printf '%q' "$PAR_BIN") $extra_args"
 }
 
 tmux_wait_for() {

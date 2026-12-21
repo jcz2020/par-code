@@ -19,7 +19,12 @@ val create : path:string -> t
 val close : t -> unit
 
 val make_event_bus :
-  t -> switch:Eio.Switch.t -> Par.Types.event_bus_service
+  ?on_event:(Par.Types.event -> unit) ->
+  t ->
+  switch:Eio.Switch.t ->
+  Par.Types.event_bus_service
+(** [on_event] observes every published event before the SDK dispatcher fans it
+    out; exceptions are ignored so accounting never breaks delivery. *)
 
 val set_current : t -> unit
 val clear_current : unit -> unit

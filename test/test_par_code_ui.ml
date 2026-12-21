@@ -589,6 +589,80 @@ let finish_reason_notice_mapping () =
   Alcotest.(check (option string)) "tool calls are clean" None
     (notice Par.Types.Tool_calls)
 
+let notification_hook_queue_order () =
+  Par_code_ui.install_notification_queue ();
+  Par_code_ui.notify_notice "notice-one";
+  Par_code_ui.notify_warning "warning-two";
+  Par_code_ui.notify_error "error-three";
+  Par_code_ui.notify_success "success-four";
+  Par_code_ui.notify_event "[event] synthetic";
+  Alcotest.(check int) "queued five" 5
+    (Par_code_ui.pending_notification_count ());
+  let seen = ref [] in
+  let backend =
+    Par_code_ui.create_screen_backend ~sink:(fun img ->
+        let text =
+          Par_code_ui.lines img
+          |> List.map (fun runs -> String.concat "" (List.map fst runs))
+          |> String.concat "\n"
+        in
+        seen := text :: !seen)
+  in
+  Par_code_ui.drain_notifications backend;
+  let all = List.rev !seen |> String.concat "\n" in
+  Alcotest.(check int) "drained" 0
+    (Par_code_ui.pending_notification_count ());
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool) ("contains " ^ needle) true
+         (contains all needle))
+    [ "notice-one"; "warning-two"; "error-three"; "success-four";
+      "[event] synthetic" ];
+  let pos n =
+    let rec go i =
+      if i + String.length n > String.length all then -1
+      else if String.sub all i (String.length n) = n then i
+      else go (i + 1)
+    in
+    go 0
+  in
+  Alcotest.(check bool) "FIFO order" true
+    (pos "notice-one" < pos "warning-two"
+     && pos "warning-two" < pos "error-three"
+     && pos "error-three" < pos "success-four"
+     && pos "success-four" < pos "[event] synthetic");
+  Par_code_ui.set_notification_hook None;
+  Par_code_ui.clear_notification_queue ()
+
+let notification_no_hook_falls_back_to_stdout () =
+  Par_code_ui.set_notification_hook None;
+  let tmp = Filename.temp_file "par_notify_stdout" ".txt" in
+  let fd =
+    Unix.openfile tmp [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o600
+  in
+  let saved = Unix.dup Unix.stdout in
+  Fun.protect
+    ~finally:(fun () ->
+      Unix.dup2 saved Unix.stdout;
+      Unix.close saved;
+      Unix.close fd;
+      (try Sys.remove tmp with _ -> ()))
+    (fun () ->
+       Unix.dup2 fd Unix.stdout;
+       Par_code_ui.notify_event "stdout-event-once";
+       flush stdout;
+       Unix.dup2 saved Unix.stdout;
+       let text = In_channel.with_open_bin tmp In_channel.input_all in
+       Alcotest.(check bool) "stdout received notice" true
+         (contains text "stdout-event-once");
+       let count = ref 0 in
+       for i = 0 to String.length text - String.length "stdout-event-once" do
+         if String.sub text i (String.length "stdout-event-once")
+            = "stdout-event-once"
+         then incr count
+       done;
+       Alcotest.(check int) "printed once" 1 !count)
+
 let () =
   Alcotest.run "par_code_ui"
     [ "composition", [
@@ -674,6 +748,12 @@ let () =
       "finish_reason", [
         Alcotest.test_case "notice mapping" `Quick
           finish_reason_notice_mapping;
+      ];
+      "notifications", [
+        Alcotest.test_case "hook queue order" `Quick
+          notification_hook_queue_order;
+        Alcotest.test_case "no hook falls back to stdout" `Quick
+          notification_no_hook_falls_back_to_stdout;
       ];
       "thinking", [
         Alcotest.test_case "first_meaningful_line" `Quick

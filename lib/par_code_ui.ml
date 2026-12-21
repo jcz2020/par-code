@@ -378,6 +378,58 @@ let render_success backend msg =
 let render_cancel backend msg =
   render_line backend (textf "⊘ %s" msg ~style:(style ~fg:Yellow ()))
 
+(* Unified notification/event queue for background fibers (checkpoint,
+   extraction, workflow events, immediate commands). With no hook installed
+   (one-shot/CLI) notifications print directly as before; the TUI installs the
+   queue hook and drains it only at its own paint boundary. *)
+type notification_kind = Notice | Warning | Error | Success | Event
+
+type notification = { kind : notification_kind; text : string }
+
+let notification_hook : (notification -> unit) option ref = ref None
+let notification_queue : notification Queue.t = Queue.create ()
+
+let render_notification backend (n : notification) =
+  match n.kind with
+  | Notice | Event -> render_notice backend n.text
+  | Warning -> render_warning backend n.text
+  | Error -> render_error backend n.text
+  | Success -> render_success backend n.text
+
+let set_notification_hook hook = notification_hook := hook
+
+let queue_notification n = Queue.push n notification_queue
+
+let install_notification_queue () =
+  Queue.clear notification_queue;
+  notification_hook := Some queue_notification
+
+let clear_notification_queue () = Queue.clear notification_queue
+let pending_notification_count () = Queue.length notification_queue
+
+let notify kind text =
+  let n = { kind; text } in
+  match !notification_hook with
+  | Some f -> f n
+  | None -> render_notification (create_backend ()) n
+
+let notify_notice text = notify Notice text
+let notify_warning text = notify Warning text
+let notify_error text = notify Error text
+let notify_success text = notify Success text
+let notify_event text = notify Event text
+
+let drain_notifications backend =
+  while not (Queue.is_empty notification_queue) do
+    render_notification backend (Queue.pop notification_queue)
+  done
+
+let event_hook : (Par.Types.event -> unit) option ref = ref None
+let set_event_hook hook = event_hook := hook
+
+let emit_event (evt : Par.Types.event) =
+  match !event_hook with Some f -> f evt | None -> ()
+
 (* v0.14.0 S2: when the full-screen UI is active, a modal that reads /dev/tty
    must first give the terminal back. The REPL installs these hooks; in line
    mode they stay empty and nothing changes. *)

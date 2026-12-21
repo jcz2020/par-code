@@ -183,6 +183,34 @@ val close : backend -> unit
 (** {1 High-level rendering} *)
 
 val render_error : backend -> string -> unit
+type notification_kind = Notice | Warning | Error | Success | Event
+
+type notification = { kind : notification_kind; text : string }
+
+val set_notification_hook : (notification -> unit) option -> unit
+val queue_notification : notification -> unit
+val install_notification_queue : unit -> unit
+val clear_notification_queue : unit -> unit
+val pending_notification_count : unit -> int
+val render_notification : backend -> notification -> unit
+val notify : notification_kind -> string -> unit
+val notify_notice : string -> unit
+val notify_warning : string -> unit
+val notify_error : string -> unit
+val notify_success : string -> unit
+val notify_event : string -> unit
+val drain_notifications : backend -> unit
+(** [notify_*] enqueues when a hook is installed (the TUI installs
+    [install_notification_queue]) and otherwise renders to stdout through a
+    fresh backend, preserving one-shot/CLI output. [drain_notifications]
+    renders queued notifications to [backend] in FIFO order; call it only at a
+    single TUI paint boundary. *)
+
+val set_event_hook : (Par.Types.event -> unit) option -> unit
+val emit_event : Par.Types.event -> unit
+(** Event-bus fan-out hook used by [Par_code_cost.make_event_bus]; the REPL
+    turns relevant workflow events into queued notices. *)
+
 val render_warning : backend -> string -> unit
 val render_notice : backend -> string -> unit
 val render_success : backend -> string -> unit

@@ -129,6 +129,33 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         Par_code_screen.append_truncated screen img;
         if !ticker_painters = 0 then Par_code_screen.render screen)
   in
+  Par_code_ui.install_notification_queue ();
+  let drain_notices () = Par_code_ui.drain_notifications ui in
+  let workflow_event_notice = function
+    | Types.Workflow_started { workflow_run_id } ->
+      Some
+        (Printf.sprintf "[event] workflow %s started"
+           (Types.Workflow_run_id.to_string workflow_run_id))
+    | Types.Workflow_completed { workflow_run_id } ->
+      Some
+        (Printf.sprintf "[event] workflow %s completed"
+           (Types.Workflow_run_id.to_string workflow_run_id))
+    | Types.Workflow_failed { workflow_run_id; error } ->
+      Some
+        (Printf.sprintf "[event] workflow %s failed: %s"
+           (Types.Workflow_run_id.to_string workflow_run_id)
+           (Par_code_setup.error_to_string error))
+    | Types.Approval_requested { prompt; allowed_roles } ->
+      Some
+        (Printf.sprintf "[event] approval requested: %s (roles: %s)"
+           prompt (String.concat ", " allowed_roles))
+    | _ -> None
+  in
+  Par_code_ui.set_event_hook
+    (Some (fun evt ->
+         match workflow_event_notice evt with
+         | Some text -> Par_code_ui.notify_event text
+         | None -> ()));
   let pending_images = ref initial_images in
   (match startup_warning with
    | Some msg -> Par_code_ui.render_warning ui msg
@@ -204,6 +231,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 (* v0.15.6: one bad tick must not kill the only reader the turn
                    has. Log it and keep the loop alive. *)
                 (try
+                   drain_notices ();
                    incr i;
                    let overlay = Par_code_screen.overlay_open screen in
                    let cancel_now =
@@ -265,6 +293,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               (try Eio.Time.sleep clock 0.15 with _ -> ());
               if not !finished then
                 (try
+                   drain_notices ();
                    let overlay = Par_code_screen.overlay_open screen in
                    if
                      (not overlay)
@@ -862,7 +891,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
        | Error e ->
          (* The runtime did not move; put the old config back. *)
          Par_code_config.save old;
-         Par_code_ui.render_error ui (Printf.sprintf "[model] %s" e)
+         Par_code_ui.notify_error (Printf.sprintf "[model] %s" e)
        | Ok () ->
          model_name := model;
          profile_name := cfg.provider;
@@ -874,18 +903,18 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
            | Some p -> Printf.sprintf "%s/%s" p model
            | None -> model
          in
-         Par_code_ui.render_success ui
+         Par_code_ui.notify_success
            (Printf.sprintf "model \xe2\x86\x92 %s" shown);
          let target, base, allowed =
            Par_code_config.active_memory_status cfg
          in
          let show_status () =
            if allowed then
-             Par_code_ui.render_success ui
+             Par_code_ui.notify_success
                (Par_code_i18n.ts "memory.consent.enabled"
                   [ target.name; base ])
            else
-             Par_code_ui.render_warning ui
+             Par_code_ui.notify_warning
                (Par_code_i18n.ts "memory.consent.off_hint"
                   [ target.name; base ])
          in
@@ -905,7 +934,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     in
     match target with
     | None ->
-      Par_code_ui.render_error ui
+      Par_code_ui.notify_error
         (Printf.sprintf
            "[provider] unknown provider '%s'; try /provider to list" name)
     | Some p ->
@@ -914,7 +943,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         else match p.models with m :: _ -> m | [] -> ""
       in
       if model = "" then
-        Par_code_ui.render_error ui
+        Par_code_ui.notify_error
           (Printf.sprintf
              "[provider] %s has no model yet; use /model %s/<model>" p.name p.name)
       else apply_model_now ~provider:p.name model
@@ -1443,7 +1472,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
        Par_code_config.save { c with Par_code_config.verbosity = verbosity_label v }
      | None -> ());
     refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
-    Par_code_ui.render_success ui
+    Par_code_ui.notify_success
       (Printf.sprintf "verbosity \xe2\x86\x92 %s" (verbosity_label v))
   in
   let immediate_command (line : string) : bool =
@@ -1710,7 +1739,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
        | Some tok ->
          cancel_pending := true;
          Par.Cancellation.request_cancel tok Types.User_cancelled;
-         Par_code_ui.render_notice ui
+         Par_code_ui.notify_notice
            "\n[cancelling \xe2\x80\x94 Ctrl+C again to force exit]"
        | None ->
          (* tiny race: invoke just returned; treat as prompt-time *)
@@ -2652,6 +2681,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
        outside the screen loop, and Cmdliner would print it as an internal
        error, so it exits like a normal quit. *)
     let read_input () =
+      drain_notices ();
       update_ctx ();
       refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
       (* The mode lives in the status bar; keep the input line quiet. *)

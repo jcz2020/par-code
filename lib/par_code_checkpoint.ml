@@ -1,7 +1,7 @@
 open Par
 
-let ui_error msg = Par_code_ui.render_error (Par_code_ui.create_backend ()) msg
-let ui_notice msg = Par_code_ui.render_notice (Par_code_ui.create_backend ()) msg
+let ui_error msg = Par_code_ui.notify_error msg
+let ui_notice msg = Par_code_ui.notify_notice msg
 
 let checkpoint_writer_agent_id = "checkpoint-writer"
 
