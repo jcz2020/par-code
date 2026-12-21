@@ -548,6 +548,38 @@ let summary_falls_back () =
   Alcotest.(check string) "all empty" ""
     (Par_code_checkpoint.summarize (make_entry ~task:"" ()))
 
+let scalar_int_cp db sql =
+  let stmt = Sqlite3.prepare db sql in
+  Fun.protect
+    ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+    (fun () ->
+       match Sqlite3.step stmt with
+       | Sqlite3.Rc.ROW -> Sqlite3.column_int stmt 0
+       | _ -> -1)
+
+let deleted_session_skips_checkpoint_and_extraction () =
+  with_temp_db (fun ~tmpdir:_ db ->
+      let raw = Par_code_memory.raw_db db in
+      let conv = make_conv ~user_text:"hello" ~assistant_text:"hi" in
+      let gone sid = sid = "deleted-session" in
+      (* Both functions bail out before touching the runtime; a tombstoned
+         session must produce no checkpoint and no extracted memory. *)
+      (match
+         Par_code_checkpoint.run_checkpoint_result
+           ~extract:true ~is_deleted:gone ~rt:(Obj.magic ()) db
+           ~session_id:"deleted-session" ~project_id:"p" conv ~turn_number:1
+       with
+       | Ok `Skipped -> ()
+       | Ok (`Stored _) -> Alcotest.fail "deleted session stored a checkpoint"
+       | Error msg -> Alcotest.failf "unexpected error: %s" msg);
+      Par_code_extractor.run_extraction ~session_id:"deleted-session"
+        ~is_deleted:gone (Obj.magic ()) db ~project_id:"p" conv;
+      Alcotest.(check int) "no checkpoint rows written" 0
+        (scalar_int_cp raw
+           "SELECT count(*) FROM checkpoints WHERE session_id='deleted-session'");
+      Alcotest.(check int) "no memory rows extracted" 0
+        (scalar_int_cp raw "SELECT count(*) FROM memory_entries"))
+
 let () =
   Alcotest.run "par_checkpoint"
     [ "schema", [
@@ -609,5 +641,9 @@ let () =
           compaction_summary_prefers_checkpoint;
         Alcotest.test_case "falls_back_to_requests" `Quick
           compaction_summary_falls_back_to_requests;
+      ];
+      "deleted_guards", [
+        Alcotest.test_case "skip checkpoint and extraction" `Quick
+          deleted_session_skips_checkpoint_and_extraction;
       ];
     ]

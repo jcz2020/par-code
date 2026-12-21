@@ -416,7 +416,29 @@ let table_exists db name =
        ignore (Sqlite3.bind_text stmt 1 name);
        Sqlite3.step stmt = Sqlite3.Rc.ROW)
 
+(* Process-wide tombstones for deleted sessions. Background checkpoint /
+   extraction fibers can survive a deletion and would otherwise write rows
+   back after the user deleted the session; UUIDs are never reused, so a
+   bounded in-memory set is enough (it dies with the process). *)
+let deleted_sessions : (string, unit) Hashtbl.t = Hashtbl.create 16
+let deleted_order : string Queue.t = Queue.create ()
+let max_deleted_sessions = 1024
+
+let mark_session_deleted session_id =
+  let sid = String.trim session_id in
+  if sid <> "" && not (Hashtbl.mem deleted_sessions sid) then begin
+    Hashtbl.add deleted_sessions sid ();
+    Queue.push sid deleted_order;
+    while Queue.length deleted_order > max_deleted_sessions do
+      Hashtbl.remove deleted_sessions (Queue.pop deleted_order)
+    done
+  end
+
+let is_session_deleted session_id =
+  Hashtbl.mem deleted_sessions (String.trim session_id)
+
 let delete_host_data (session_id : string) : (unit, string) result =
+  mark_session_deleted session_id;
   let path = persistence_path () in
   if not (Sys.file_exists path) then Ok ()
   else
@@ -468,6 +490,7 @@ let delete_host_data (session_id : string) : (unit, string) result =
 
 let delete (session_id : string) :
     (Types.session_delete_result * string option, string) result =
+  mark_session_deleted session_id;
   match
     with_persistence (fun db ->
         match Sqlite_persistence.delete_session db session_id with

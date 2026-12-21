@@ -62,6 +62,7 @@ val format_checkpoints : checkpoint_entry list -> string
 
 val run_checkpoint :
   ?extract:bool ->
+  ?is_deleted:(string -> bool) ->
   rt:Par.Runtime.runtime ->
   Par_code_memory.t ->
   session_id:string -> project_id:string ->
@@ -77,6 +78,7 @@ val run_checkpoint :
 
 val run_checkpoint_result :
   ?extract:bool ->
+  ?is_deleted:(string -> bool) ->
   rt:Par.Runtime.runtime ->
   Par_code_memory.t ->
   session_id:string -> project_id:string ->
@@ -88,6 +90,7 @@ val run_checkpoint_result :
 
 val maybe_checkpoint :
   ?extract:bool ->
+  ?is_deleted:(string -> bool) ->
   rt:Par.Runtime.runtime ->
   Par_code_memory.t ->
   in_flight:bool ref ->
@@ -102,4 +105,6 @@ val maybe_checkpoint :
     [auto_extract] setting; the manual /checkpoint command is unaffected. The [in_flight] ref is set true when a fiber is
     dispatched and reset false on every exit path (Ok/Error/exception) via
     Fun.protect. Concurrent calls while in_flight are dropped (throttle).
+    [is_deleted] (session tombstone) is checked before dispatch, before the
+    model call, after it returns, before storing, and before extraction.
     Non-fatal — errors are logged to stderr from inside the fiber. *)

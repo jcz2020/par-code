@@ -219,30 +219,37 @@ let deduplicate (mem_db : Par_code_memory.t) ~project_id (r : extraction_result)
 
 let error_to_string = Par_code_error.error_to_string
 
-let run_extraction (rt : Runtime.runtime) (mem_db : Par_code_memory.t)
+let run_extraction ?(session_id = "") ?(is_deleted = fun _ -> false)
+    (rt : Runtime.runtime) (mem_db : Par_code_memory.t)
     ~project_id (conv : Types.conversation) : unit =
+  let gone () = session_id <> "" && is_deleted session_id in
   let transcript = serialize_transcript conv in
-  if transcript = "" then ()
+  if gone () || transcript = "" then ()
   else begin
     ui_notice "[extracting memories...]";
     match Runtime.invoke_generate rt ~agent_id:extractor_agent_id ~save:false ~update_current:false ~message:transcript () with
     | Error (e, _) ->
-      ui_error (Printf.sprintf "Warning: memory extraction failed: %s"
-        (error_to_string e))
+      if not (gone ()) then
+        ui_error (Printf.sprintf "Warning: memory extraction failed: %s"
+          (error_to_string e))
     | Ok result ->
-      let extractions = parse_extraction_response result.Types.text in
-      let new_count = ref 0 in
-      let dup_count = ref 0 in
-      List.iter (fun r ->
-        match deduplicate mem_db ~project_id r with
-        | `Duplicate _ -> incr dup_count
-        | `New (kind, content, summary, citations) ->
-          (match Par_code_memory.add mem_db ~project_id ~kind ~content ~summary
-                  ~citations ~source:`Agent with
-           | Ok _ -> incr new_count
-           | Error (`Db_error msg) ->
-              ui_warning (Printf.sprintf "Warning: failed to store memory: %s" msg))
-      ) extractions;
-      ui_notice (Printf.sprintf "Extracted %d memories (%d duplicates skipped)."
-        !new_count !dup_count)
+      if not (gone ()) then begin
+        let extractions = parse_extraction_response result.Types.text in
+        let new_count = ref 0 in
+        let dup_count = ref 0 in
+        List.iter (fun r ->
+          if not (gone ()) then
+            match deduplicate mem_db ~project_id r with
+            | `Duplicate _ -> incr dup_count
+            | `New (kind, content, summary, citations) ->
+              (match Par_code_memory.add mem_db ~project_id ~kind ~content ~summary
+                      ~citations ~source:`Agent with
+               | Ok _ -> incr new_count
+               | Error (`Db_error msg) ->
+                  ui_warning (Printf.sprintf "Warning: failed to store memory: %s" msg))
+        ) extractions;
+        if not (gone ()) then
+          ui_notice (Printf.sprintf "Extracted %d memories (%d duplicates skipped)."
+            !new_count !dup_count)
+      end
   end

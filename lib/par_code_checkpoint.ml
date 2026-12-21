@@ -422,7 +422,9 @@ let format_checkpoints (entries : checkpoint_entry list) : string =
     ) entries;
     Buffer.contents buf
 
-let run_checkpoint_result ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~turn_number =
+let run_checkpoint_result ?(extract = true)
+    ?(is_deleted = fun _ -> false) ~rt mem_db ~session_id ~project_id conv
+    ~turn_number =
   (* Synchronous checkpoint path. Used by:
      - Manual /checkpoint REPL command (user explicitly asked; willing to wait
        for verification)
@@ -430,49 +432,58 @@ let run_checkpoint_result ?(extract = true) ~rt mem_db ~session_id ~project_id c
        for the periodic path)
 
      Preserves v0.4.0's ~save:false ~update_current:false isolation. *)
-  let transcript = serialize_for_checkpoint conv ~turn_number in
-  if transcript = "" then Ok `Skipped
+  if is_deleted session_id then Ok `Skipped
   else
-    match Runtime.invoke_generate rt
-            ~agent_id:checkpoint_writer_agent_id
-            ~save:false ~update_current:false
-            ~message:transcript ()
-    with
-    | Error (err, _) ->
-      Error (Printf.sprintf "[checkpoint failed: %s]" (error_to_string err))
-    | Ok result ->
-      (match parse_checkpoint_response result.Types.text with
-       | None ->
-          Error "[checkpoint failed: unparseable JSON]"
-       | Some entry ->
-         let entry =
-           { entry with turn_number; timestamp = Unix.gettimeofday () }
-         in
-         (* Periodic checkpoints also refresh memory (v0.4.1 Pillar D). The
-            manual /checkpoint command passes ~extract:false: saving a
-            checkpoint is not a request to run an extra LLM extraction. *)
-         (match store_checkpoint mem_db ~session_id ~project_id entry with
-          | Ok () ->
-            if extract then
-              Par_code_extractor.run_extraction rt mem_db
-                ~project_id conv;
-            Ok (`Stored turn_number)
-          | Error (`Db_error e) ->
-            Error (Printf.sprintf "[checkpoint store failed: %s]" e)))
+    let transcript = serialize_for_checkpoint conv ~turn_number in
+    if transcript = "" then Ok `Skipped
+    else
+      match Runtime.invoke_generate rt
+              ~agent_id:checkpoint_writer_agent_id
+              ~save:false ~update_current:false
+              ~message:transcript ()
+      with
+      | Error (err, _) ->
+        if is_deleted session_id then Ok `Skipped
+        else
+          Error (Printf.sprintf "[checkpoint failed: %s]" (error_to_string err))
+      | Ok result ->
+        if is_deleted session_id then Ok `Skipped
+        else
+          (match parse_checkpoint_response result.Types.text with
+           | None -> Error "[checkpoint failed: unparseable JSON]"
+           | Some entry ->
+             let entry =
+               { entry with turn_number; timestamp = Unix.gettimeofday () }
+             in
+             if is_deleted session_id then Ok `Skipped
+             else
+               (* Periodic checkpoints also refresh memory (v0.4.1 Pillar D).
+                  The manual /checkpoint command passes ~extract:false. *)
+               (match store_checkpoint mem_db ~session_id ~project_id entry with
+                | Ok () ->
+                  if extract && not (is_deleted session_id) then
+                    Par_code_extractor.run_extraction rt mem_db
+                      ~session_id ~is_deleted ~project_id conv;
+                  Ok (`Stored turn_number)
+                | Error (`Db_error e) ->
+                  Error (Printf.sprintf "[checkpoint store failed: %s]" e)))
 
-let run_checkpoint ?(extract = true) ~rt mem_db ~session_id ~project_id conv ~turn_number =
+let run_checkpoint ?(extract = true) ?(is_deleted = fun _ -> false)
+    ~rt mem_db ~session_id ~project_id conv ~turn_number =
   match
-    run_checkpoint_result ~extract ~rt mem_db ~session_id ~project_id conv
-      ~turn_number
+    run_checkpoint_result ~extract ~is_deleted ~rt mem_db ~session_id
+      ~project_id conv ~turn_number
   with
   | Ok (`Stored n) ->
     ui_notice (Printf.sprintf "[checkpoint stored at turn %d]" n)
   | Ok `Skipped -> ()
   | Error msg -> ui_error msg
 
-let maybe_checkpoint ?(extract = true) ~rt mem_db ~in_flight ~session_id ~project_id conv
+let maybe_checkpoint ?(extract = true) ?(is_deleted = fun _ -> false)
+    ~rt mem_db ~in_flight ~session_id ~project_id conv
     ~turn_number ~enabled ~interval =
-  if not enabled then ()
+  if is_deleted session_id then ()
+  else if not enabled then ()
   else if turn_number mod interval <> 0 then ()
   else if !in_flight then ()  (* v0.4.1 Pillar A Caveat 4: throttle — don't
                                  stack background LLM calls *)
@@ -503,7 +514,7 @@ let maybe_checkpoint ?(extract = true) ~rt mem_db ~in_flight ~session_id ~projec
         (* Caveat 1: try/with guards against fiber death on unexpected exn.
            Caveat 4: in_flight reset on every exit path via Fun.protect. *)
         let body () =
-          run_checkpoint ~rt mem_db ~extract
+          run_checkpoint ~rt mem_db ~extract ~is_deleted
             ~session_id:session_id_snapshot
             ~project_id:project_id_snapshot
             conv_snapshot

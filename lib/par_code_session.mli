@@ -77,6 +77,14 @@ val fork : string -> (string, string) result
 (** Fork a session: copy its conversation to a new session ID.
     Returns [Ok new_id] on success. The original session is untouched. *)
 
+val mark_session_deleted : string -> unit
+(** Record a session tombstone before deletion starts so background
+    checkpoint/extractor fibers skip writes instead of resurrecting rows. *)
+
+val is_session_deleted : string -> bool
+(** Whether this process has deleted [session_id]. Bounded to the most recent
+    1024 ids; UUIDs are never reused. *)
+
 val delete_host_data : string -> (unit, string) result
 (** Delete host-owned checkpoints and cost rows for one session in a single
     transaction. Provider consent is endpoint-scoped and is intentionally

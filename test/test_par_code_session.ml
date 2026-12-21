@@ -361,6 +361,21 @@ let test_delete_atomic_sdk_then_host () =
               sid));
       ignore (Sqlite3.db_close check_retry))
 
+let test_session_tombstone () =
+  let sid = "00000000-0000-4000-8000-tombstone01" in
+  Alcotest.(check bool) "fresh session is not tombstoned" false
+    (is_session_deleted sid);
+  mark_session_deleted sid;
+  Alcotest.(check bool) "marked session is tombstoned" true
+    (is_session_deleted sid);
+  let sid2 = "00000000-0000-4000-8000-tombstone02" in
+  with_temp_home (fun _ ->
+      (match delete_host_data sid2 with
+       | Ok () -> ()
+       | Error msg -> Alcotest.failf "delete_host_data failed: %s" msg);
+      Alcotest.(check bool) "host cleanup marks tombstone" true
+        (is_session_deleted sid2))
+
 let () =
   Alcotest.run "par_session"
     [ "format_age", [
@@ -396,5 +411,6 @@ let () =
       "delete", [
         Alcotest.test_case "atomic SDK and host cleanup" `Quick
           test_delete_atomic_sdk_then_host;
+        Alcotest.test_case "tombstone lifecycle" `Quick test_session_tombstone;
       ];
     ]

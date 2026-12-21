@@ -2269,6 +2269,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                     | Some t, Some c, Some sid ->
                       let pid = Par_code_memory.resolve_project_id () in
                       Par_code_checkpoint.maybe_checkpoint ~rt t
+                        ~is_deleted:Par_code_session.is_session_deleted
                         ~in_flight:in_flight_checkpoint
                         ~session_id:sid ~project_id:pid c
                         ~turn_number:!turn_count ~enabled:ckpt_enabled ~interval:ckpt_interval
@@ -2603,18 +2604,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
           | Some current -> current = sid
           | None -> false
         in
+        (* Mark before Runtime.delete_session starts: a background checkpoint
+           or extractor fiber may already be waiting on a model response. *)
+        Par_code_session.mark_session_deleted sid;
         let outcome =
-          if was_current then
-            match Runtime.delete_session rt sid with
-            | Error e ->
-              Error
-                (Printf.sprintf "delete_session failed: %s"
-                   (Par_code_setup.error_to_string e))
-            | Ok result ->
-              (match Par_code_session.delete_host_data sid with
-               | Ok () -> Ok (result, None)
-               | Error msg -> Ok (result, Some msg))
-          else Par_code_session.delete sid
+          match Runtime.delete_session rt sid with
+          | Error e ->
+            Error
+              (Printf.sprintf "delete_session failed: %s"
+                 (Par_code_setup.error_to_string e))
+          | Ok result ->
+            (match Par_code_session.delete_host_data sid with
+             | Ok () -> Ok (result, None)
+             | Error msg -> Ok (result, Some msg))
         in
         (match outcome with
          | Error msg ->
@@ -3113,6 +3115,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 (try
                    match
                      Par_code_checkpoint.run_checkpoint_result ~rt t
+                       ~is_deleted:Par_code_session.is_session_deleted
                        ~session_id:sid ~project_id:pid c ~turn_number:!turn_count
                        ~extract:false
                    with
