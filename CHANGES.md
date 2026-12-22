@@ -50,6 +50,15 @@
   gracefully (SIGTERM grace period, then termination), a missing command is
   reported with a readable error instead of an exception, and a doom-loop
   warning waits for the parallel tool rows it refers to before it is printed.
+- **Verification timeouts stay immediate**: the graceful cancel window belongs
+  to the interactive `!command` path. A Goal verification that hits its hard
+  timeout takes the whole process group down at once, so a command that left
+  background children behind cannot keep running after the timeout.
+- **Address policy follows the registry in both directions**: besides blocking
+  the non-globally-reachable IPv6 ranges, the allocations the registry marks as
+  globally reachable inside `2001::/23` (the anycast service addresses, AMT,
+  AS112-v6, ORCHIDv2 and the drone remote-id prefix) stay reachable — the same
+  rule the IPv4 side already applies to its globally reachable special ranges.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing

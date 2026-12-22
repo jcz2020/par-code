@@ -4656,3 +4656,30 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 
 **回退方式**: 恢复原 IPv6 前缀集合即可回退；对应前缀会重新放行。
 
+## [2026-12-22] 优雅取消的宽限期只给交互式命令，Goal 验证超时立即收掉整组
+
+**Tag**: Fix / Process / Regression
+
+**变更前**: T5 为交互式 `!command` 恢复了 SIGTERM → 宽限 → terminate 的取消序列，并把 2 秒宽限设成了 `Par_code_shell.run_streaming` 的默认值。Goal 验证走的也是同一个入口且没有覆盖该默认值，于是硬超时先给直接子进程发 SIGTERM、2 秒后才 terminate 整个进程组：超时后命令留下的后台子进程在宽限期内继续运行并产生副作用，F3 全量单测中 “background child was killed with the group” 因此红灯。
+
+**变更后**: `run_streaming` 在 `grace_seconds <= 0` 时直接 terminate，不进入 SIGTERM 阶段；`Par_code_goal_verify.run` 显式传 `~grace_seconds:0.0`，恢复“命令连同它留下的进程一起死掉”的硬超时契约。交互式 `!command` 继续使用默认 2 秒宽限，shell 单测的 trap 脚本仍能观察到 SIGTERM 先于 terminate。
+
+**原因**: 宽限期是给“还可能需要收尾的交互式命令”的，不是给“有硬超时承诺的验证命令”的。两种语义共用一个默认值时，后加入的宽限会把旧契约悄悄改掉；把它变成调用点显式选择的参数，两条路径各自说清自己的承诺。
+
+**影响范围**: `lib/par_code_shell.ml`、`lib/par_code_goal_verify.ml`、对应单测；不改变 SDK 的进程运输语义，不恢复宿主自建的进程组/信号外壳。
+
+**回退方式**: 去掉 `grace_seconds:0.0` 并让 `run_streaming` 恢复一律先发 SIGTERM 即可回退；但 Goal 验证超时将再次留下后台进程。
+
+## [2026-12-22] 地址策略双向对齐登记：全局可达的子段保持放行
+
+**Tag**: Fix / Security / Network
+
+**变更前**: T3 按 IANA 特殊用途地址登记补齐 IPv6 封堵时，把整个 `2001::/23`（IETF 协议分配）作为不可达处理，连带封掉了登记中标注 `Globally Reachable=True` 的子分配：`2001:1::1/128`、`2001:1::2/128`、`2001:1::3/128`（anycast 服务地址）、AMT `2001:3::/32`、AS112-v6 `2001:4:112::/48`、ORCHIDv2 `2001:20::/28` 与无人机远程识别前缀 `2001:30::/28`。IPv4 侧同期刻意保留了全局可达的 AS112/AMT 段，两侧规则因此不一致。
+
+**变更后**: IPv6 判定新增 `globally_reachable_in_2001_23`：`2001::/23` 默认仍然封堵，仅上述登记为全局可达的子段放行；基准段 `2001:2::/48`、已废止 ORCHID 段 `2001:10::/28`、文档段 `2001:db8::/32`、私网/回环/链路本地/ULA/组播等既有阻断一律不变。单测同时覆盖放行段与仍需封堵的段。
+
+**原因**: 封堵的目的不是“把特殊段全关掉”，而是“不让请求被导向非公开地址”。登记本身把同一大段里的部分分配标成全局可达，逐段照抄登记才是“与登记一致”；只封不放会让合法目标无故失败，与 IPv4 侧已有的取舍相互矛盾。
+
+**影响范围**: `lib/par_code_fetch_url.ml`、`test/test_par_code_fetch_url.ml`；不改 SDK、不改配置、不引入新依赖，既有私网阻断范围不变。
+
+**回退方式**: 删除 `globally_reachable_in_2001_23` 判断并恢复整段封堵即可回退；这些全局可达的特殊分配会重新不可达。

@@ -197,7 +197,11 @@ and run_streaming ~(sw : Eio.Switch.t) ~(process_mgr : _ Eio.Process.mgr)
                    | None ->
                      if cancelled () then begin
                        was_cancelled := true;
-                       if Sys.os_type = "Win32" then
+                       (* A grace period only makes sense where the command may
+                          still flush state. Goal verification has a hard
+                          timeout and must take the whole process group down at
+                          once, so it asks for [grace_seconds = 0]. *)
+                       if Sys.os_type = "Win32" || grace_seconds <= 0.0 then
                          Par.Process_transport.terminate proc
                        else begin
                          Par.Process_transport.signal proc Sys.sigterm;

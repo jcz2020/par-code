@@ -52,6 +52,10 @@ let run ~rt ~command ~timeout ~is_cancelled () =
           ~cwd:(Eio.Stdenv.cwd env)
           ~cancelled:stop_requested
           ~sleep:(Eio.Time.sleep clock)
+          (* Verification has a hard timeout: the command and every process it
+             left behind must die with it, so no grace period is granted here.
+             The interactive [!command] path keeps the default grace. *)
+          ~grace_seconds:0.0
           (* Keep one sentinel byte so a single-stream overflow is still visible
              to [cap_output] and gets the truncation marker. *)
           ~max_capture_bytes:(max_output_bytes + 1)
