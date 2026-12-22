@@ -4753,3 +4753,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_session.ml|.mli`、`test/test_par_code_session.ml`；新增一张宿主表，不改 SDK schema、不改配置、不改版本号。
 
 **回退方式**: 去掉落库与读库逻辑、只保留内存集合即可回退；跨进程的删除将重新对后台写入者不可见。
+
+## [2026-12-22] 向导里的配额提示按顺序提问
+
+**Tag**: Fix / Config / UX
+
+**变更前**: `let a, b = (prompt_a (), prompt_b ())` 这种写法里 OCaml 按右到左求值，于是向导先问 `max_total_tokens`、再问 `max_tokens_per_turn`，与文档里写的顺序相反。两个提示各自带名字，功能没错，但用户按文档数到第几个问题就会答错字段。
+
+**变更后**: 两个配额逐个绑定、逐个提问，顺序与文档一致；其余提示顺序不变。
+
+**原因**: 向导的提示顺序是用户界面的一部分，实现里不能依赖语言的求值顺序；把两个副作用放进元组是最容易踩的写法。
+
+**影响范围**: `lib/par_code_config_wizard.ml`、`test/integration/cli/config_set_test.sh`（新增“打字写入”用例，顺带固定提示顺序）；不改配置结构与 SDK。
+
+**回退方式**: 改回元组写法即可回退；提示顺序会再次与文档相反。

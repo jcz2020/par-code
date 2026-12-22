@@ -323,10 +323,13 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
         render_warning ui "Invalid int, keeping current"; base.max_tokens)
   in
   let max_tokens_per_turn, max_total_tokens =
-    if advanced_only then
-      ( prompt_quota "max_tokens_per_turn" base.max_tokens_per_turn,
-        prompt_quota "max_total_tokens" base.max_total_tokens )
-    else (base.max_tokens_per_turn, base.max_total_tokens)
+    if advanced_only then begin
+      (* Bind one at a time: a tuple would evaluate its components right to
+         left and ask for the total quota before the per-turn one. *)
+      let per_turn = prompt_quota "max_tokens_per_turn" base.max_tokens_per_turn in
+      let total = prompt_quota "max_total_tokens" base.max_total_tokens in
+      (per_turn, total)
+    end else (base.max_tokens_per_turn, base.max_total_tokens)
   in
 
   let top_p =

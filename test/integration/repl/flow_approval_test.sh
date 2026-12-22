@@ -138,6 +138,9 @@ test_flow_approval() {
   tmux_wait_for "\[event\] workflow $id completed" 8
   tmux_send "/flow status $id"
   tmux_wait_for "\[flow\] $id: completed \(success" 8
+  # Approving a run that is not waiting for approval must be refused.
+  tmux_send "/flow approve $id user"
+  tmux_wait_for "is not waiting for approval" 8
   local capture="$HOME/frame-approved.txt"
   tmux_capture > "$capture"
   tmux_kill
@@ -154,6 +157,8 @@ assert text.count("[event] workflow %s completed" % rid) == 1, text
 assert text.count("[event] approval requested for %s" % rid) == 1, text
 assert "approver 'wrong-role' not allowed" in text, text
 assert "approving %s" % rid in text, text
+assert text.count("approving %s as user" % rid) == 1, text
+assert "is not waiting for approval" in text, text
 assert "[flow] approved %s: completed (success" % rid in text, text
 assert "blocks the REPL" not in text, text
 assert "resumed (still suspended)" not in text, text

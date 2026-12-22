@@ -296,6 +296,34 @@ assert c["embedding_headers"] == {"X-Embed-Token": "header-secret"}, c["embeddin
 PY
 }
 
+test_advanced_writes_typed_values() {
+  setup_home; trap teardown_home EXIT
+  par_cli config set temperature 0.42 >/dev/null 2>&1
+  par_cli config set embedding_base_url https://custom.example/v1 >/dev/null 2>&1
+  par_cli config set embedding_model custom-embed >/dev/null 2>&1
+  # The wizard asks 20 questions: temperature, iterations x2, max_tokens, the
+  # two quotas, top_p, booleans x3, checkpoint_interval, context_budget,
+  # default_mode, bash_approval, the embedding separator, and the embedding
+  # base/model/dimension/key/headers. Blank means "keep".
+  printf '%s\n' '' '' '' '' '4096' '50000' '' '' '' '' '' '' '' '' '' '' '' '' \
+    'embed-secret-typed' '{"X-Typed":"typed-value"}' \
+    | par_cli config advanced >/dev/null 2>&1 || fail "config advanced failed"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert abs(c["temperature"] - 0.42) < 1e-9, c["temperature"]
+assert c["max_tokens_per_turn"] == 4096, c.get("max_tokens_per_turn")
+assert c["max_total_tokens"] == 50000, c.get("max_total_tokens")
+assert c["embedding_base_url"] == "https://custom.example/v1", c["embedding_base_url"]
+assert c["embedding_model"] == "custom-embed", c["embedding_model"]
+assert c["embedding_api_key"] == "embed-secret-typed", c.get("embedding_api_key")
+assert c["embedding_headers"] == {"X-Typed": "typed-value"}, c.get("embedding_headers")
+PY
+  par_cli config show --all 2>&1 | assert_contains 'max_tokens_per_turn:.*4096'
+  par_cli config show --all 2>&1 | assert_contains 'max_total_tokens:.*50000'
+  par_cli config show --all 2>&1 | assert_not_contains 'embed-secret-typed'
+}
+
 test_quota_fields_set_and_clear() {
   setup_home; trap teardown_home EXIT
   par_cli config set max_tokens_per_turn 4096 >/dev/null 2>&1 \
@@ -436,6 +464,8 @@ test_case "connect custom needs base"          test_connect_custom_requires_base
 test_case "connect custom preset protocol"     test_connect_custom_preset_asks_protocol
 
 test_case "advanced keeps values"               test_advanced_preserves_values
+
+test_case "advanced writes typed values"       test_advanced_writes_typed_values
 
 test_case "quota fields set and clear"         test_quota_fields_set_and_clear
 

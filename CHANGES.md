@@ -81,6 +81,10 @@
   session is written to the host database as well, so a `par session delete`
   run in another terminal is seen by the background checkpoint and memory
   extraction writers of a running session.
+- **The advanced wizard asks the quota questions in order**: the per-turn
+  quota is asked before the runtime total (the two used to be swapped by
+  OCaml's right-to-left tuple evaluation), so the prompt order matches the
+  documentation.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing
