@@ -1092,6 +1092,14 @@ let require_config () =
 
 let mask_api_key _ = "****"
 
+(** Values printed by [show] may come from a hand-edited config file; replace
+    control characters so a crafted header name or base URL cannot inject
+    terminal escapes. *)
+let printable_for_display s =
+  String.map
+    (fun c -> if Char.code c < 0x20 || Char.code c = 0x7f then '?' else c)
+    s
+
 (** Header names and values are written into the request literally by the SDK
     (`name: value\r\n`), so a value carrying CR/LF would split the request and
     inject extra headers. Reject control characters in both. *)
@@ -1615,7 +1623,9 @@ let show_summary ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
 
 let show ?(ui=Par_code_ui.create_backend ()) (cfg : config) =
   let open Par_code_ui in
-  let line label value = textf "  %-24s %s" label value in
+  let line label value =
+    textf "  %-24s %s" label (printable_for_display value)
+  in
   let image = vcat [
     text "par-code configuration:";
     line "provider:" cfg.provider;

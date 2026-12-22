@@ -997,7 +997,7 @@ let cmd_memory_reindex () =
       "No config found; skipped the memory vector rebuild."
   | Some cfg ->
     Par_code_setup.setup_runtime cfg ~require_model:false
-      ~force_memory_reindex:true
+      ~force_memory_reindex:true ~start_mcp:false
       ~f:(fun _rt _mem_db ->
         Par_code_ui.render_notice ui
           (Printf.sprintf "Memory vector index: %s"

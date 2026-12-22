@@ -475,7 +475,7 @@ type embedding_selection =
 
 let setup_runtime (cfg : Par_code_config.config) ?workspace
     ?(allow_noninteractive_edits = false) ?(force_memory_reindex = false)
-    ?(require_model = true) ~f () =
+    ?(require_model = true) ?(start_mcp = true) ~f () =
   ensure_rng ();
   Par_code_i18n.set_config_language cfg.Par_code_config.language;
   Par_code_payload.configure
@@ -674,7 +674,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
   match
     Runtime.create ~persistence:pers ~llm ~embeddings ~config:runtime_config
       ~workspace ~event_bus
-      ~mcp_servers:cfg.Par_code_config.mcp_servers
+      ~mcp_servers:(if start_mcp then cfg.Par_code_config.mcp_servers else [])
       ~mcp_process_mgr:(Eio.Stdenv.process_mgr env)
       ~mcp_net:net ~mcp_clock:(Eio.Stdenv.clock env)
       switch
