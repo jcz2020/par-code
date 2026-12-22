@@ -362,19 +362,22 @@ let test_delete_atomic_sdk_then_host () =
       ignore (Sqlite3.db_close check_retry))
 
 let test_session_tombstone () =
-  let sid = "00000000-0000-4000-8000-tombstone01" in
-  Alcotest.(check bool) "fresh session is not tombstoned" false
-    (is_session_deleted sid);
-  mark_session_deleted sid;
-  Alcotest.(check bool) "marked session is tombstoned" true
-    (is_session_deleted sid);
-  let sid2 = "00000000-0000-4000-8000-tombstone02" in
-  with_temp_home (fun _ ->
-      (match delete_host_data sid2 with
-       | Ok () -> ()
-       | Error msg -> Alcotest.failf "delete_host_data failed: %s" msg);
-      Alcotest.(check bool) "host cleanup marks tombstone" true
-        (is_session_deleted sid2))
+  (* The tombstone is persisted in the host database, so this must run in an
+     isolated HOME: otherwise a previous suite run leaves the id behind and
+     the "fresh" assertion fails. *)
+  with_temp_home (fun _home ->
+    let sid = "00000000-0000-4000-8000-tombstone01" in
+    Alcotest.(check bool) "fresh session is not tombstoned" false
+      (is_session_deleted sid);
+    mark_session_deleted sid;
+    Alcotest.(check bool) "marked session is tombstoned" true
+      (is_session_deleted sid);
+    let sid2 = "00000000-0000-4000-8000-tombstone02" in
+    (match delete_host_data sid2 with
+     | Ok () -> ()
+     | Error msg -> Alcotest.failf "delete_host_data failed: %s" msg);
+    Alcotest.(check bool) "host cleanup marks tombstone" true
+      (is_session_deleted sid2))
 
 let test_session_tombstone_persisted () =
   with_temp_home (fun _home ->
