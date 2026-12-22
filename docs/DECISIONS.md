@@ -4711,3 +4711,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_flow.ml|.mli`、`lib/par_code_repl.ml`、`test/test_par_code_flow.ml`；不引入新的工作流引擎，不改 SDK。
 
 **回退方式**: 把 `None` 重新当作空列表拒绝即可回退；无角色限制的检查点会再次无法批准。
+
+## [2026-12-22] `/health` 不再把显式配置的 embedding 端点说成“自动发现”
+
+**Tag**: Fix / UX / Embedding
+
+**变更前**: 启动时的自动发现分支固定把来源标成 `Auto_local src.label`，而显式 `embedding_base_url` 的标签就是 `embedding_base_url`，于是状态行显示 `auto-detected (embedding_base_url)`——用户明明是自己指定的端点，却被说成自动发现。
+
+**变更后**: 发现结果与配置的 `embedding_base_url` 规范化后一致时，来源标为 `Configured`；其余（活动 loopback provider、`OLLAMA_HOST`、常见本地端口）仍标为 `Auto_local`，标签保持不变。
+
+**原因**: 状态行的作用是让用户知道记忆文本发去了哪里；把用户自己指定的端点说成自动发现，会让人误以为存在一个没被自己控制的来源。
+
+**影响范围**: `lib/par_code_setup.ml` 发现分支；`/health` 文案随之调整，不改配置结构、SDK 或版本号。
+
+**回退方式**: 把该分支的来源固定回 `Auto_local src.label` 即可回退；文案会再次把显式端点说成自动发现。

@@ -68,6 +68,9 @@
   role list is not restricted, so `/flow approve` accepts the default approver
   there, exactly like the runtime does. A checkpoint with an explicitly empty
   role list still rejects every approver.
+- **Configured embedding sources say so**: `/health` now reports an
+  embedding endpoint that you configured yourself as `configured` instead of
+  `auto-detected`; genuinely auto-detected local endpoints are unchanged.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing

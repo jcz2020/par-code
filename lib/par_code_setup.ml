@@ -606,7 +606,11 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
             | Ok service ->
               Embedding_service
                 { service;
-                  origin = Par_code_embedding.Auto_local src.label;
+                  (* A source that is the configured embedding base was not
+                     auto-detected: the user pointed par-code at it. *)
+                  origin =
+                    (if explicit then Par_code_embedding.Configured
+                     else Par_code_embedding.Auto_local src.label);
                   base_url = src.base_url; model = src.model;
                   dimension = Some src.dimension;
                   api_key = (if api_key = "" then None else Some api_key);
