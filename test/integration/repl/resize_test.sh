@@ -19,13 +19,20 @@ test_status_reflows_after_resize() {
   fi
 
   tmux_resize 100 40
-  local project
+  # The status bar truncates a long checkout name from the left, so wait for
+  # the tail of the name rather than the whole basename (worktrees have long
+  # directory names).
+  local project suffix
   project="$(basename "$PROJECT_ROOT")"
-  tmux_wait_for "$project" 5
+  suffix="${project: -8}"
+  suffix="$(printf '%s' "$suffix" | sed 's/[][().*+?^$|\\]/\\&/g')"
+  tmux_wait_for "$suffix" 5
   local branch
   branch="$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   if [ -n "$branch" ]; then
-    tmux_assert_contains "$branch"
+    local branch_tail
+    branch_tail="$(printf '%s' "${branch: -6}" | sed 's/[][().*+?^$|\\]/\\&/g')"
+    tmux_assert_contains "$branch_tail"
   fi
   tmux_kill
 }
