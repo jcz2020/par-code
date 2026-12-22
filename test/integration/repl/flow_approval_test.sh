@@ -112,11 +112,14 @@ test_flow_approval() {
   [ -n "$id" ] || fail "could not read run id from /flow run output"
   tmux_assert_not_contains 'blocks the REPL'
 
-  tmux_send '/flow status'
-  tmux_wait_for '\[flow\] [^ :]+: suspended \(waiting for approval\)' 8
-  tmux_wait_for 'approval requested for' 8
+  # Wait for the run to actually suspend (the event carries the state), then
+  # query the status: querying right after /flow run can legitimately observe
+  # `running` before the workflow fiber is scheduled.
+  tmux_wait_for "approval requested for $id" 8
   tmux_wait_for 'suspended \(waiting for approval\)' 8
   tmux_wait_for 'run /flow approve' 8
+  tmux_send "/flow status $id"
+  tmux_wait_for "\[flow\] $id: suspended \(waiting for approval\)" 8
 
   # Wrong role is rejected without approving or changing the run state.
   tmux_send "/flow approve $id wrong-role"
@@ -124,8 +127,6 @@ test_flow_approval() {
   tmux_wait_for 'allowed roles: user' 8
   tmux_wait_for 'usage: /flow approve' 8
   tmux_assert_not_contains "approving $id"
-  tmux_send "/flow status $id"
-  tmux_wait_for "\[flow\] $id: suspended \(waiting for approval\)" 8
 
   # /flow resume is crash recovery only and must point at approve.
   tmux_send "/flow resume $id"
