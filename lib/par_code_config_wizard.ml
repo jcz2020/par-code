@@ -74,7 +74,10 @@ let parse_embedding_headers_input input =
           Error "expected a JSON object mapping header names to string values"
       in
       (match parse [] fields with
-       | Ok headers -> Ok (Some headers)
+       | Ok headers ->
+         (match Par_code_config.validate_header_pairs headers with
+          | Ok () -> Ok (Some headers)
+          | Error msg -> Error msg)
        | Error msg -> Error msg)
     | Ok _ ->
       Error "expected a JSON object mapping header names to string values"

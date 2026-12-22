@@ -1416,6 +1416,32 @@ let test_wizard_keep_and_parse_helpers () =
   Alcotest.(check bool) "headers non-object rejected" true
     (Result.is_error (parse_embedding_headers_input "[]"))
 
+let test_header_validation () =
+  Alcotest.(check (result unit string)) "plain headers pass"
+    (Ok ())
+    (Par_code_config.validate_header_pairs
+       [ ("X-Test", "value"); ("X-Other", "v2") ]);
+  Alcotest.(check bool) "CRLF in a value is rejected" true
+    (Result.is_error
+       (Par_code_config.validate_header_pairs
+          [ ("X-Test", "value\r\nX-Injected: injected") ]));
+  Alcotest.(check bool) "CRLF in a name is rejected" true
+    (Result.is_error
+       (Par_code_config.validate_header_pairs
+          [ ("X-Test\r\nX-Injected", "value") ]));
+  Alcotest.(check bool) "NUL in a value is rejected" true
+    (Result.is_error
+       (Par_code_config.validate_header_pairs [ ("X-Test", "a\000b") ]));
+  Alcotest.(check bool) "empty name is rejected" true
+    (Result.is_error
+       (Par_code_config.validate_header_pairs [ ("  ", "value") ]));
+  Alcotest.(check (result (option (list (pair string string))) string))
+    "wizard rejects CRLF in a header value"
+    (Error
+       "value of header \"X-Test\" must not contain control characters")
+    (Par_code_config_wizard.parse_embedding_headers_input
+       {|{"X-Test":"value\r\nX-Injected: injected"}|})
+
 let test_quota_fields_set_and_clear () =
   setup_test_home (fun _ ->
     let r = update_field ~field:"max_tokens_per_turn" ~value:"4096" in
@@ -1556,6 +1582,8 @@ let () =
       "wizard_helpers", [
         Alcotest.test_case "blank keeps, parse, fallback" `Quick
           test_wizard_keep_and_parse_helpers;
+        Alcotest.test_case "header validation" `Quick
+          test_header_validation;
         Alcotest.test_case "quota set and clear" `Quick
           test_quota_fields_set_and_clear;
       ];

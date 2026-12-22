@@ -59,6 +59,11 @@
   globally reachable inside `2001::/23` (the anycast service addresses, AMT,
   AS112-v6, ORCHIDv2 and the drone remote-id prefix) stay reachable — the same
   rule the IPv4 side already applies to its globally reachable special ranges.
+- **Embedding headers cannot inject request headers**: a header value with
+  CR/LF is refused when it is set (`par config set embedding_headers`, the
+  advanced wizard) and dropped when it is read back from a hand-edited config
+  file, so no extra header can be smuggled into an embedding request. Other
+  header values are unchanged.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing

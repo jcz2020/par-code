@@ -320,6 +320,33 @@ PY
   fi
 }
 
+test_embedding_headers_crlf_never_reaches_the_wire() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  start_mock embed "MOCK_EMBED_DIM=8"
+  local port="$MOCK_PORT" log="$MOCK_LOG"
+  write_local_config "$port"
+  python3 - "$HOME/.par/config.json" "$port" <<'PY'
+import json, sys
+path, port = sys.argv[1], sys.argv[2]
+c = json.load(open(path))
+c["embedding_base_url"] = "http://127.0.0.1:%s/v1" % port
+c["embedding_api_key"] = "explicit-key"
+# Hand-edited config: the value carries CRLF and would split the request.
+c["embedding_headers"] = {"X-Test": "value\r\nX-Injected: injected-value"}
+open(path, "w").write(json.dumps(c))
+PY
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  local out
+  out="$(par_cli ask "header injection check" 2>&1)" || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  # The unsafe pair is dropped as a whole: neither the injected header nor the
+  # header carrying the CRLF may reach the wire.
+  cat "$log" | assert_not_contains 'x-injected'
+  cat "$log" | assert_not_contains '"x-test"'
+  cat "$log" | assert_contains '"authorization": "Bearer explicit-key"'
+}
+
 test_explicit_base_bad_key_falls_back() {
   setup_home; trap 'cleanup_mocks; teardown_home' EXIT
   export PAR_EMBEDDING_AUTO_DETECT=1
@@ -462,6 +489,7 @@ test_case "no local source falls back to FTS" test_no_local_source_falls_back_to
 test_case "explicit embedding key and headers" test_explicit_embedding_credentials
 test_case "explicit base probe credentials" test_explicit_base_probe_credentials
 test_case "explicit base bad key falls back" test_explicit_base_bad_key_falls_back
+test_case "header CRLF never reaches the wire" test_embedding_headers_crlf_never_reaches_the_wire
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
 test_case "explicit model infers dimension" test_explicit_model_without_dimension_infers
 test_case "remote OLLAMA_HOST consent boundary" test_remote_ollama_host_consent_boundary

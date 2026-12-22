@@ -505,6 +505,15 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
   let active_ref = ref active_profile.name in
   let llm =
     Par_code_providers.make_llm_service ~active:active_ref ~profiles net in
+  (* A hand-edited config may carry a header value with CR/LF; it must never
+     reach the wire, so the unsafe pairs are dropped before use. *)
+  let embedding_headers =
+    Par_code_config.safe_header_pairs cfg.Par_code_config.embedding_headers
+  in
+  if List.length embedding_headers
+     <> List.length cfg.Par_code_config.embedding_headers then
+    ui_render_warning
+      "Warning: ignored embedding headers containing control characters.";
   let embedding_selection =
     match cfg.Par_code_config.embedding_model with
     | Some m when String.trim m <> "" ->
@@ -527,7 +536,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            ?embedding_base_url:cfg.Par_code_config.embedding_base_url
            ?embedding_model:cfg.Par_code_config.embedding_model
            ~embedding_api_key:cfg.Par_code_config.embedding_api_key
-           ~embedding_headers:cfg.Par_code_config.embedding_headers
+           ~embedding_headers:embedding_headers
            ~profile_headers:active_profile.headers
            ?session_header:active_profile.session_header
            net
@@ -538,7 +547,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            else Par_code_providers.effective_api_key active_profile
          in
          let headers =
-           if explicit then cfg.Par_code_config.embedding_headers
+           if explicit then embedding_headers
            else active_profile.headers
          in
          Embedding_service
@@ -570,7 +579,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
              ~net:(net :> [ `Generic ] Eio.Net.ty Eio.Net.t)
              ~embedding_base_url:cfg.Par_code_config.embedding_base_url
              ~embedding_api_key:cfg.Par_code_config.embedding_api_key
-             ~embedding_headers:cfg.Par_code_config.embedding_headers
+             ~embedding_headers:embedding_headers
              ~active_profile:(Some active_profile)
              ~allow_candidate:(Par_code_config.embedding_memory_allowed cfg) ()
          with
@@ -587,7 +596,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
              if explicit then cfg.Par_code_config.embedding_api_key else ""
            in
            let headers =
-             if explicit then cfg.Par_code_config.embedding_headers else []
+             if explicit then embedding_headers else []
            in
            (match
               make_openai_embedding_service

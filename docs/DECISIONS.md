@@ -4683,3 +4683,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_fetch_url.ml`、`test/test_par_code_fetch_url.ml`；不改 SDK、不改配置、不引入新依赖，既有私网阻断范围不变。
 
 **回退方式**: 删除 `globally_reachable_in_2001_23` 判断并恢复整段封堵即可回退；这些全局可达的特殊分配会重新不可达。
+
+## [2026-12-22] embedding header 值禁止控制字符：配置入口拒绝，使用入口再兜底
+
+**Tag**: Fix / Security / Config
+
+**变更前**: `embedding_headers` 的名字与取值都不做校验，而 SDK 会把它们原样拼成 `name: value\r\n` 写进请求（`http_client.ml:77`）。实测把取值写成 `value\r\nX-Injected: injected-value` 后，请求里真的多出一个 `x-injected` 头（`review-header-injection.log`）。`par config set embedding_headers` 与高级向导都接受这样的取值。
+
+**变更后**: 配置层新增共享校验 `Par_code_config.validate_header_pairs`：名字与取值都不得含 CR/LF 等控制字符，名字不得为空。`config set` 遇到非法值按既有惯例非零退出且不落盘，向导遇到非法值保留当前值并告警；此外读取配置时用 `Par_code_config.safe_header_pairs` 再兜一层，手工改过的配置文件里带控制字符的整对 header 会被丢弃并提示，避免绕过设置入口。
+
+**原因**: header 是逐字节进请求的，用户可见的“粘贴一段配置”很容易带进换行；只在校验入口拦一次不够，因为配置文件本身可以被手工编辑。写入前拒绝 + 使用前丢弃，两处都不改变合法 header 的行为。
+
+**影响范围**: `lib/par_code_config.ml`、`lib/par_code_config_wizard.ml`、`lib/par_code_setup.ml`、对应单测与 `test/integration/cli/{config_set,embedding_auto}_test.sh`；provider profile 的 `headers` 只能来自内置预设，不在本条范围内。不改 SDK、配置结构或版本号。
+
+**回退方式**: 去掉 `validate_header_pairs` 的调用与 `safe_header_pairs` 的过滤即可回退；控制字符会重新进入请求。

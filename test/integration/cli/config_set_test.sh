@@ -403,6 +403,12 @@ test_invalid_embedding_headers_preserves_config() {
     par_cli config set embedding_headers "$bad" >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "invalid embedding_headers $bad must exit non-zero"
   done
+  # A CRLF inside a header value would be written into the request verbatim and
+  # split it into extra headers, so it must be refused before it is stored.
+  rc=0
+  par_cli config set embedding_headers \
+    "$(printf '{"X-Test":"value\\r\\nX-Injected: injected"}')" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "embedding_headers with CRLF must exit non-zero"
   [ "$(cat "$HOME/.par/config.json")" = "$before" ] \
     || fail "invalid embedding_headers modified config bytes"
 }
