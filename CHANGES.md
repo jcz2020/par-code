@@ -64,6 +64,10 @@
   advanced wizard) and dropped when it is read back from a hand-edited config
   file, so no extra header can be smuggled into an embedding request. Other
   header values are unchanged.
+- **Approval roles follow the SDK**: a workflow checkpoint without a
+  role list is not restricted, so `/flow approve` accepts the default approver
+  there, exactly like the runtime does. A checkpoint with an explicitly empty
+  role list still rejects every approver.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing

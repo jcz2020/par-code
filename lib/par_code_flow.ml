@@ -178,15 +178,21 @@ let parse_command (args : string) : command =
   | [ "resume"; id ] -> Resume id
   | _ -> Usage
 
+(** Validate an approver against the checkpoint's allowed roles. [None] means
+    the checkpoint carries no role restriction (the SDK accepts any approver
+    then); an explicitly empty list rejects every approver. *)
 let check_approver ~allowed_roles ~approver =
-  if allowed_roles = [] then
+  match allowed_roles with
+  | None -> Ok approver
+  | Some [] ->
     Error "no allowed roles on this checkpoint; usage: /flow approve <run-id> <approver>"
-  else if not (List.mem approver allowed_roles) then
-    Error
-      (Printf.sprintf
-         "approver '%s' not allowed; allowed roles: %s; usage: /flow approve <run-id> <approver>"
-         approver (String.concat ", " allowed_roles))
-  else Ok approver
+  | Some roles ->
+    if List.mem approver roles then Ok approver
+    else
+      Error
+        (Printf.sprintf
+           "approver '%s' not allowed; allowed roles: %s; usage: /flow approve <run-id> <approver>"
+           approver (String.concat ", " roles))
 
 let status_line = function
   | Types.Wf_pending -> "pending"

@@ -3818,7 +3818,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               f id run_id
             in
             let approval_roles (cp : Par.Types.workflow_checkpoint) =
-              match cp.allowed_roles with Some roles -> roles | None -> []
+              cp.allowed_roles
+            in
+            let roles_text_opt roles =
+              match roles with
+              | None -> "(any)"
+              | Some roles -> roles_text roles
             in
             let status_text id st =
               match st with
@@ -3826,7 +3831,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 Printf.sprintf
                   "%s; allowed roles: %s; /flow approve %s <role>"
                   (Par_code_flow.status_line st)
-                  (roles_text (approval_roles cp)) id
+                  (roles_text_opt (approval_roles cp)) id
               | _ -> Par_code_flow.status_line st
             in
             (match Par_code_flow.parse_command rest with
@@ -3966,7 +3971,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                      Par_code_ui.render_warning ui
                        (Printf.sprintf
                           "[flow] %s is suspended (waiting for approval); use /flow approve %s <role> (allowed roles: %s)"
-                          id id (roles_text (approval_roles cp)))
+                          id id (roles_text_opt (approval_roles cp)))
                    | Ok _ ->
                      (match Runtime.recover_workflow rt run_id with
                       | Error e ->

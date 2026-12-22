@@ -51,9 +51,9 @@ val parse_command : string -> command
     Approver defaults to ["user"]; malformed arguments return [Usage]. *)
 
 val check_approver :
-  allowed_roles:string list -> approver:string -> (string, string) result
-(** Validate an approver against the checkpoint's allowed roles. An empty
-    list rejects every approver. *)
+  allowed_roles:string list option -> approver:string -> (string, string) result
+(** Validate an approver against the checkpoint's allowed roles. [None] means
+    no role restriction, an explicitly empty list rejects every approver. *)
 
 val status_line : Par.Types.workflow_status -> string
 (** One line for [workflow_status], including the elapsed time of a completed

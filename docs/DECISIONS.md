@@ -4697,3 +4697,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_config.ml`、`lib/par_code_config_wizard.ml`、`lib/par_code_setup.ml`、对应单测与 `test/integration/cli/{config_set,embedding_auto}_test.sh`；provider profile 的 `headers` 只能来自内置预设，不在本条范围内。不改 SDK、配置结构或版本号。
 
 **回退方式**: 去掉 `validate_header_pairs` 的调用与 `safe_header_pairs` 的过滤即可回退；控制字符会重新进入请求。
+
+## [2026-12-22] `/flow approve` 的角色校验与 SDK 对齐：无角色限制即不限制
+
+**Tag**: Fix / Workflow / PAR boundary
+
+**变更前**: `Par_code_flow.check_approver` 把 `allowed_roles` 的空列表和 `None` 一律当作“无人可批”，而 SDK 的 `approve_workflow` 只在 `Some roles` 且不含审批者时报错，`None` 表示该检查点没有角色限制。结果是：同一个检查点，SDK 认为可以批准，宿主却拒绝。
+
+**变更后**: 校验函数接受 `string list option`：`None` 放行（与 SDK 一致），`Some []` 拒绝并提示，`Some roles` 走成员校验；REPL 把检查点的 `allowed_roles` 原样传下去，状态提示在无角色限制时显示 `allowed roles: (any)`。`Human_approval` 步骤本身始终写入角色集合，所以现有流程的可见行为不变。
+
+**原因**: 审批是安全边界，但边界应当由运行时定义；宿主再加一条更严的规则，只会让“SDK 能批、TUI 不能批”的运行卡死，且偏离 SDK 的公共语义。
+
+**影响范围**: `lib/par_code_flow.ml|.mli`、`lib/par_code_repl.ml`、`test/test_par_code_flow.ml`；不引入新的工作流引擎，不改 SDK。
+
+**回退方式**: 把 `None` 重新当作空列表拒绝即可回退；无角色限制的检查点会再次无法批准。

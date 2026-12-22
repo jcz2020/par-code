@@ -115,22 +115,25 @@ let test_check_approver () =
     Alcotest.(check (result string string)) msg expected actual
   in
   check "allowed" (Ok "user")
-    (Par_code_flow.check_approver ~allowed_roles:[ "user"; "reviewer" ]
+    (Par_code_flow.check_approver ~allowed_roles:(Some [ "user"; "reviewer" ])
        ~approver:"user");
   let wrong =
-    Par_code_flow.check_approver ~allowed_roles:[ "user" ] ~approver:"admin"
+    Par_code_flow.check_approver ~allowed_roles:(Some [ "user" ]) ~approver:"admin"
   in
   check "wrong role"
     (Error
        "approver 'admin' not allowed; allowed roles: user; usage: /flow approve <run-id> <approver>")
     wrong;
   let empty =
-    Par_code_flow.check_approver ~allowed_roles:[] ~approver:"user"
+    Par_code_flow.check_approver ~allowed_roles:(Some []) ~approver:"user"
   in
   check "empty roles"
     (Error
        "no allowed roles on this checkpoint; usage: /flow approve <run-id> <approver>")
-    empty
+    empty;
+  (* No role restriction means the SDK accepts any approver. *)
+  check "unrestricted checkpoint accepts the default approver" (Ok "user")
+    (Par_code_flow.check_approver ~allowed_roles:None ~approver:"user")
 
 let () =
   Alcotest.run "par_code_flow"
