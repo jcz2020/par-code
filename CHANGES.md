@@ -1,6 +1,8 @@
 # CHANGES
 
-## Unreleased — Follow-up hardening: memory, workflows, config, and TUI notices
+## v0.21.0 — PAR 0.22/0.23 adoption and follow-up hardening (released 2026-12-22)
+
+### Follow-up hardening: memory, workflows, config, and TUI notices
 
 - **Existing memories get vectors**: opening a memory store whose rows predate
   the vector index backfills the missing embeddings through the SDK's
@@ -99,7 +101,7 @@
   endpoint, with explicit per-endpoint `/memory consent [on|off]` and
   `/memory consent embedding [on|off]` switches, is recorded here as well.
 
-## Unreleased — WSL-only Windows support
+### WSL-only Windows support
 
 - **Windows scope**: temporary Windows support now means running the existing
   Linux build inside WSL2. README documents installation and requires projects
@@ -113,7 +115,7 @@
   its existing Linux terminal, snapshots, paths, upgrade path and
   `Par.Process_transport` behavior remain the supported implementation.
 
-## Unreleased — PAR 0.23 portable process transport
+### PAR 0.23 portable process transport
 
 - **PAR 0.23 baseline**: pin moves to `v0.23.0-beta.20261219`, which publishes
   `Par.Process_transport` with portable anonymous pipes, argv spawning,
@@ -129,7 +131,7 @@
   The separate WSL-only strategy is recorded above; no native artifact or
   native-Windows claim is added.
 
-## Unreleased — PAR 0.22 capability adoption
+### PAR 0.22 capability adoption
 
 - **PAR 0.22 baseline**: OCaml pin moves to `v0.22.0-beta.20261218`, adding
   independent embeddings, atomic session deletion, enforced resource quotas,
