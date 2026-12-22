@@ -478,7 +478,7 @@ let tombstone_in_database session_id =
       Fun.protect
         ~finally:(fun () -> ignore (Sqlite3.db_close db))
         (fun () ->
-           ignore (Sqlite3.exec db "PRAGMA busy_timeout = 2000");
+           ignore (Sqlite3.exec db "PRAGMA busy_timeout = 250");
            if not (table_exists db deleted_sessions_table) then false
            else
              let stmt =
@@ -493,22 +493,30 @@ let tombstone_in_database session_id =
                   Sqlite3.step stmt = Sqlite3.Rc.ROW))
     with _ -> false
 
+let remember_deleted sid =
+  if not (Hashtbl.mem deleted_sessions sid) then begin
+    Hashtbl.add deleted_sessions sid ();
+    Queue.push sid deleted_order;
+    while Queue.length deleted_order > max_deleted_sessions do
+      Hashtbl.remove deleted_sessions (Queue.pop deleted_order)
+    done
+  end
+
 let mark_session_deleted session_id =
   let sid = String.trim session_id in
   if sid <> "" then begin
-    if not (Hashtbl.mem deleted_sessions sid) then begin
-      Hashtbl.add deleted_sessions sid ();
-      Queue.push sid deleted_order;
-      while Queue.length deleted_order > max_deleted_sessions do
-        Hashtbl.remove deleted_sessions (Queue.pop deleted_order)
-      done
-    end;
+    remember_deleted sid;
     persist_tombstone sid
   end
 
 let is_session_deleted session_id =
   let sid = String.trim session_id in
-  if Hashtbl.mem deleted_sessions sid then true else tombstone_in_database sid
+  if Hashtbl.mem deleted_sessions sid then true
+  else if tombstone_in_database sid then begin
+    (* Cache the positive answer: the id cannot become undeleted. *)
+    remember_deleted sid;
+    true
+  end else false
 
 let delete_host_data (session_id : string) : (unit, string) result =
   mark_session_deleted session_id;

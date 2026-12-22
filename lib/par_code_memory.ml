@@ -405,17 +405,9 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
       if needs_drop then begin
         reinsert_migrated db old_memories;
         ui_notice (Printf.sprintf "[migration] %d memories migrated successfully"
-          (List.length old_memories));
-        if use_embeddings then
-          (match rebuild_embedding_index t with
-           | Ok _ -> Ok ()
-           | Error (`Db_error msg) ->
-             Error
-               (Printf.sprintf
-                  "embedding backfill for %d migrated memories failed: %s"
-                  (List.length old_memories) msg))
-        else Ok ()
-      end else if use_embeddings then
+          (List.length old_memories))
+      end;
+      if use_embeddings then
         let entries = memory_row_count db in
         let vectors = vector_row_count db in
         let gap = entries - vectors in
