@@ -686,7 +686,8 @@ let run ?(ui=Par_code_ui.create_backend ()) () : (unit, string) result =
         Option.value candidate
           ~default:
             { Par_code_embedding.base_url = chosen.base_url;
-              label = chosen.label; kind = Par_code_embedding.Openai_compatible }
+              label = chosen.label; kind = Par_code_embedding.Openai_compatible;
+              api_key = None; headers = [] }
       in
       let default_model =
         match draft with

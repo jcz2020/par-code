@@ -10,6 +10,10 @@ type candidate = {
   base_url : string;
   label : string;
   kind : candidate_kind;
+  (* Credentials are populated only for a configured explicit embedding base;
+     auto-discovered loopback candidates must never receive them. *)
+  api_key : string option;
+  headers : (string * string) list;
 }
 
 type discovered = {
@@ -182,21 +186,30 @@ let consent_endpoint ?(getenv = Sys.getenv_opt)
 let filter_candidates ~(allow_candidate : string -> bool) cands : candidate list =
   List.filter (fun (c : candidate) -> allow_candidate c.base_url) cands
 
-let candidates ?embedding_base_url ?active_profile ?ollama_host () =
+let candidates ?embedding_base_url ?embedding_api_key ?embedding_headers
+    ?active_profile ?ollama_host () =
   let seen = Hashtbl.create 8 in
   let acc = ref [] in
-  let add ?kind ~label url =
+  let add ?kind ?api_key ?(headers = []) ~label url =
     let normalized = normalize_openai_base url in
     if normalized <> "" && not (Hashtbl.mem seen normalized) then begin
       Hashtbl.add seen normalized ();
       acc :=
         { base_url = normalized; label;
-          kind = Option.value kind ~default:(kind_of_url normalized) }
+          kind = Option.value kind ~default:(kind_of_url normalized);
+          api_key; headers }
         :: !acc
     end
   in
   (match embedding_base_url with
-   | Some u when String.trim u <> "" -> add ~label:"embedding_base_url" u
+   | Some u when String.trim u <> "" ->
+     let api_key =
+       match embedding_api_key with
+       | Some k when String.trim k <> "" -> Some (String.trim k)
+       | _ -> None
+     in
+     let headers = Option.value embedding_headers ~default:[] in
+     add ?api_key ~headers ~label:"embedding_base_url" u
    | _ -> ());
   (match active_profile with
    | Some p ->
@@ -338,12 +351,15 @@ let parse_embedding_dimension json =
 
 let user_agent = "par-code/" ^ Par_code_version.version
 
-let http_request ~net ~base_url ~path_suffix ~method_ ~body ~timeout =
+let http_request ~auth_headers ~net ~base_url ~path_suffix ~method_ ~body
+    ~timeout =
   try
     let parsed = Par.Http_client.parse_url base_url in
     let path = parsed.path ^ path_suffix in
     let headers =
-      [ ("Accept", "application/json"); ("User-Agent", user_agent) ]
+      Par.Http_headers.merge
+        [ [ ("Accept", "application/json"); ("User-Agent", user_agent) ];
+          auth_headers ]
     in
     let request =
       match method_ with
@@ -359,18 +375,19 @@ let http_request ~net ~base_url ~path_suffix ~method_ ~body ~timeout =
     if resp.status >= 200 && resp.status < 300 then Some resp.body else None
   with _ -> None
 
-let get_json ~net ~base_url ~path_suffix ~timeout =
+let get_json ~auth_headers ~net ~base_url ~path_suffix ~timeout =
   match
-    http_request ~net ~base_url ~path_suffix ~method_:`GET ~body:""
-      ~timeout
+    http_request ~auth_headers ~net ~base_url ~path_suffix ~method_:`GET
+      ~body:"" ~timeout
   with
   | None -> None
   | Some body ->
     (try Some (Yojson.Safe.from_string body) with _ -> None)
 
-let post_json ~net ~base_url ~path_suffix ~body ~timeout =
+let post_json ~auth_headers ~net ~base_url ~path_suffix ~body ~timeout =
   match
-    http_request ~net ~base_url ~path_suffix ~method_:`POST ~body ~timeout
+    http_request ~auth_headers ~net ~base_url ~path_suffix ~method_:`POST
+      ~body ~timeout
   with
   | None -> None
   | Some resp_body ->
@@ -382,10 +399,20 @@ let root_of_base base =
     String.sub b 0 (String.length b - 3)
   else b
 
+let candidate_auth_headers (c : candidate) =
+  let key_headers =
+    match c.api_key with
+    | Some key when String.trim key <> "" ->
+      [ ("Authorization", "Bearer " ^ String.trim key) ]
+    | _ -> []
+  in
+  Par.Http_headers.merge [ key_headers; c.headers ]
+
 let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
+  let auth_headers = candidate_auth_headers c in
   let models =
     match
-      get_json ~net ~base_url:c.base_url ~path_suffix:"models"
+      get_json ~auth_headers ~net ~base_url:c.base_url ~path_suffix:"models"
         ~timeout:timeout_get
     with
     | Some j -> models_from_openai_json j
@@ -394,8 +421,8 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
   let root = root_of_base c.base_url in
   let explicit_embedding_models =
     match
-      get_json ~net ~base_url:root ~path_suffix:"api/v0/models"
-        ~timeout:timeout_get
+      get_json ~auth_headers ~net ~base_url:root
+        ~path_suffix:"api/v0/models" ~timeout:timeout_get
     with
     | Some j -> embedding_models_from_lmstudio_json j
     | None -> []
@@ -404,7 +431,7 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
     if models <> [] then models
     else
       match
-        get_json ~net ~base_url:root ~path_suffix:"api/tags"
+        get_json ~auth_headers ~net ~base_url:root ~path_suffix:"api/tags"
           ~timeout:timeout_get
       with
       | Some j -> models_from_ollama_tags_json j
@@ -426,8 +453,8 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
                ("input", `List [ `String "par embedding probe" ]) ])
       in
       (match
-         post_json ~net ~base_url:c.base_url ~path_suffix:"embeddings"
-           ~body ~timeout:timeout_embed
+         post_json ~auth_headers ~net ~base_url:c.base_url
+           ~path_suffix:"embeddings" ~body ~timeout:timeout_embed
        with
        | Some json ->
          (match parse_embedding_dimension json with
@@ -439,8 +466,8 @@ let probe_candidate ~net ~timeout_get ~timeout_embed (c : candidate) =
   loop try_models
 
 let discover ?(getenv = Sys.getenv_opt) ?(timeout_get = 0.35)
-    ?(timeout_embed = 0.8) ~net ~embedding_base_url ~active_profile
-    ~allow_candidate () =
+    ?(timeout_embed = 0.8) ~net ~embedding_base_url ?embedding_api_key
+    ?embedding_headers ~active_profile ~allow_candidate () =
   if not (auto_detect_enabled ~getenv ()) then Disabled
   else
     let ollama_host =
@@ -449,7 +476,8 @@ let discover ?(getenv = Sys.getenv_opt) ?(timeout_get = 0.35)
       | _ -> None
     in
     let cands =
-      candidates ?embedding_base_url ?active_profile ?ollama_host ()
+      candidates ?embedding_base_url ?embedding_api_key ?embedding_headers
+        ?active_profile ?ollama_host ()
       |> filter_candidates ~allow_candidate
     in
     let rec loop = function

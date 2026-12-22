@@ -67,6 +67,54 @@ let test_candidates_order_and_loopback () =
   Alcotest.(check bool) "remote host not loopback" false
     (Par_code_embedding.is_loopback_url "http://192.168.1.5:1234/v1")
 
+let test_explicit_base_credentials_are_scoped () =
+  let cands =
+    Par_code_embedding.candidates
+      ~embedding_base_url:"https://embed.example/v1"
+      ~embedding_api_key:"embed-secret"
+      ~embedding_headers:[ ("X-Embed-Token", "header-secret") ]
+      ~active_profile:(profile ())
+      ~ollama_host:"127.0.0.1:11435" ()
+  in
+  let explicit =
+    List.find
+      (fun (c : Par_code_embedding.candidate) ->
+         c.label = "embedding_base_url")
+      cands
+  in
+  Alcotest.(check (option string)) "explicit base carries key"
+    (Some "embed-secret") explicit.api_key;
+  Alcotest.(check (list (pair string string))) "explicit base carries headers"
+    [ ("X-Embed-Token", "header-secret") ] explicit.headers;
+  let others =
+    List.filter
+      (fun (c : Par_code_embedding.candidate) ->
+         c.label <> "embedding_base_url")
+      cands
+  in
+  Alcotest.(check bool) "auto candidates exist" true (List.length others >= 4);
+  List.iter
+    (fun (c : Par_code_embedding.candidate) ->
+       Alcotest.(check (option string)) ("no key on " ^ c.label) None
+         c.api_key;
+       Alcotest.(check (list (pair string string))) ("no headers on " ^ c.label)
+         [] c.headers)
+    others;
+  let no_key =
+    Par_code_embedding.candidates
+      ~embedding_base_url:"https://embed.example/v1" ()
+  in
+  let explicit_no_key =
+    List.find
+      (fun (c : Par_code_embedding.candidate) ->
+         c.label = "embedding_base_url")
+      no_key
+  in
+  Alcotest.(check (option string)) "explicit base without key stays None"
+    None explicit_no_key.api_key;
+  Alcotest.(check (list (pair string string))) "explicit base without headers"
+    [] explicit_no_key.headers
+
 let test_url_normalization () =
   List.iter
     (fun (input, expected) ->
@@ -278,6 +326,8 @@ let () =
     [ "embedding", [
         Alcotest.test_case "candidate order and loopback" `Quick
           test_candidates_order_and_loopback;
+        Alcotest.test_case "explicit base credentials scoped" `Quick
+          test_explicit_base_credentials_are_scoped;
         Alcotest.test_case "URL normalization" `Quick test_url_normalization;
         Alcotest.test_case "model list parsing" `Quick test_parse_model_lists;
         Alcotest.test_case "model probe ranking" `Quick test_models_to_probe;

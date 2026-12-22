@@ -264,21 +264,65 @@ test_summary_default_hides_advanced() {
 test_advanced_preserves_values() {
   setup_home; trap teardown_home EXIT
   par_cli config set temperature 0.42 >/dev/null 2>&1
+  par_cli config set max_tokens_per_turn 4096 >/dev/null 2>&1
+  par_cli config set max_total_tokens 50000 >/dev/null 2>&1
   par_cli config set embedding_base_url https://custom.example/v1 >/dev/null 2>&1
   par_cli config set embedding_model custom-embed >/dev/null 2>&1
   par_cli config set embedding_dimension 1024 >/dev/null 2>&1
+  par_cli config set embedding_api_key embed-secret-123 >/dev/null 2>&1
+  par_cli config set embedding_headers '{"X-Embed-Token":"header-secret"}' >/dev/null 2>&1
+  local before="$HOME/before-config.json"
+  cp "$HOME/.par/config.json" "$before"
   # Every prompt blank means "keep" (the embedding separator defaults to yes
-  # because a custom embedding endpoint is configured).
+  # because a custom embedding endpoint is configured). There are 20 prompts:
+  # temperature, iterations x2, max_tokens, top_p, quotas x2, booleans x3,
+  # checkpoint_interval, context_budget, default_mode, bash_approval, sep_embed,
+  # embedding base/model/dimension/key/headers.
   printf '%s\n' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' \
     | par_cli config advanced >/dev/null 2>&1 || fail "config advanced failed"
+  cmp -s "$before" "$HOME/.par/config.json" \
+    || fail "config advanced all-Enter changed config bytes"
   python3 - "$HOME/.par/config.json" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
 assert abs(c["temperature"] - 0.42) < 1e-9, c["temperature"]
+assert c["max_tokens_per_turn"] == 4096, c["max_tokens_per_turn"]
+assert c["max_total_tokens"] == 50000, c["max_total_tokens"]
 assert c["embedding_base_url"] == "https://custom.example/v1", c["embedding_base_url"]
 assert c["embedding_model"] == "custom-embed", c["embedding_model"]
 assert c["embedding_dimension"] == 1024, c["embedding_dimension"]
+assert c["embedding_api_key"] == "embed-secret-123", c["embedding_api_key"]
+assert c["embedding_headers"] == {"X-Embed-Token": "header-secret"}, c["embedding_headers"]
 PY
+}
+
+test_quota_fields_set_and_clear() {
+  setup_home; trap teardown_home EXIT
+  par_cli config set max_tokens_per_turn 4096 >/dev/null 2>&1 \
+    || fail "set max_tokens_per_turn failed"
+  par_cli config set max_total_tokens 50000 >/dev/null 2>&1 \
+    || fail "set max_total_tokens failed"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["max_tokens_per_turn"] == 4096, c.get("max_tokens_per_turn")
+assert c["max_total_tokens"] == 50000, c.get("max_total_tokens")
+PY
+  par_cli config show --all 2>&1 | assert_contains 'max_tokens_per_turn:.*4096'
+  par_cli config show --all 2>&1 | assert_contains 'max_total_tokens:.*50000'
+  par_cli config set max_tokens_per_turn none >/dev/null 2>&1 \
+    || fail "clear max_tokens_per_turn failed"
+  par_cli config set max_total_tokens none >/dev/null 2>&1 \
+    || fail "clear max_total_tokens failed"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+assert c["max_tokens_per_turn"] is None, c.get("max_tokens_per_turn")
+assert c["max_total_tokens"] is None, c.get("max_total_tokens")
+PY
+  local rc=0
+  par_cli config set max_tokens_per_turn 0 >/dev/null 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "max_tokens_per_turn 0 should exit non-zero"
 }
 
 test_connect_rejects_blank_model() {
@@ -386,6 +430,8 @@ test_case "connect custom needs base"          test_connect_custom_requires_base
 test_case "connect custom preset protocol"     test_connect_custom_preset_asks_protocol
 
 test_case "advanced keeps values"               test_advanced_preserves_values
+
+test_case "quota fields set and clear"         test_quota_fields_set_and_clear
 
 test_case "all 24 fields set+show round-trip"  test_all_24_fields_set_and_show
 

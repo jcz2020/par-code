@@ -267,6 +267,93 @@ PY
   embedding_state | assert_contains 'private-embed 8'
 }
 
+test_explicit_base_probe_credentials() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  unset OLLAMA_HOST || true
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT" chat_log="$MOCK_LOG"
+  start_mock auth_embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=probe-embed" \
+    "MOCK_REQUIRE_AUTH=Bearer good-key" "MOCK_REQUIRE_HEADER=X-Embed-Test: yes"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  write_local_config "$chat_port" "http://127.0.0.1:${embed_port}/v1"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_api_key"] = "good-key"
+c["embedding_headers"] = {"X-Embed-Test": "yes"}
+open(p, "w").write(json.dumps(c))
+PY
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "explicit base probe credentials" 2>&1)" \
+    || fail "par ask failed: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$embed_log" | assert_contains 'par embedding probe'
+  cat "$embed_log" | assert_contains 'Bearer good-key'
+  cat "$embed_log" | assert_contains 'X-Embed-Test'
+  cat "$embed_log" | assert_contains 'yes'
+  cat "$chat_log" | assert_not_contains 'good-key'
+  cat "$chat_log" | assert_not_contains 'X-Embed-Test'
+  if vec_extension_ready; then
+    embedding_state | assert_contains 'probe-embed 8'
+    python3 - "$embed_log" <<'PY'
+import json, sys
+found = False
+for line in open(sys.argv[1], encoding="utf-8"):
+    r = json.loads(line)
+    if r.get("method") != "POST" or not r.get("path", "").endswith("/embeddings"):
+        continue
+    body = json.dumps(r.get("body"))
+    if "auth module has a race condition" not in body:
+        continue
+    headers = r.get("headers", {})
+    assert headers.get("authorization") == "Bearer good-key", headers
+    assert headers.get("x-embed-test") == "yes", headers
+    found = True
+assert found, "memory embedding request with configured auth headers not found"
+PY
+  fi
+}
+
+test_explicit_base_bad_key_falls_back() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  unset OLLAMA_HOST || true
+  start_mock chatonly "MOCK_CHAT_ONLY=1"
+  local chat_port="$MOCK_PORT" chat_log="$MOCK_LOG"
+  start_mock auth_embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=probe-embed" \
+    "MOCK_REQUIRE_AUTH=Bearer good-key" "MOCK_REQUIRE_HEADER=X-Embed-Test: yes"
+  local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
+  write_local_config "$chat_port" "http://127.0.0.1:${embed_port}/v1"
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_api_key"] = "wrong-key"
+c["embedding_headers"] = {"X-Embed-Test": "yes"}
+open(p, "w").write(json.dumps(c))
+PY
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  local out
+  out="$(par_cli ask "explicit bad key" 2>&1)" \
+    || fail "par ask failed with rejected explicit probe: $out"
+  printf '%s\n' "$out" | assert_contains 'MOCK_OK'
+  cat "$embed_log" | assert_contains 'par embedding probe'
+  cat "$embed_log" | assert_contains 'Bearer wrong-key'
+  cat "$chat_log" | assert_not_contains 'wrong-key'
+  cat "$chat_log" | assert_not_contains 'X-Embed-Test'
+  par_cli memory search auth 2>&1 | assert_contains 'auth race'
+  embedding_state | assert_contains 'NO_STATE'
+}
+
 test_explicit_model_without_dimension_infers() {
   if ! vec_extension_ready; then
     echo "SKIP: sqlite-vec extension unavailable"
@@ -373,6 +460,8 @@ test_case "auto-detect can be disabled" test_auto_detect_can_be_disabled
 test_case "OLLAMA_HOST embedding source" test_ollama_host_finds_embedding_source
 test_case "no local source falls back to FTS" test_no_local_source_falls_back_to_fts
 test_case "explicit embedding key and headers" test_explicit_embedding_credentials
+test_case "explicit base probe credentials" test_explicit_base_probe_credentials
+test_case "explicit base bad key falls back" test_explicit_base_bad_key_falls_back
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch
 test_case "explicit model infers dimension" test_explicit_model_without_dimension_infers
 test_case "remote OLLAMA_HOST consent boundary" test_remote_ollama_host_consent_boundary

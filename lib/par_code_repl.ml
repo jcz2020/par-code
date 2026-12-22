@@ -1406,7 +1406,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              | None ->
                { Par_code_embedding.base_url = endpoint.base_url;
                  label = endpoint.label;
-                 kind = Par_code_embedding.Openai_compatible }
+                 kind = Par_code_embedding.Openai_compatible;
+                 api_key = None; headers = [] }
            in
            let profile =
              Par_code_connect.local_profile candidate

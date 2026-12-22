@@ -26,6 +26,8 @@ MOCK_REPLY_TEXT = os.environ.get("MOCK_REPLY_TEXT", "MOCK_OK")
 MOCK_FINISH_REASON = os.environ.get("MOCK_FINISH_REASON", "")
 MOCK_CHECKPOINT_DELAY = float(os.environ.get("MOCK_CHECKPOINT_DELAY", "0") or "0")
 MOCK_CHAT_DELAY = float(os.environ.get("MOCK_CHAT_DELAY", "0") or "0")
+MOCK_REQUIRE_AUTH = os.environ.get("MOCK_REQUIRE_AUTH", "")
+MOCK_REQUIRE_HEADER = os.environ.get("MOCK_REQUIRE_HEADER", "")
 MOCK_TOOL_PATH = os.environ.get("MOCK_TOOL_PATH", "")
 MOCK_TOOL_CONTENT = os.environ.get("MOCK_TOOL_CONTENT", "generated-by-mock")
 MOCK_MEMORY_TOOL = os.environ.get("MOCK_MEMORY_TOOL", "") in ("1", "true", "yes")
@@ -90,6 +92,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _embeddings_authorized(self):
+        if MOCK_REQUIRE_AUTH and (self.headers.get("Authorization") or "") != MOCK_REQUIRE_AUTH:
+            return False
+        if MOCK_REQUIRE_HEADER:
+            name, sep, value = MOCK_REQUIRE_HEADER.partition(":")
+            if not sep or (self.headers.get(name.strip()) or "") != value.strip():
+                return False
+        return True
+
     def do_GET(self):
         log_request("GET", self.path, dict(self.headers), None)
         if self.path.rstrip("/").endswith("/models") and "/v1/" in self.path:
@@ -119,6 +130,9 @@ class Handler(BaseHTTPRequestHandler):
             body = {"_raw": raw.decode("utf-8", "replace")}
         log_request("POST", self.path, dict(self.headers), body)
         if self.path.rstrip("/").endswith("/embeddings"):
+            if not self._embeddings_authorized():
+                self._json(401, {"error": {"message": "unauthorized"}})
+                return
             if CHAT_ONLY:
                 self._json(404, {"error": {"message": "embeddings unsupported"}})
                 return

@@ -569,21 +569,39 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            Par_code_embedding.discover
              ~net:(net :> [ `Generic ] Eio.Net.ty Eio.Net.t)
              ~embedding_base_url:cfg.Par_code_config.embedding_base_url
+             ~embedding_api_key:cfg.Par_code_config.embedding_api_key
+             ~embedding_headers:cfg.Par_code_config.embedding_headers
              ~active_profile:(Some active_profile)
              ~allow_candidate:(Par_code_config.embedding_memory_allowed cfg) ()
          with
          | Found src ->
+           let explicit =
+             match cfg.Par_code_config.embedding_base_url with
+             | Some base when String.trim base <> "" ->
+               String.equal
+                 (Par_code_embedding.normalize_openai_base base)
+                 (Par_code_embedding.normalize_openai_base src.base_url)
+             | _ -> false
+           in
+           let api_key =
+             if explicit then cfg.Par_code_config.embedding_api_key else ""
+           in
+           let headers =
+             if explicit then cfg.Par_code_config.embedding_headers else []
+           in
            (match
-              make_openai_embedding_service ~base_url:src.base_url
-                ~model:src.model net
+              make_openai_embedding_service
+                ?api_key:(if api_key = "" then None else Some api_key)
+                ~headers ~base_url:src.base_url ~model:src.model net
             with
             | Ok service ->
               Embedding_service
                 { service;
                   origin = Par_code_embedding.Auto_local src.label;
                   base_url = src.base_url; model = src.model;
-                  dimension = Some src.dimension; api_key = None;
-                  headers = [] }
+                  dimension = Some src.dimension;
+                  api_key = (if api_key = "" then None else Some api_key);
+                  headers }
             | Error msg ->
               ui_render_warning
                 (Printf.sprintf

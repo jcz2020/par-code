@@ -27,6 +27,59 @@ let ask_yes ui label ~default =
      | _ -> default)
   | None -> default
 
+(* Pure keep/parse helpers for the wizard prompts. Blank always keeps the
+   current value; quotas accept [none] to clear; embedding dimension accepts
+   [auto] or [none] to return to auto-inference. *)
+let keep_input ~current input =
+  let s = String.trim input in
+  if s = "" then current else Some s
+
+let parse_optional_quota ~current input =
+  let s = String.trim input in
+  if s = "" then Ok current
+  else if String.lowercase_ascii s = "none" then Ok None
+  else
+    match int_of_string_opt s with
+    | Some n when n > 0 -> Ok (Some n)
+    | Some _ -> Error "must be > 0"
+    | None -> Error "expected an integer or none"
+
+let parse_embedding_dimension_input ~current input =
+  let s = String.trim input in
+  if s = "" then Ok current
+  else if
+    String.lowercase_ascii s = "auto" || String.lowercase_ascii s = "none"
+  then Ok None
+  else
+    match int_of_string_opt s with
+    | Some n when n > 0 -> Ok (Some n)
+    | Some _ -> Error "must be > 0 or auto"
+    | None -> Error "expected an integer or auto"
+
+let parse_embedding_headers_input input =
+  let s = String.trim input in
+  if s = "" then Ok None
+  else if String.lowercase_ascii s = "none" then Ok (Some [])
+  else
+    match
+      (try Ok (Yojson.Safe.from_string s)
+       with Yojson.Json_error msg -> Error msg)
+    with
+    | Ok (`Assoc fields) ->
+      let rec parse acc = function
+        | [] -> Ok (List.rev acc)
+        | (name, `String value) :: rest when String.trim name <> "" ->
+          parse ((name, value) :: acc) rest
+        | _ ->
+          Error "expected a JSON object mapping header names to string values"
+      in
+      (match parse [] fields with
+       | Ok headers -> Ok (Some headers)
+       | Error msg -> Error msg)
+    | Ok _ ->
+      Error "expected a JSON object mapping header names to string values"
+    | Error msg -> Error ("invalid JSON (" ^ msg ^ ")")
+
 let show_profiles ui (cfg : Par_code_config.config) =
   let profiles = Par_code_config.profiles cfg in
   let active = (Par_code_config.active_profile cfg).name in
@@ -242,6 +295,22 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
   in
 
   render_line ui (text "\n--- Advanced options ---");
+  let prompt_quota label current =
+    let default_s =
+      match current with Some n -> string_of_int n | None -> "none"
+    in
+    let s =
+      prompt_line ui
+        (Printf.sprintf "%s (blank = keep, none = clear)" label)
+        (Some default_s)
+    in
+    match parse_optional_quota ~current s with
+    | Ok v -> v
+    | Error msg ->
+      render_warning ui
+        (Printf.sprintf "Invalid %s: %s; keeping current" label msg);
+      current
+  in
 
   let max_tokens =
     let s = prompt_line ui "max_tokens (blank = keep)" None in
@@ -249,6 +318,12 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
     | "" -> base.max_tokens
     | s -> (try Some (int_of_string s) with _ ->
         render_warning ui "Invalid int, keeping current"; base.max_tokens)
+  in
+  let max_tokens_per_turn, max_total_tokens =
+    if advanced_only then
+      ( prompt_quota "max_tokens_per_turn" base.max_tokens_per_turn,
+        prompt_quota "max_total_tokens" base.max_total_tokens )
+    else (base.max_tokens_per_turn, base.max_total_tokens)
   in
 
   let top_p =
@@ -297,7 +372,8 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
   let sep_embed =
     ask_yes ui "Configure a separate embedding API?" ~default:(base.embedding_base_url <> None)
   in
-  let embedding_base_url, embedding_model, embedding_dimension =
+  let embedding_base_url, embedding_model, embedding_dimension,
+      embedding_api_key, embedding_headers =
     if sep_embed then begin
       let emb_base =
         let current = base.embedding_base_url in
@@ -310,8 +386,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
           Printf.sprintf "Embedding API Base URL [%s]: " hint
         in
         match read_line ui ~prompt:(text prompt_str) with
-        | Some line when String.trim line <> "" -> Some (String.trim line)
-        | Some _ -> current
+        | Some line -> keep_input ~current line
         | None -> current
       in
       let emb_model =
@@ -323,8 +398,7 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
         in
         match read_line ui
                 ~prompt:(text (Printf.sprintf "Embedding model name [%s]: " hint)) with
-        | Some line when String.trim line <> "" -> Some (String.trim line)
-        | Some _ -> current
+        | Some line -> keep_input ~current line
         | None -> current
       in
       let emb_dim =
@@ -334,19 +408,51 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
         in
         match read_line ui
                 ~prompt:(text (Printf.sprintf "Embedding dimension [%s]: " current_s)) with
-        | Some line when String.trim line <> "" ->
-          let v = String.trim line in
-          if String.lowercase_ascii v = "auto"
-             || String.lowercase_ascii v = "none" then None
-          else (match int_of_string_opt v with
-                | Some n when n > 0 -> Some n
-                | _ -> current)
-        | Some _ -> current
+        | Some line ->
+          (match parse_embedding_dimension_input ~current line with
+           | Ok v -> v
+           | Error msg ->
+             render_warning ui
+               (Printf.sprintf
+                  "Invalid embedding dimension: %s; keeping current" msg);
+             current)
         | None -> current
       in
-      (emb_base, emb_model, emb_dim)
+      let emb_key =
+        if not advanced_only then base.embedding_api_key
+        else
+          match
+            Par_code_ui.read_secret ui
+              ~prompt:(text "Embedding API key (hidden, blank = keep current): ")
+          with
+          | Some line when String.trim line <> "" -> String.trim line
+          | Some _ | None -> base.embedding_api_key
+      in
+      let emb_headers =
+        if not advanced_only then base.embedding_headers
+        else
+          let current = base.embedding_headers in
+          match
+            read_line ui
+              ~prompt:(text
+                "Embedding headers JSON object (blank = keep, none = clear): ")
+          with
+          | None -> current
+          | Some line ->
+            (match parse_embedding_headers_input line with
+             | Ok None -> current
+             | Ok (Some headers) -> headers
+             | Error msg ->
+               render_warning ui
+                 (Printf.sprintf
+                    "Invalid embedding_headers: %s; keeping current" msg);
+               current)
+      in
+      (emb_base, emb_model, emb_dim, emb_key, emb_headers)
     end else
-      (base.embedding_base_url, base.embedding_model, base.embedding_dimension)
+      (base.embedding_base_url, base.embedding_model,
+       base.embedding_dimension, base.embedding_api_key,
+       base.embedding_headers)
   in
 
   let cfg =
@@ -359,9 +465,11 @@ let run_wizard ?(ui=Par_code_ui.create_backend ()) ?(advanced_only=false) () =
       models = active_profile.models;
       temperature; max_iterations; planner_max_iterations;
       max_tokens; top_p;
+      max_tokens_per_turn; max_total_tokens;
       auto_extract; checkpoint_enabled; checkpoint_interval;
       context_budget_tokens; goal_auto_chain;
       embedding_base_url; embedding_model; embedding_dimension;
+      embedding_api_key; embedding_headers;
       default_mode; bash_approval;
     }
   in

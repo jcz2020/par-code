@@ -6,7 +6,11 @@ type candidate = {
   base_url : string;
   label : string;
   kind : candidate_kind;
+  api_key : string option;
+  headers : (string * string) list;
 }
+(** Explicit-base candidates may carry configured credentials; auto-discovery
+    candidates always have [api_key = None] and [headers = []]. *)
 
 type discovered = {
   base_url : string;
@@ -60,6 +64,8 @@ val filter_candidates :
 
 val candidates :
   ?embedding_base_url:string ->
+  ?embedding_api_key:string ->
+  ?embedding_headers:(string * string) list ->
   ?active_profile:Par_code_providers.profile ->
   ?ollama_host:string ->
   unit ->
@@ -89,6 +95,8 @@ val discover :
   ?timeout_embed:float ->
   net:[ `Generic ] Eio.Net.ty Eio.Net.t ->
   embedding_base_url:string option ->
+  ?embedding_api_key:string ->
+  ?embedding_headers:(string * string) list ->
   active_profile:Par_code_providers.profile option ->
   allow_candidate:(string -> bool) ->
   unit ->

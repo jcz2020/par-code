@@ -1165,7 +1165,8 @@ let test_local_model_discovery_helpers () =
     candidates;
   let candidate =
     { Par_code_embedding.base_url = "http://127.0.0.1:1234/v1";
-      label = "LM Studio"; kind = Par_code_embedding.Lm_studio }
+      label = "LM Studio"; kind = Par_code_embedding.Lm_studio;
+      api_key = None; headers = [] }
   in
   let p =
     Par_code_connect.local_profile candidate ~models:[ "qwen" ] ~model:"qwen"
@@ -1363,6 +1364,73 @@ let test_config_errors_name_file_and_field () =
               (string_contains msg "language")
           | None -> Alcotest.fail "load error should be recorded")))
 
+let test_wizard_keep_and_parse_helpers () =
+  let open Par_code_config_wizard in
+  Alcotest.(check (option string)) "blank keeps existing string"
+    (Some "custom-embed")
+    (keep_input ~current:(Some "custom-embed") "   ");
+  Alcotest.(check (option string)) "blank keeps absent string" None
+    (keep_input ~current:None "");
+  Alcotest.(check (option string)) "new string trimmed" (Some "next")
+    (keep_input ~current:(Some "old") " next ");
+  Alcotest.(check (result (option int) string)) "quota blank keeps"
+    (Ok (Some 4096))
+    (parse_optional_quota ~current:(Some 4096) "");
+  Alcotest.(check (result (option int) string)) "quota blank keeps none"
+    (Ok None) (parse_optional_quota ~current:None "  ");
+  Alcotest.(check (result (option int) string)) "quota none clears"
+    (Ok None) (parse_optional_quota ~current:(Some 4096) "none");
+  Alcotest.(check (result (option int) string)) "quota positive sets"
+    (Ok (Some 1234)) (parse_optional_quota ~current:None "1234");
+  Alcotest.(check bool) "quota zero rejected" true
+    (Result.is_error (parse_optional_quota ~current:(Some 4096) "0"));
+  Alcotest.(check bool) "quota junk rejected" true
+    (Result.is_error (parse_optional_quota ~current:(Some 4096) "abc"));
+  Alcotest.(check (result (option int) string)) "dimension blank keeps"
+    (Ok (Some 1024))
+    (parse_embedding_dimension_input ~current:(Some 1024) "");
+  Alcotest.(check (result (option int) string)) "dimension auto clears"
+    (Ok None)
+    (parse_embedding_dimension_input ~current:(Some 1024) "auto");
+  Alcotest.(check (result (option int) string)) "dimension positive sets"
+    (Ok (Some 768)) (parse_embedding_dimension_input ~current:None "768");
+  Alcotest.(check bool) "dimension zero rejected" true
+    (Result.is_error
+       (parse_embedding_dimension_input ~current:(Some 1024) "0"));
+  Alcotest.(check (result (option (list (pair string string))) string))
+    "headers blank keeps" (Ok None) (parse_embedding_headers_input "  ");
+  Alcotest.(check (result (option (list (pair string string))) string))
+    "headers none clears" (Ok (Some [])) (parse_embedding_headers_input "none");
+  Alcotest.(check (result (option (list (pair string string))) string))
+    "headers JSON object parses"
+    (Ok (Some [ ("X-Test", "value"); ("X-Other", "v2") ]))
+    (parse_embedding_headers_input
+       {|{"X-Test":"value","X-Other":"v2"}|});
+  Alcotest.(check (result (option (list (pair string string))) string))
+    "headers empty object clears" (Ok (Some []))
+    (parse_embedding_headers_input "{}");
+  Alcotest.(check bool) "headers invalid JSON rejected" true
+    (Result.is_error (parse_embedding_headers_input "{bad"));
+  Alcotest.(check bool) "headers non-string value rejected" true
+    (Result.is_error (parse_embedding_headers_input {|{"X-Test":1}|}));
+  Alcotest.(check bool) "headers non-object rejected" true
+    (Result.is_error (parse_embedding_headers_input "[]"))
+
+let test_quota_fields_set_and_clear () =
+  setup_test_home (fun _ ->
+    let r = update_field ~field:"max_tokens_per_turn" ~value:"4096" in
+    Alcotest.(check (option int)) "per-turn quota set" (Some 4096)
+      r.max_tokens_per_turn;
+    let r = update_field ~field:"max_total_tokens" ~value:"50000" in
+    Alcotest.(check (option int)) "total quota set" (Some 50000)
+      r.max_total_tokens;
+    let r = update_field ~field:"max_tokens_per_turn" ~value:"none" in
+    Alcotest.(check (option int)) "per-turn quota clear" None
+      r.max_tokens_per_turn;
+    let r = update_field ~field:"max_total_tokens" ~value:"" in
+    Alcotest.(check (option int)) "total quota clear" None
+      r.max_total_tokens)
+
 let () =
   Alcotest.run "par_code_config"
     [ "mask_api_key", [
@@ -1484,6 +1552,12 @@ let () =
           test_hard_budget_config_roundtrip;
         Alcotest.test_case "embedding config and consent" `Quick
           test_embedding_config_and_consent;
+      ];
+      "wizard_helpers", [
+        Alcotest.test_case "blank keeps, parse, fallback" `Quick
+          test_wizard_keep_and_parse_helpers;
+        Alcotest.test_case "quota set and clear" `Quick
+          test_quota_fields_set_and_clear;
       ];
       "connect", [
         Alcotest.test_case "upsert_activates"          `Quick test_upsert_profile_activates;
