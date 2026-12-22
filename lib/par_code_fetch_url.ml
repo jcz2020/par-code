@@ -105,6 +105,21 @@ let mapped_ipv4 g =
     Some ((g.(6) lsr 8), (g.(6) land 0xff), (g.(7) lsr 8), (g.(7) land 0xff))
   else None
 
+(* IANA marks a few allocations inside 2001::/23 as globally reachable: the
+   anycast service addresses 2001:1::1/128, 2001:1::2/128 and 2001:1::3/128,
+   AMT (2001:3::/32), AS112-v6 (2001:4:112::/48), ORCHIDv2 (2001:20::/28) and
+   the drone remote-id prefix (2001:30::/28).  They stay open, exactly like the
+   IPv4 side keeps the globally reachable AS112/AMT ranges open; everything
+   else in 2001::/23 stays blocked. *)
+let globally_reachable_in_2001_23 g =
+  let zero_tail = g.(2) = 0 && g.(3) = 0 && g.(4) = 0 && g.(5) = 0 in
+  (g.(1) = 0x0001 && zero_tail && g.(6) = 0
+   && (g.(7) = 1 || g.(7) = 2 || g.(7) = 3))
+  || g.(1) = 0x0003
+  || (g.(1) = 0x0004 && g.(2) = 0x0112)
+  || (g.(1) >= 0x0020 && g.(1) <= 0x002f)
+  || (g.(1) >= 0x0030 && g.(1) <= 0x003f)
+
 let public_ipv6 addr =
   let s = ipv6_string addr in
   match parse_ipv6 s with
@@ -126,7 +141,8 @@ let public_ipv6 addr =
           || (g.(0) >= 0xfe80 && g.(0) <= 0xfeff)                (* fe80::/10 + fec0::/10 *)
           || (g.(0) = 0x0100 && g.(1) = 0 && g.(2) = 0
               && (g.(3) = 0 || g.(3) = 1))                       (* 100::/64, 100:0:0:1::/64 *)
-          || (g.(0) = 0x2001 && g.(1) <= 0x01ff)                 (* 2001::/23 *)
+          || (g.(0) = 0x2001 && g.(1) <= 0x01ff
+              && not (globally_reachable_in_2001_23 g))     (* 2001::/23 *)
           || (g.(0) = 0x2001 && g.(1) = 0x0db8)                  (* 2001:db8::/32 *)
           || (g.(0) = 0x3fff && g.(1) <= 0x0fff)                 (* 3fff::/20 *)
           || g.(0) = 0x5f00                                      (* 5f00::/16 *)
