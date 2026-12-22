@@ -36,6 +36,25 @@ val available : unit -> string list
 (** Ids on disk — project first, then the shipped examples — sorted and
     de-duplicated. An absent directory contributes nothing. *)
 
+type command =
+  | List_flows
+  | Run of { id : string; spec : string option }
+  | Status of string option
+  | Cancel of string
+  | Approve of { id : string; approver : string }
+  | Resume of string
+  | Usage
+
+val usage : string
+val parse_command : string -> command
+(** Pure parser for the text after [/flow]: run/status/cancel/approve/resume.
+    Approver defaults to ["user"]; malformed arguments return [Usage]. *)
+
+val check_approver :
+  allowed_roles:string list -> approver:string -> (string, string) result
+(** Validate an approver against the checkpoint's allowed roles. An empty
+    list rejects every approver. *)
+
 val status_line : Par.Types.workflow_status -> string
 (** One line for [workflow_status], including the elapsed time of a completed
     run and the failure category of a failed one. *)

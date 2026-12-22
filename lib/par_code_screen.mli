@@ -323,7 +323,13 @@ val run : t -> tick:(t -> unit) -> unit
 (** Frame loop: drain keys, call [tick], render. In browsing mode q quits and
     j/k, Up/Down, PgUp/PgDn scroll. *)
 
-val read_line : ?secret:bool -> ?cancel_on_escape:bool -> t -> prompt:string -> string option
+val read_line :
+  ?secret:bool ->
+  ?cancel_on_escape:bool ->
+  ?tick:(t -> unit) ->
+  t ->
+  prompt:string ->
+  string option
 (** Read one line through the frame (cursor, history, Tab completion). [None]
     means the screen was closed or the line was cancelled. An empty string
     means Enter on an empty line. [~secret:true] renders bullets, hides the

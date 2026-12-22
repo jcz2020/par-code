@@ -4336,8 +4336,8 @@ let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int)
     loop ()
   end
 
-let read_line ?(secret = false) ?(cancel_on_escape = false) (t : t)
-    ~(prompt : string) : string option =
+let read_line ?(secret = false) ?(cancel_on_escape = false)
+    ?(tick = fun (_ : t) -> ()) (t : t) ~(prompt : string) : string option =
   set_prompt t prompt;
   t.secret_input <- secret;
   t.cancel_on_escape <- cancel_on_escape;
@@ -4375,7 +4375,7 @@ let read_line ?(secret = false) ?(cancel_on_escape = false) (t : t)
         else history_push t line;
         Some line
       | None ->
-        pump t ~tick:(fun _ -> ());
+        pump t ~tick;
         if t.palette_requested then begin
           t.palette_requested <- false;
           let items =

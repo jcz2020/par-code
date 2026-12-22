@@ -76,12 +76,70 @@ let test_with_variable () =
       (Some "\"add a flag\"")
       (Option.map Yojson.Safe.to_string spec)
 
+let test_parse_command () =
+  let open Par_code_flow in
+  Alcotest.(check bool) "empty lists flows" true
+    (parse_command "" = List_flows);
+  Alcotest.(check bool) "run without spec" true
+    (parse_command "run approve" = Run { id = "approve"; spec = None });
+  Alcotest.(check bool) "run keeps spec words" true
+    (parse_command "run approve fix the bug"
+     = Run { id = "approve"; spec = Some "fix the bug" });
+  Alcotest.(check bool) "status default" true
+    (parse_command "status" = Status None);
+  Alcotest.(check bool) "status with id" true
+    (parse_command "status run-1" = Status (Some "run-1"));
+  Alcotest.(check bool) "cancel" true
+    (parse_command "cancel run-1" = Cancel "run-1");
+  Alcotest.(check bool) "approve default role" true
+    (parse_command "approve run-1"
+     = Approve { id = "run-1"; approver = "user" });
+  Alcotest.(check bool) "approve named role" true
+    (parse_command "approve run-1 reviewer"
+     = Approve { id = "run-1"; approver = "reviewer" });
+  Alcotest.(check bool) "resume" true
+    (parse_command "resume run-1" = Resume "run-1");
+  Alcotest.(check bool) "malformed is usage" true
+    (parse_command "approve" = Usage && parse_command "bogus" = Usage);
+  Alcotest.(check bool) "usage documents approve" true
+    (let s = usage in
+     let needle = "/flow approve <run-id> [approver]" in
+     let rec go i =
+       i + String.length needle <= String.length s
+       && (String.sub s i (String.length needle) = needle || go (i + 1))
+     in
+     go 0)
+
+let test_check_approver () =
+  let check msg expected actual =
+    Alcotest.(check (result string string)) msg expected actual
+  in
+  check "allowed" (Ok "user")
+    (Par_code_flow.check_approver ~allowed_roles:[ "user"; "reviewer" ]
+       ~approver:"user");
+  let wrong =
+    Par_code_flow.check_approver ~allowed_roles:[ "user" ] ~approver:"admin"
+  in
+  check "wrong role"
+    (Error
+       "approver 'admin' not allowed; allowed roles: user; usage: /flow approve <run-id> <approver>")
+    wrong;
+  let empty =
+    Par_code_flow.check_approver ~allowed_roles:[] ~approver:"user"
+  in
+  check "empty roles"
+    (Error
+       "no allowed roles on this checkpoint; usage: /flow approve <run-id> <approver>")
+    empty
+
 let () =
   Alcotest.run "par_code_flow"
     [ ( "parse"
       , [ Alcotest.test_case "sample" `Quick test_sample_parses
         ; Alcotest.test_case "bad json" `Quick test_bad_json
         ; Alcotest.test_case "missing field" `Quick test_missing_field
+        ; Alcotest.test_case "command parser" `Quick test_parse_command
+        ; Alcotest.test_case "approver role check" `Quick test_check_approver
         ] )
     ; ( "builtin"
       , [ Alcotest.test_case "seven stages" `Quick test_builtin_seven_stage

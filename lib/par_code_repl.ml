@@ -131,31 +131,60 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   in
   Par_code_ui.install_notification_queue ();
   let drain_notices () = Par_code_ui.drain_notifications ui in
-  let workflow_event_notice = function
+  let active_flow_runs : (string, unit) Hashtbl.t = Hashtbl.create 8 in
+  let remember_active_flow id = Hashtbl.replace active_flow_runs id () in
+  let forget_active_flow id = Hashtbl.remove active_flow_runs id in
+  let active_flow_ids () =
+    Hashtbl.fold (fun id () acc -> id :: acc) active_flow_runs []
+  in
+  let roles_text roles =
+    match roles with [] -> "(none)" | roles -> String.concat ", " roles
+  in
+  let workflow_event_notices = function
     | Types.Workflow_started { workflow_run_id } ->
-      Some
-        (Printf.sprintf "[event] workflow %s started"
-           (Types.Workflow_run_id.to_string workflow_run_id))
+      let id = Types.Workflow_run_id.to_string workflow_run_id in
+      remember_active_flow id;
+      [ Printf.sprintf "[event] workflow %s started" id ]
     | Types.Workflow_completed { workflow_run_id } ->
-      Some
-        (Printf.sprintf "[event] workflow %s completed"
-           (Types.Workflow_run_id.to_string workflow_run_id))
+      let id = Types.Workflow_run_id.to_string workflow_run_id in
+      forget_active_flow id;
+      [ Printf.sprintf "[event] workflow %s completed" id ]
     | Types.Workflow_failed { workflow_run_id; error } ->
-      Some
-        (Printf.sprintf "[event] workflow %s failed: %s"
-           (Types.Workflow_run_id.to_string workflow_run_id)
-           (Par_code_setup.error_to_string error))
+      let id = Types.Workflow_run_id.to_string workflow_run_id in
+      forget_active_flow id;
+      [ Printf.sprintf "[event] workflow %s failed: %s" id
+          (Par_code_setup.error_to_string error) ]
     | Types.Approval_requested { prompt; allowed_roles } ->
-      Some
-        (Printf.sprintf "[event] approval requested: %s (roles: %s)"
-           prompt (String.concat ", " allowed_roles))
-    | _ -> None
+      let matching =
+        active_flow_ids ()
+        |> List.filter (fun id ->
+               match
+                 Runtime.get_workflow_status rt
+                   (Types.Workflow_run_id.of_string id)
+               with
+               | Ok (Types.Wf_suspended cp) ->
+                 (match cp.allowed_roles with
+                  | Some roles -> roles = allowed_roles
+                  | None -> true)
+               | _ -> false)
+        |> List.sort String.compare
+      in
+      (match matching with
+       | [] ->
+         [ Printf.sprintf "[event] approval requested: %s (roles: %s)" prompt
+             (roles_text allowed_roles) ]
+       | ids ->
+         List.map
+           (fun id ->
+             Printf.sprintf
+               "[event] approval requested for %s: %s (allowed roles: %s; status: suspended (waiting for approval)); run /flow approve %s <role>"
+               id prompt (roles_text allowed_roles) id)
+           ids)
+    | _ -> []
   in
   Par_code_ui.set_event_hook
     (Some (fun evt ->
-         match workflow_event_notice evt with
-         | Some text -> Par_code_ui.notify_event text
-         | None -> ()));
+         List.iter Par_code_ui.notify_event (workflow_event_notices evt)));
   let pending_images = ref initial_images in
   (match startup_warning with
    | Some msg -> Par_code_ui.render_warning ui msg
@@ -312,21 +341,6 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         if !ticker_painters > 0 then decr ticker_painters;
         Par_code_screen.set_busy screen "")
       (fun () -> f ~cancelled:(fun () -> !cancel))
-  in
-  (* v0.18: provider requests cancel natively, so this race is only used for
-     the synchronous workflow start, which has no cancellation token. *)
-  let with_interrupt f =
-    match Par_code_setup.clock () with
-    | None -> Some (f ())
-    | Some clock ->
-      let result = ref None in
-      Eio.Fiber.first
-        (fun () -> result := Some (f ()))
-        (fun () ->
-           while not !cancel_pending do
-             Eio.Time.sleep clock 0.05
-           done);
-      !result
   in
   (* v0.18.4: best-of-N can legitimately take minutes (three tool-using
      candidates plus a selector call). A deadline guarantees the turn ends
@@ -2685,7 +2699,13 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
       update_ctx ();
       refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
       (* The mode lives in the status bar; keep the input line quiet. *)
-      Par_code_screen.read_line screen ~prompt:"\xe2\x80\xba "
+      (* Yield regularly while idle so background workflow/checkpoint fibers
+         can finish and their queued notices paint without another keypress. *)
+      let tick _ =
+        Eio.Fiber.yield ();
+        drain_notices ()
+      in
+      Par_code_screen.read_line screen ~tick ~prompt:"\xe2\x80\xba "
     in
     let line = try read_input () with Sys.Break -> exit_normally () in
     match line with
@@ -3792,16 +3812,24 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 String.trim (String.sub trimmed 5 (String.length trimmed - 5))
               else ""
             in
-            let words =
-              String.split_on_char ' ' rest
-              |> List.filter (fun s -> s <> "")
-            in
             let with_run id f =
               let run_id = Par.Types.Workflow_run_id.of_string id in
-              f run_id
+              f id run_id
             in
-            (match words with
-             | [] ->
+            let approval_roles (cp : Par.Types.workflow_checkpoint) =
+              match cp.allowed_roles with Some roles -> roles | None -> []
+            in
+            let status_text id st =
+              match st with
+              | Par.Types.Wf_suspended cp ->
+                Printf.sprintf
+                  "%s; allowed roles: %s; /flow approve %s <role>"
+                  (Par_code_flow.status_line st)
+                  (roles_text (approval_roles cp)) id
+              | _ -> Par_code_flow.status_line st
+            in
+            (match Par_code_flow.parse_command rest with
+             | Par_code_flow.List_flows ->
                (match Par_code_flow.available () with
                 | [] ->
                   Par_code_ui.render_notice ui
@@ -3813,19 +3841,16 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   List.iter
                     (fun id -> Par_code_ui.render_notice ui ("  " ^ id))
                     ids)
-             | "run" :: id :: spec_words ->
-               (* Extra words after the id become the flow's `spec` variable, so a
-                  shipped compose flow can be pointed at this request. *)
+             | Par_code_flow.Run { id; spec } ->
                (match Par_code_flow.load id with
                 | Error msg ->
                   Par_code_ui.render_error ui ("[flow] " ^ msg)
                 | Ok def ->
                   let def =
-                    match spec_words with
-                    | [] -> def
-                    | words ->
-                      Par_code_flow.with_variable def "spec"
-                        (String.concat " " words)
+                    match spec with
+                    | None -> def
+                    | Some spec ->
+                      Par_code_flow.with_variable def "spec" spec
                   in
                   let unsafe =
                     List.filter
@@ -3841,73 +3866,42 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                            reaches this terminal, so answer it when it appears; a run \
                            nobody is watching waits."
                           (String.concat ", " ids)));
-                  Par_code_ui.render_notice ui
-                    (Printf.sprintf "[flow] running %s (blocks the REPL)" id);
-                  (* [submit_workflow] blocks inside Eio, so other fibers still
-                     run: a poller can show that the run is alive. *)
-                  let finished = ref false in
-                  (match Par_code_setup.clock () with
-                   | Some clock ->
-                     Eio.Fiber.fork
-                       ~sw:(Par.Runtime.cancellation_root rt)
-                       (fun () ->
-                          let start = Unix.gettimeofday () in
-                          while not !finished do
-                            (try Eio.Time.sleep clock 5.0 with _ -> ());
-                            if not !finished then
-                              Par_code_ui.render_notice ui
-                                (Printf.sprintf "[flow] still running (%.0fs)"
-                                   (Unix.gettimeofday () -. start))
-                          done)
-                   | None -> ());
-                  with_progress ~handle_keys:false (fun () ->
-                    Fun.protect
-                      ~finally:(fun () -> finished := true)
-                      (fun () ->
-                       match
-                         with_interrupt (fun () ->
-                             Runtime.submit_workflow rt
-                               (Par_code_flow.workflow_of def))
-                       with
-                       | None ->
-                         Par_code_ui.render_notice ui "[flow] cancelled"
-                       | Some (Error e) ->
-                         Par_code_ui.render_error ui
-                           ("[flow] could not start: "
-                           ^ Par_code_setup.error_to_string e)
-                       | Some (Ok run_id) ->
-                         let id = Par.Types.Workflow_run_id.to_string run_id in
-                         last_flow := Some id;
-                         (match Runtime.get_workflow_status rt run_id with
-                          | Error e ->
-                            Par_code_ui.render_error ui
-                              ("[flow] " ^ Par_code_setup.error_to_string e)
-                          | Ok st ->
-                            Par_code_ui.render_success ui
-                              (Printf.sprintf "[flow] %s %s" id
-                                 (Par_code_flow.status_line st))))))
-             | [ "status" ] | [ "status"; _ ] ->
-               let id =
-                 match words with
-                 | [ _; id ] -> Some id
-                 | _ -> !last_flow
-               in
+                  match
+                    Runtime.submit_workflow_async rt
+                      (Par_code_flow.workflow_of def)
+                  with
+                  | Error e ->
+                    Par_code_ui.render_error ui
+                      ("[flow] could not start: "
+                      ^ Par_code_setup.error_to_string e)
+                  | Ok run_id ->
+                    let id = Par.Types.Workflow_run_id.to_string run_id in
+                    remember_active_flow id;
+                    last_flow := Some id;
+                    let status =
+                      match Runtime.get_workflow_status rt run_id with
+                      | Error _ -> Par_code_flow.status_line Par.Types.Wf_running
+                      | Ok st -> Par_code_flow.status_line st
+                    in
+                    Par_code_ui.render_success ui
+                      (Printf.sprintf "[flow] %s: %s" id status))
+             | Par_code_flow.Status id_opt ->
+               let id = match id_opt with Some id -> Some id | None -> !last_flow in
                (match id with
                 | None ->
                   Par_code_ui.render_notice ui
                     "[flow] no run yet; /flow status <run-id>"
                 | Some id ->
-                  with_run id (fun run_id ->
+                  with_run id (fun id run_id ->
                       match Runtime.get_workflow_status rt run_id with
                       | Error e ->
                         Par_code_ui.render_error ui
                           ("[flow] " ^ Par_code_setup.error_to_string e)
                       | Ok st ->
                         Par_code_ui.render_notice ui
-                          (Printf.sprintf "[flow] %s: %s" id
-                             (Par_code_flow.status_line st))))
-             | [ "cancel"; id ] ->
-               with_run id (fun run_id ->
+                          (Printf.sprintf "[flow] %s: %s" id (status_text id st))))
+             | Par_code_flow.Cancel id ->
+               with_run id (fun id run_id ->
                    match Runtime.cancel_workflow rt run_id with
                    | Error e ->
                      Par_code_ui.render_error ui
@@ -3915,27 +3909,84 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                    | Ok () ->
                      Par_code_ui.render_notice ui
                        (Printf.sprintf "[flow] %s cancelled" id))
-             | [ "resume"; id ] ->
-               with_run id (fun run_id ->
-                   match Runtime.recover_workflow rt run_id with
+             | Par_code_flow.Approve { id; approver } ->
+               with_run id (fun id run_id ->
+                   match Runtime.get_workflow_status rt run_id with
                    | Error e ->
                      Par_code_ui.render_error ui
                        ("[flow] " ^ Par_code_setup.error_to_string e)
-                   | Ok None ->
-                     Par_code_ui.render_notice ui
-                       (Printf.sprintf "[flow] %s resumed (still suspended)" id)
-                   | Ok (Some r) ->
-                     Par_code_ui.render_success ui
-                       (Printf.sprintf "[flow] %s done: %s in %.1fs" id
-                          (match r.Types.status with
-                           | `Success -> "success"
-                           | `Partial -> "partial"
-                           | `Failed -> "failed")
-                          r.Types.elapsed))
-             | _ ->
+                   | Ok (Par.Types.Wf_suspended cp) ->
+                     (match
+                       Par_code_flow.check_approver
+                         ~allowed_roles:(approval_roles cp) ~approver
+                     with
+                      | Error msg ->
+                        Par_code_ui.render_warning ui
+                          (Printf.sprintf "[flow] %s: %s" id msg)
+                      | Ok approver ->
+                        Par_code_ui.render_notice ui
+                          (Printf.sprintf
+                             "[flow] approving %s as %s (continues in background)"
+                             id approver);
+                        Eio.Fiber.fork ~sw:(Runtime.cancellation_root rt)
+                          (fun () ->
+                            match
+                              Runtime.approve_workflow rt run_id ~approver
+                            with
+                            | Error e ->
+                              Par_code_ui.notify_error
+                                (Printf.sprintf
+                                   "[flow] %s approve failed: %s" id
+                                   (Par_code_setup.error_to_string e))
+                            | Ok () ->
+                              (match
+                                 Runtime.get_workflow_status rt run_id
+                               with
+                               | Error e ->
+                                 Par_code_ui.notify_error
+                                   (Printf.sprintf "[flow] %s: %s" id
+                                      (Par_code_setup.error_to_string e))
+                               | Ok st ->
+                                 Par_code_ui.notify_success
+                                   (Printf.sprintf "[flow] approved %s: %s" id
+                                      (status_text id st)))))
+                   | Ok st ->
+                     Par_code_ui.render_warning ui
+                       (Printf.sprintf
+                          "[flow] %s is not waiting for approval: %s" id
+                          (Par_code_flow.status_line st)))
+             | Par_code_flow.Resume id ->
+               with_run id (fun id run_id ->
+                   match Runtime.get_workflow_status rt run_id with
+                   | Error e ->
+                     Par_code_ui.render_error ui
+                       ("[flow] " ^ Par_code_setup.error_to_string e)
+                   | Ok (Par.Types.Wf_suspended cp) ->
+                     Par_code_ui.render_warning ui
+                       (Printf.sprintf
+                          "[flow] %s is suspended (waiting for approval); use /flow approve %s <role> (allowed roles: %s)"
+                          id id (roles_text (approval_roles cp)))
+                   | Ok _ ->
+                     (match Runtime.recover_workflow rt run_id with
+                      | Error e ->
+                        Par_code_ui.render_error ui
+                          ("[flow] " ^ Par_code_setup.error_to_string e)
+                      | Ok None ->
+                        Par_code_ui.render_warning ui
+                          (Printf.sprintf
+                             "[flow] %s was not recovered (no orphaned running checkpoint)"
+                             id)
+                      | Ok (Some r) ->
+                        Par_code_ui.render_success ui
+                          (Printf.sprintf "[flow] %s done: %s in %.1fs" id
+                             (match r.Types.status with
+                              | `Success -> "success"
+                              | `Partial -> "partial"
+                              | `Failed -> "failed")
+                             r.Types.elapsed)))
+             | Par_code_flow.Usage ->
                Par_code_ui.render_warning ui
-                 "usage: /flow | /flow run <id> | /flow status [run-id] | \
-                  /flow cancel <run-id> | /flow resume <run-id>");
+                 ("usage: " ^ Par_code_flow.usage));
             loop ()
           | "/distill" ->
             let rest =

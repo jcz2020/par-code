@@ -149,6 +149,45 @@ let available () : string list =
   List.sort_uniq String.compare
     (ids_in dir @ ids_in example_dir @ List.map fst builtin_source)
 
+type command =
+  | List_flows
+  | Run of { id : string; spec : string option }
+  | Status of string option
+  | Cancel of string
+  | Approve of { id : string; approver : string }
+  | Resume of string
+  | Usage
+
+let usage =
+  "/flow | /flow run <id> [spec...] | /flow status [run-id] | /flow cancel <run-id> | /flow approve <run-id> [approver] | /flow resume <run-id>"
+
+let parse_command (args : string) : command =
+  let words =
+    String.split_on_char ' ' args |> List.filter (fun s -> s <> "")
+  in
+  match words with
+  | [] -> List_flows
+  | [ "run"; id ] -> Run { id; spec = None }
+  | "run" :: id :: spec -> Run { id; spec = Some (String.concat " " spec) }
+  | [ "status" ] -> Status None
+  | [ "status"; id ] -> Status (Some id)
+  | [ "cancel"; id ] -> Cancel id
+  | [ "approve"; id ] -> Approve { id; approver = "user" }
+  | [ "approve"; id; approver ] when String.trim approver <> "" ->
+    Approve { id; approver = String.trim approver }
+  | [ "resume"; id ] -> Resume id
+  | _ -> Usage
+
+let check_approver ~allowed_roles ~approver =
+  if allowed_roles = [] then
+    Error "no allowed roles on this checkpoint; usage: /flow approve <run-id> <approver>"
+  else if not (List.mem approver allowed_roles) then
+    Error
+      (Printf.sprintf
+         "approver '%s' not allowed; allowed roles: %s; usage: /flow approve <run-id> <approver>"
+         approver (String.concat ", " allowed_roles))
+  else Ok approver
+
 let status_line = function
   | Types.Wf_pending -> "pending"
   | Types.Wf_running -> "running"
