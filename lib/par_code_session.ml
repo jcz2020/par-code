@@ -419,23 +419,96 @@ let table_exists db name =
 (* Process-wide tombstones for deleted sessions. Background checkpoint /
    extraction fibers can survive a deletion and would otherwise write rows
    back after the user deleted the session; UUIDs are never reused, so a
-   bounded in-memory set is enough (it dies with the process). *)
+   bounded in-memory set is enough (it dies with the process).
+
+   The tombstone is also written to the host database: a deletion performed by
+   another process (for example [par session delete] in a second terminal) has
+   to be visible to the background writers of a running REPL. *)
 let deleted_sessions : (string, unit) Hashtbl.t = Hashtbl.create 16
 let deleted_order : string Queue.t = Queue.create ()
 let max_deleted_sessions = 1024
+let deleted_sessions_table = "par_code_deleted_sessions"
+
+let ensure_deleted_sessions_table db =
+  ignore
+    (Sqlite3.exec db
+       (Printf.sprintf
+          "CREATE TABLE IF NOT EXISTS %s (session_id TEXT PRIMARY KEY, deleted_at REAL NOT NULL)"
+          deleted_sessions_table))
+
+let prune_deleted_sessions db =
+  ignore
+    (Sqlite3.exec db
+       (Printf.sprintf
+          "DELETE FROM %s WHERE session_id NOT IN (SELECT session_id FROM %s ORDER BY deleted_at DESC LIMIT %d)"
+          deleted_sessions_table deleted_sessions_table max_deleted_sessions))
+
+let persist_tombstone session_id =
+  let path = persistence_path () in
+  if Sys.file_exists path then
+    try
+      let db = Sqlite3.db_open path in
+      Fun.protect
+        ~finally:(fun () -> ignore (Sqlite3.db_close db))
+        (fun () ->
+           ignore (Sqlite3.exec db "PRAGMA busy_timeout = 2000");
+           ensure_deleted_sessions_table db;
+           let stmt =
+             Sqlite3.prepare db
+               (Printf.sprintf
+                  "INSERT OR REPLACE INTO %s (session_id, deleted_at) VALUES (?, ?)"
+                  deleted_sessions_table)
+           in
+           Fun.protect
+             ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+             (fun () ->
+                ignore (Sqlite3.bind_text stmt 1 session_id);
+                ignore
+                  (Sqlite3.bind_double stmt 2 (Unix.gettimeofday ()));
+                ignore (Sqlite3.step stmt));
+           prune_deleted_sessions db)
+    with _ -> ()
+
+let tombstone_in_database session_id =
+  let path = persistence_path () in
+  if not (Sys.file_exists path) then false
+  else
+    try
+      let db = Sqlite3.db_open path in
+      Fun.protect
+        ~finally:(fun () -> ignore (Sqlite3.db_close db))
+        (fun () ->
+           ignore (Sqlite3.exec db "PRAGMA busy_timeout = 2000");
+           if not (table_exists db deleted_sessions_table) then false
+           else
+             let stmt =
+               Sqlite3.prepare db
+                 (Printf.sprintf "SELECT 1 FROM %s WHERE session_id = ?"
+                    deleted_sessions_table)
+             in
+             Fun.protect
+               ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+               (fun () ->
+                  ignore (Sqlite3.bind_text stmt 1 session_id);
+                  Sqlite3.step stmt = Sqlite3.Rc.ROW))
+    with _ -> false
 
 let mark_session_deleted session_id =
   let sid = String.trim session_id in
-  if sid <> "" && not (Hashtbl.mem deleted_sessions sid) then begin
-    Hashtbl.add deleted_sessions sid ();
-    Queue.push sid deleted_order;
-    while Queue.length deleted_order > max_deleted_sessions do
-      Hashtbl.remove deleted_sessions (Queue.pop deleted_order)
-    done
+  if sid <> "" then begin
+    if not (Hashtbl.mem deleted_sessions sid) then begin
+      Hashtbl.add deleted_sessions sid ();
+      Queue.push sid deleted_order;
+      while Queue.length deleted_order > max_deleted_sessions do
+        Hashtbl.remove deleted_sessions (Queue.pop deleted_order)
+      done
+    end;
+    persist_tombstone sid
   end
 
 let is_session_deleted session_id =
-  Hashtbl.mem deleted_sessions (String.trim session_id)
+  let sid = String.trim session_id in
+  if Hashtbl.mem deleted_sessions sid then true else tombstone_in_database sid
 
 let delete_host_data (session_id : string) : (unit, string) result =
   mark_session_deleted session_id;

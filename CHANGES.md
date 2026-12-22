@@ -77,6 +77,10 @@
   on its own. A bigger gap stays pending — keyword search keeps working, `/health`
   shows how many memories still need a vector, and `par memory reindex` finishes
   the job on demand.
+- **A session deleted elsewhere stays deleted**: the tombstone of a deleted
+  session is written to the host database as well, so a `par session delete`
+  run in another terminal is seen by the background checkpoint and memory
+  extraction writers of a running session.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing

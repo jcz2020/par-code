@@ -376,6 +376,38 @@ let test_session_tombstone () =
       Alcotest.(check bool) "host cleanup marks tombstone" true
         (is_session_deleted sid2))
 
+let test_session_tombstone_persisted () =
+  with_temp_home (fun _home ->
+    let path = Par_code_config.db_path () in
+    (* A tombstone written by another process (for example a
+       `par session delete` in a second terminal) must be visible here. *)
+    let db = Sqlite3.db_open path in
+    ignore
+      (Sqlite3.exec db
+         "CREATE TABLE IF NOT EXISTS par_code_deleted_sessions (session_id TEXT PRIMARY KEY, deleted_at REAL NOT NULL)");
+    let stmt =
+      Sqlite3.prepare db
+        "INSERT OR REPLACE INTO par_code_deleted_sessions (session_id, deleted_at) VALUES (?, ?)"
+    in
+    ignore (Sqlite3.bind_text stmt 1 "00000000-0000-4000-8000-otherproc1");
+    ignore (Sqlite3.bind_double stmt 2 1.0);
+    ignore (Sqlite3.step stmt);
+    ignore (Sqlite3.finalize stmt);
+    ignore (Sqlite3.db_close db);
+    Alcotest.(check bool) "tombstone from another process is seen" true
+      (is_session_deleted "00000000-0000-4000-8000-otherproc1");
+    Alcotest.(check bool) "unknown session is not tombstoned" false
+      (is_session_deleted "00000000-0000-4000-8000-otherproc2");
+    (* A deletion in this process is persisted as well. *)
+    mark_session_deleted "00000000-0000-4000-8000-here00001";
+    let db2 = Sqlite3.db_open path in
+    let count =
+      scalar_int db2
+        "SELECT count(*) FROM par_code_deleted_sessions WHERE session_id='00000000-0000-4000-8000-here00001'"
+    in
+    ignore (Sqlite3.db_close db2);
+    Alcotest.(check int) "tombstone is stored in the host database" 1 count)
+
 let () =
   Alcotest.run "par_session"
     [ "format_age", [
@@ -412,5 +444,7 @@ let () =
         Alcotest.test_case "atomic SDK and host cleanup" `Quick
           test_delete_atomic_sdk_then_host;
         Alcotest.test_case "tombstone lifecycle" `Quick test_session_tombstone;
+        Alcotest.test_case "tombstone persisted" `Quick
+          test_session_tombstone_persisted;
       ];
     ]

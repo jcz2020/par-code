@@ -4739,3 +4739,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_memory.ml|.mli`、`lib/par_code_embedding.ml|.mli`（新增“待重建”索引状态）、`lib/par_code_setup.ml`、`lib/par_code_repl.ml`、`bin/main.ml`（`par memory reindex`）及对应单测与集成用例；宿主仍然只调用 SDK 的 `rebuild_embeddings`，不改 SDK、不改配置结构。
 
 **回退方式**: 把自动回填上限调回无限并去掉提示即可回退；第一轮又会随存量线性变慢。回退“待重建”状态会需要同时回退 `par memory reindex` 的向量重建部分。
+
+## [2026-12-22] 删除会话的墓碑落盘：跨进程可见
+
+**Tag**: Fix / Sessions / Data integrity
+
+**变更前**: 删除会话的墓碑只存在于执行删除的那个进程的有界内存集合里。同一进程内的后台 checkpoint/抽取会被挡住，但另一个终端里的 `par session delete` 对正在运行的 TUI 不可见：那个 TUI 的后台写入仍可能为已删除的会话 id 落一行 checkpoint（会话本身不会复活，SDK 行已经删掉）。
+
+**变更后**: 墓碑在删除时同时写入宿主自己的表 `par_code_deleted_sessions`（会话 id + 删除时间，按最近 1024 条裁剪）；`is_session_deleted` 先查内存集合，未命中再读宿主表，读表失败按“未删除”处理（与现状一致的失败开放）。这样跨进程的删除也能被后台写入者看见。
+
+**原因**: “已删除”是会话数据的终态，应该由所有写入者都能读到的事实来表达，而不是由哪个进程执行了删除来决定。墓碑表是宿主自有的小表，不进入 SDK schema。
+
+**影响范围**: `lib/par_code_session.ml|.mli`、`test/test_par_code_session.ml`；新增一张宿主表，不改 SDK schema、不改配置、不改版本号。
+
+**回退方式**: 去掉落库与读库逻辑、只保留内存集合即可回退；跨进程的删除将重新对后台写入者不可见。

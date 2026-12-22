@@ -79,11 +79,14 @@ val fork : string -> (string, string) result
 
 val mark_session_deleted : string -> unit
 (** Record a session tombstone before deletion starts so background
-    checkpoint/extractor fibers skip writes instead of resurrecting rows. *)
+    checkpoint/extractor fibers skip writes instead of resurrecting rows. The
+    tombstone is kept in memory and written to the host database, so another
+    process that deletes the session is visible here too. *)
 
 val is_session_deleted : string -> bool
-(** Whether this process has deleted [session_id]. Bounded to the most recent
-    1024 ids; UUIDs are never reused. *)
+(** Whether [session_id] was deleted, by this process or by another one that
+    wrote the tombstone to the host database. The in-memory set is bounded to
+    the most recent 1024 ids; UUIDs are never reused. *)
 
 val delete_host_data : string -> (unit, string) result
 (** Delete host-owned checkpoints and cost rows for one session in a single
