@@ -1103,45 +1103,9 @@ let printable_for_display s =
 (** Header names and values are written into the request literally by the SDK
     (`name: value\r\n`), so a value carrying CR/LF would split the request and
     inject extra headers. Reject control characters in both. *)
-let header_has_control_char s =
-  let n = String.length s in
-  let rec go i =
-    if i >= n then false
-    else
-      let c = Char.code s.[i] in
-      (c < 0x20 || c = 0x7f) || go (i + 1)
-  in
-  go 0
-
-let validate_header_pairs pairs =
-  List.fold_left
-    (fun acc (name, value) ->
-      match acc with
-      | Error _ -> acc
-      | Ok () ->
-        if String.trim name = "" then
-          Error "header name must not be empty"
-        else if header_has_control_char name then
-          Error
-            (Printf.sprintf "header name %S must not contain control characters"
-               name)
-        else if header_has_control_char value then
-          Error
-            (Printf.sprintf
-               "value of header %S must not contain control characters" name)
-        else Ok ())
-    (Ok ()) pairs
-
-(** Drop the header pairs that would be unsafe to send. Used where headers are
-    read back from a config file that may have been edited by hand: the value
-    is never allowed to reach the wire. *)
-let safe_header_pairs pairs =
-  List.filter
-    (fun (name, value) ->
-      String.trim name <> ""
-      && not (header_has_control_char name)
-      && not (header_has_control_char value))
-    pairs
+let header_has_control_char = Par_code_text.header_has_control_char
+let validate_header_pairs = Par_code_text.validate_header_pairs
+let safe_header_pairs = Par_code_text.safe_header_pairs
 
 (** Hide URL userinfo so a credential embedded in a base URL never reaches
     `config show`. *)
@@ -1232,7 +1196,7 @@ let update_field ~field ~value =
            let rec parse acc = function
              | [] -> Ok (List.rev acc)
              | (name, `String value) :: rest when String.trim name <> "" ->
-               parse ((name, value) :: acc) rest
+               parse ((String.trim name, value) :: acc) rest
              | _ ->
                Error "expected a JSON object mapping header names to string values"
            in

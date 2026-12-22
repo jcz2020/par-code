@@ -69,7 +69,7 @@ let parse_embedding_headers_input input =
       let rec parse acc = function
         | [] -> Ok (List.rev acc)
         | (name, `String value) :: rest when String.trim name <> "" ->
-          parse ((name, value) :: acc) rest
+          parse ((String.trim name, value) :: acc) rest
         | _ ->
           Error "expected a JSON object mapping header names to string values"
       in

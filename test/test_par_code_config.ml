@@ -1435,6 +1435,11 @@ let test_header_validation () =
   Alcotest.(check bool) "empty name is rejected" true
     (Result.is_error
        (Par_code_config.validate_header_pairs [ ("  ", "value") ]));
+  Alcotest.(check (list (pair string string)))
+    "safe pairs trim names and drop unsafe ones"
+    [ ("X-Test", "value") ]
+    (Par_code_config.safe_header_pairs
+       [ (" X-Test ", "value"); ("X-Bad", "a\r\nb"); ("", "value") ]);
   Alcotest.(check (result (option (list (pair string string))) string))
     "wizard rejects CRLF in a header value"
     (Error

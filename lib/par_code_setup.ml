@@ -538,7 +538,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            ?embedding_model:cfg.Par_code_config.embedding_model
            ~embedding_api_key:cfg.Par_code_config.embedding_api_key
            ~embedding_headers:embedding_headers
-           ~profile_headers:active_profile.headers
+           ~profile_headers:(Par_code_text.safe_header_pairs active_profile.headers)
            ?session_header:active_profile.session_header
            net
        with

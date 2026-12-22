@@ -140,3 +140,49 @@ let text_width (s : string) : int =
     !w
   in
   List.fold_left (fun acc c -> acc + cluster_width c) 0 (clusters s)
+
+(* -- HTTP header hygiene -------------------------------------------------- *)
+
+(* Header names and values are written into a request literally
+   (["name: value\\r\\n"]), so a value carrying CR/LF would split it and inject
+   extra headers. *)
+let header_has_control_char s =
+  let n = String.length s in
+  let rec go i =
+    if i >= n then false
+    else
+      let c = Char.code s.[i] in
+      (c < 0x20 || c = 0x7f) || go (i + 1)
+  in
+  go 0
+
+let validate_header_pairs pairs =
+  List.fold_left
+    (fun acc (name, value) ->
+      match acc with
+      | Error _ -> acc
+      | Ok () ->
+        let name = String.trim name in
+        if name = "" then Error "header name must not be empty"
+        else if header_has_control_char name then
+          Error
+            (Printf.sprintf "header name %S must not contain control characters"
+               name)
+        else if header_has_control_char value then
+          Error
+            (Printf.sprintf
+               "value of header %S must not contain control characters" name)
+        else Ok ())
+    (Ok ()) pairs
+
+(** Drop the pairs that would be unsafe to send, and trim names. Used where
+    headers may come from a hand-edited config file. *)
+let safe_header_pairs pairs =
+  List.filter_map
+    (fun (name, value) ->
+      let name = String.trim name in
+      if name = "" || header_has_control_char name
+         || header_has_control_char value
+      then None
+      else Some (name, value))
+    pairs

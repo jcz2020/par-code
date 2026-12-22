@@ -306,8 +306,10 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
   in
   let client_for (p : profile) : Types.llm_service =
     let base = match p.api_base with Some b -> b | None -> default_base p.api in
+    (* A hand-edited config can carry CR/LF in a header; never send those. *)
+    let profile_headers = Par_code_text.safe_header_pairs p.headers in
     let header_sig =
-      String.concat "," (List.map (fun (k, v) -> k ^ "=" ^ v) p.headers)
+      String.concat "," (List.map (fun (k, v) -> k ^ "=" ^ v) profile_headers)
       ^ "|" ^ Option.value p.session_header ~default:""
     in
     let key =
@@ -324,7 +326,7 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
          Authorization header instead of returning an error service. *)
       let keyless_openai = api_key = "" && p.api <> Anthropic in
       let custom =
-        p.headers <> [] || Option.is_some p.session_header || keyless_openai
+        profile_headers <> [] || Option.is_some p.session_header || keyless_openai
       in
       let svc =
         if custom then begin
@@ -339,7 +341,7 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
             List.exists
               (fun (k, _) ->
                  String.lowercase_ascii k = String.lowercase_ascii name)
-              p.headers
+              profile_headers
           in
           let auth =
             if api_key = "" then []
@@ -352,7 +354,7 @@ let make_llm_service ~(active : string ref) ~(profiles : profile list ref)
               | _ -> []
           in
           let cfg =
-            Types.Custom { base_url = base; headers = auth @ p.headers;
+            Types.Custom { base_url = base; headers = auth @ profile_headers;
                            request_format }
           in
           match p.api with
