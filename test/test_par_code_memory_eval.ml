@@ -365,6 +365,56 @@ let test_backfill_failure_falls_back_to_keyword () =
                 (fun (m : Par_code_memory.memory) -> m.summary = "auth race")
                 (recall_ok keyword ~project_id:"p" ~query:"auth")))))
 
+let test_bounded_backfill_stays_pending () =
+  with_vec_extension (fun () ->
+    with_temp_home (fun ~tmpdir:_ ->
+      (* Seed rows without vectors. *)
+      let seed = open_ok ~dimension:8 () in
+      List.iter
+        (fun i ->
+           ignore
+             (add_mem seed ~project_id:"p" ~kind:Gotcha
+                ~content:(Printf.sprintf "memory number %d" i)
+                ~summary:(Printf.sprintf "summary %d" i)))
+        [ 1; 2; 3 ];
+      Par_code_memory.close seed;
+      let embed8 texts =
+        Ok
+          (List.map
+             (fun s ->
+                Array.init 8 (fun i ->
+                    if string_contains s "memory" then (if i = 0 then 1.0 else 0.0)
+                    else 0.0))
+                texts)
+      in
+      (* A gap above the automatic bound is not rebuilt on start: the store
+         stays usable on keywords and says what is pending. *)
+      let pending =
+        match
+          Par_code_memory.open_db ~embedding_fn:embed8
+            ~embedding_model:"embed-bounded" ~dimension:8 ~max_auto_backfill:2 ()
+        with
+        | Ok db ->
+          let n = Par_code_memory.pending_backfill db in
+          Par_code_memory.close db;
+          n
+        | Error (`Db_error msg) -> failf "bounded open failed: %s" msg
+      in
+      Alcotest.(check int) "gap above the bound stays pending" 3 pending;
+      (* An explicit rebuild finishes the job. *)
+      let rebuilt =
+        match
+          Par_code_memory.open_db ~embedding_fn:embed8
+            ~embedding_model:"embed-bounded" ~dimension:8 ~force_rebuild:true ()
+        with
+        | Ok db ->
+          let n = Par_code_memory.pending_backfill db in
+          Par_code_memory.close db;
+          n
+        | Error (`Db_error msg) -> failf "forced open failed: %s" msg
+      in
+      Alcotest.(check int) "forced rebuild clears the pending count" 0 rebuilt))
+
 let test_infer_dimension_from_first_write () =
   with_vec_extension (fun () ->
     with_temp_home (fun ~tmpdir:_ ->
@@ -421,4 +471,6 @@ let () =
           test_backfill_failure_falls_back_to_keyword;
         Alcotest.test_case "infer dimension from first write" `Quick
           test_infer_dimension_from_first_write;
+        Alcotest.test_case "bounded backfill stays pending" `Quick
+          test_bounded_backfill_stays_pending;
       ] ]

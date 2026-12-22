@@ -71,6 +71,12 @@
 - **Configured embedding sources say so**: `/health` now reports an
   embedding endpoint that you configured yourself as `configured` instead of
   `auto-detected`; genuinely auto-detected local endpoints are unchanged.
+- **The vector backfill no longer stalls the first turn**: rebuilding vectors
+  for memories that predate the vector index now says what it is doing
+  (`[memory] backfilling N memories…`), and a start only rebuilds a small gap
+  on its own. A bigger gap stays pending — keyword search keeps working, `/health`
+  shows how many memories still need a vector, and `par memory reindex` finishes
+  the job on demand.
 - **Address policy matches the IANA registries**: `fetch_url` rejects
   non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
   documentation, and the other reserved ranges) in addition to the existing

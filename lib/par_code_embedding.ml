@@ -34,6 +34,7 @@ type index_state =
   | Indexed
   | Unavailable
   | Sync_failed of string
+  | Pending of int
 
 type status =
   | Off of string
@@ -510,6 +511,10 @@ let format_status = function
       | Unavailable -> "sqlite-vec unavailable; keyword fallback"
       | Sync_failed msg ->
         Printf.sprintf "vector index sync failed (%s); keyword fallback" msg
+      | Pending n ->
+        Printf.sprintf
+          "vector index pending (%d memories without vectors); run par memory reindex"
+          n
     in
     let dims_s =
       match dimension with

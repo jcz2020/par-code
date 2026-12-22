@@ -4725,3 +4725,17 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `lib/par_code_setup.ml` 发现分支；`/health` 文案随之调整，不改配置结构、SDK 或版本号。
 
 **回退方式**: 把该分支的来源固定回 `Auto_local src.label` 即可回退；文案会再次把显式端点说成自动发现。
+
+## [2026-12-22] 记忆向量回填：可见、有上限、可手动完成
+
+**Tag**: Fix / Memory / UX
+
+**变更前**: 已有记忆缺向量时，宿主在 `Par_code_memory.open_db` 里直接调用 SDK 的 `rebuild_embeddings`，也就是启动阶段、首句回答之前；SDK 按 32 行一批，耗时随存量线性增长。实测 8 条未索引记忆 + 慢端点会让第一轮从 1.06 秒变成 6.29 秒，屏幕上没有任何提示（`review-startup-backfill.log`）。失败时虽然会退化成关键词检索并告警，但“等待多久”完全不可预期。
+
+**变更后**: 回填前后各打一条提示（`[memory] backfilling N memories…` / `[memory] backfilled N memories in X.Xs`）；单次自动回填只处理不超过 128 条（4 批）的缺口，更大的缺口不自动重建，而是保持“待重建”状态：关键词检索照常可用，`/health` 显示还差多少条向量，宿主在 TUI 启动时也会在转写区提示一次。既有的 `par memory reindex`（原本只重建会话检索索引）扩展为同时重建记忆向量索引，用户可以随时显式完成。
+
+**原因**: SDK 的重建接口是全量且事务性的，宿主没有分批接口，也不该自己写向量表。可控的部分是“什么时候做、做多少、做之前说清楚”：把无上限的启动阻塞变成有提示的有限工作，并把剩余部分交给一条用户随时可以执行的命令，既保住 IS-1 的自动补齐承诺，又不让第一轮被拖住。真正的增量接口属于上游需求，只开 issue，不在宿主侧自建替代实现。
+
+**影响范围**: `lib/par_code_memory.ml|.mli`、`lib/par_code_embedding.ml|.mli`（新增“待重建”索引状态）、`lib/par_code_setup.ml`、`lib/par_code_repl.ml`、`bin/main.ml`（`par memory reindex`）及对应单测与集成用例；宿主仍然只调用 SDK 的 `rebuild_embeddings`，不改 SDK、不改配置结构。
+
+**回退方式**: 把自动回填上限调回无限并去掉提示即可回退；第一轮又会随存量线性变慢。回退“待重建”状态会需要同时回退 `par memory reindex` 的向量重建部分。

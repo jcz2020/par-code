@@ -310,6 +310,16 @@ let test_auto_disable_and_status () =
     (string_contains sync_failed "vector index sync failed"
      && string_contains sync_failed "db busy"
      && string_contains sync_failed "keyword fallback");
+  let pending =
+    Par_code_embedding.format_status
+      (Ready
+         { origin = Configured; base_url = "https://embed.example/v1";
+           model = "text-embedding-3-small"; dimension = Some 1536;
+           index = Pending 12 })
+  in
+  Alcotest.(check bool) "pending index names the count and the command" true
+    (string_contains pending "pending" && string_contains pending "12"
+     && string_contains pending "par memory reindex");
   let auto_dimension =
     Par_code_embedding.format_status
       (Ready

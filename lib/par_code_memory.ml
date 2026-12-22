@@ -17,6 +17,9 @@ type t = {
   mem : Sqlite_memory.t;
   db : Sqlite3.db;
   vector_available : bool;
+  (* Memories that still have no vector. A non-zero value means the vector
+     index is incomplete and needs an explicit rebuild. *)
+  pending_backfill : int;
 }
 
 (* Expose raw db handle for checkpoint schema (v0.4.0) *)
@@ -281,6 +284,8 @@ let vector_dimension t =
 let embedding_model t = t.mem.Sqlite_memory.embedding_model
 let embedding_dimension t = t.mem.Sqlite_memory.dimension
 
+let pending_backfill t = t.pending_backfill
+
 let vector_extension_available () =
   match Sqlite_memory.create ~dimension:1 ":memory:" with
   | Error _ -> false
@@ -338,8 +343,14 @@ let vector_row_count db =
       ~default:0
   else 0
 
+(* Automatic backfill is bounded: a big store would otherwise make the
+   first turn wait for one embedding round-trip per 32 memories. Bigger gaps
+   are left for an explicit `par memory reindex`. *)
+let max_auto_backfill_rows = 128
+
 let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
-    ?(infer_dimension = false) () =
+    ?(infer_dimension = false) ?(force_rebuild = false)
+    ?(max_auto_backfill = max_auto_backfill_rows) () =
   let path = Option.value path ~default:(Par_code_config.db_path ()) in
   let migration_db = Sqlite3.db_open path in
   secure_db_files path;
@@ -378,7 +389,8 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
   | Error e -> Error e
   | Ok mem ->
     let db = mem.Sqlite_memory.db in
-    let t = { mem; db; vector_available } in
+    let pending_backfill = ref 0 in
+    let t = { mem; db; vector_available; pending_backfill = 0 } in
     secure_db_files path;
     drop_legacy_conversation_fts db;
     let backfill =
@@ -398,16 +410,32 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
       end else if use_embeddings then
         let entries = memory_row_count db in
         let vectors = vector_row_count db in
-        if entries > 0 && vectors < entries then
+        let gap = entries - vectors in
+        if gap <= 0 then Ok ()
+        else if gap > max_auto_backfill && not force_rebuild then begin
+          (* Too many rows to rebuild while the user waits for the first
+             answer: leave the index pending and say how to finish it. *)
+          pending_backfill := gap;
+          ui_notice
+            (Printf.sprintf
+               "[memory] %d memories need vectors; run `par memory reindex` to build the vector index (keyword search stays available)"
+               gap);
+          Ok ()
+        end else
+          let started = Unix.gettimeofday () in
+          ui_notice (Printf.sprintf "[memory] backfilling %d memories..." gap);
           (match rebuild_embedding_index t with
-           | Ok _ -> Ok ()
+           | Ok n ->
+             ui_notice
+               (Printf.sprintf "[memory] backfilled %d memories in %.1fs" n
+                  (Unix.gettimeofday () -. started));
+             Ok ()
            | Error (`Db_error msg) ->
              Error
                (Printf.sprintf
                   "embedding backfill for %d existing memories \
                    (%d indexed) failed: %s"
                   entries vectors msg))
-        else Ok ()
       else Ok ()
     in
     match backfill with
@@ -422,7 +450,7 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
          is now authoritative; dropping the host copy prevents split-brain on
          downgrade or later model changes. *)
       ignore (Sqlite3.exec db "DROP TABLE IF EXISTS par_code_embedding_state");
-      Ok t
+      Ok { t with pending_backfill = !pending_backfill }
 
 let close t =
   Sqlite_memory.close t.mem

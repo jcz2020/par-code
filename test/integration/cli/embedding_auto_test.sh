@@ -267,6 +267,38 @@ PY
   embedding_state | assert_contains 'private-embed 8'
 }
 
+test_memory_reindex_rebuilds_vectors() {
+  setup_home; trap 'cleanup_mocks; teardown_home' EXIT
+  export PAR_EMBEDDING_AUTO_DETECT=1
+  unset OLLAMA_HOST || true
+  start_mock embed "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=reindex-embed"
+  local port="$MOCK_PORT" log="$MOCK_LOG"
+  : > "$log"
+  write_local_config "$port"
+  mkdir -p "$HOME/proj"; cd "$HOME/proj"; git init -q
+  # Seed rows while the embedding source is unknown: they stay keyword-only.
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+c = json.load(open(p))
+c["embedding_model"] = None
+open(p, "w").write(json.dumps(c))
+PY
+  par_cli memory add --kind gotcha --summary "auth race" \
+    --content "auth module has a race condition" >/dev/null 2>&1 \
+    || fail "seeding memory failed"
+  cat "$log" | assert_not_contains 'auth module has a race condition'
+  # An explicit reindex embeds the stored memories through the endpoint.
+  local out
+  out="$(par_cli memory reindex 2>&1)" || fail "par memory reindex failed: $out"
+  printf '%s\n' "$out" | assert_contains 'Memory vector index'
+  cat "$log" | assert_contains '"path": "/v1/embeddings"'
+  cat "$log" | assert_contains 'auth module has a race condition'
+  if vec_extension_ready; then
+    embedding_state | assert_contains 'reindex-embed 8'
+  fi
+}
+
 test_explicit_base_probe_credentials() {
   setup_home; trap 'cleanup_mocks; teardown_home' EXIT
   export PAR_EMBEDDING_AUTO_DETECT=1
@@ -488,6 +520,7 @@ test_case "OLLAMA_HOST embedding source" test_ollama_host_finds_embedding_source
 test_case "no local source falls back to FTS" test_no_local_source_falls_back_to_fts
 test_case "explicit embedding key and headers" test_explicit_embedding_credentials
 test_case "explicit base probe credentials" test_explicit_base_probe_credentials
+test_case "memory reindex rebuilds vectors" test_memory_reindex_rebuilds_vectors
 test_case "explicit base bad key falls back" test_explicit_base_bad_key_falls_back
 test_case "header CRLF never reaches the wire" test_embedding_headers_crlf_never_reaches_the_wire
 test_case "model/dimension switch rebuilds index" test_embedding_model_and_dimension_switch

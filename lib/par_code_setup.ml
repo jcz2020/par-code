@@ -474,7 +474,8 @@ type embedding_selection =
   | Embedding_off of string
 
 let setup_runtime (cfg : Par_code_config.config) ?workspace
-    ?(allow_noninteractive_edits = false) ~f () =
+    ?(allow_noninteractive_edits = false) ?(force_memory_reindex = false)
+    ?(require_model = true) ~f () =
   ensure_rng ();
   Par_code_i18n.set_config_language cfg.Par_code_config.language;
   Par_code_payload.configure
@@ -495,7 +496,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
   Par.Http_client.set_clock (Eio.Stdenv.clock env);
   let profiles = ref (Par_code_config.profiles cfg) in
   let active_profile = Par_code_config.active_profile cfg in
-  if String.trim active_profile.model = "" then begin
+  if require_model && String.trim active_profile.model = "" then begin
     ui_render_error
       (Printf.sprintf
          "Provider '%s' has no model. Run `par config set model <name>`."
@@ -712,7 +713,8 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
                ?embedding_fn:memory_embedding_fn
                ~embedding_model:s.model
                ~dimension:(Option.value s.dimension ~default:1536)
-               ~infer_dimension:(Option.is_none s.dimension) ())
+               ~infer_dimension:(Option.is_none s.dimension)
+               ~force_rebuild:force_memory_reindex ())
       in
       match with_embedding with
       | None ->
@@ -767,10 +769,14 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
                { origin = s.origin; base_url = s.base_url; model = s.model;
                  dimension = s.dimension; index = Unavailable })
         | None, Some _ ->
+          let pending = Par_code_memory.pending_backfill t in
           Par_code_embedding.set_status
             (Ready
                { origin = s.origin; base_url = s.base_url; model = s.model;
-                 dimension = s.dimension; index = Indexed })));
+                 dimension = s.dimension;
+                 index =
+                   (if pending > 0 then Par_code_embedding.Pending pending
+                    else Indexed) })));
     let tools =
       Builtin_tools.builtin_tools ~switch ~net ~workspace:(Runtime.workspace rt)
       |> List.filter (fun (tb : Types.tool_binding) ->

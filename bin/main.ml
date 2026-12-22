@@ -987,7 +987,21 @@ let cmd_memory_reindex () =
       Par_code_ui.render_notice ui "Conversation index is already up to date."
     | Ok n ->
       Par_code_ui.render_notice ui
-        (Printf.sprintf "Indexed %d session(s) still in the single-blob layout." n))
+        (Printf.sprintf "Indexed %d session(s) still in the single-blob layout." n));
+  (* The memory vector index is the other half of "reindex": a store whose
+     memories predate the vector index needs one explicit rebuild, which the
+     normal start only does for a small gap. *)
+  match Par_code_config.load () with
+  | None ->
+    Par_code_ui.render_notice ui
+      "No config found; skipped the memory vector rebuild."
+  | Some cfg ->
+    Par_code_setup.setup_runtime cfg ~require_model:false
+      ~force_memory_reindex:true
+      ~f:(fun _rt _mem_db ->
+        Par_code_ui.render_notice ui
+          (Printf.sprintf "Memory vector index: %s"
+             (Par_code_embedding.status_line ()))) ()
 
 let cmd_memory_reindex_term =
   let open Term in
@@ -995,7 +1009,7 @@ let cmd_memory_reindex_term =
 
 let info_memory_reindex =
   Cmd.info "reindex"
-    ~doc:"Rebuild the conversation search index for older sessions"
+    ~doc:"Rebuild the conversation search index and the memory vector index"
 
 let cmd_memory_search_history_term =
   let open Term in

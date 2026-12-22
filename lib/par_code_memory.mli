@@ -23,10 +23,21 @@ val open_db : ?path:string ->
   ?embedding_model:string ->
   ?dimension:int ->
   ?infer_dimension:bool ->
+  ?force_rebuild:bool ->
+  ?max_auto_backfill:int ->
   unit -> (t, [> `Db_error of string]) result
 (** [infer_dimension] forwards to PAR's memory store when an embedding
     function is active: the first real vector decides the table dimension
-    instead of requiring a preconfigured integer. *)
+    instead of requiring a preconfigured integer.
+
+    [force_rebuild] rebuilds the vector index even when the gap is larger than
+    [max_auto_backfill] (the automatic bound). [max_auto_backfill] caps how
+    many missing vectors a start may rebuild on its own; a bigger gap stays
+    pending and is reported by [pending_backfill]. *)
+
+val pending_backfill : t -> int
+(** Memories that still have no vector. A non-zero value means the vector
+    index is incomplete; [par memory reindex] finishes the job. *)
 
 
 val vector_dimension : t -> int option

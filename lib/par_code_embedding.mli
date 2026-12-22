@@ -30,6 +30,9 @@ type index_state =
   | Indexed
   | Unavailable
   | Sync_failed of string
+  | Pending of int
+(** [Pending n] means n memories still have no vector and the index needs an
+    explicit rebuild ([par memory reindex]). *)
 
 type status =
   | Off of string

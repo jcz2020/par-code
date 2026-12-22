@@ -133,6 +133,11 @@ local endpoints start and run without an API key, and if no embedding source
 is available search falls back to keyword FTS instead of blocking startup.
 Memories written before the vector index existed are backfilled on the next
 open; if that rebuild fails, par-code keeps running on keyword/FTS search.
+A start rebuilds only a small gap on its own and says what it is doing
+(`[memory] backfilling N memories…`). A bigger gap stays pending instead of
+delaying your first answer: keyword search keeps working, `/health` shows how
+many memories still need a vector, and `par memory reindex` rebuilds the
+vector index on demand.
 Independent remote embedding endpoints use their own consent, separate from
 chat-provider consent: `/memory consent embedding [on|off]` controls whether
 memory text may be sent to that endpoint, and takes effect after restart.
@@ -555,7 +560,8 @@ From the shell: `par [--workspace DIR] [--image PATH]`, `par ask [--workspace DI
 `par plan …`, `par session list|show|export|fork|delete …`, `par upgrade …`.
 `par ask` refuses file changes by default; `--allow-edits` first creates a
 pre-turn snapshot. Use `par session export ID -o notes.md` for atomic Markdown,
-and `par memory consent [on|off]` to control project memory for the active
+`par memory reindex` rebuilds the conversation search index and the memory
+vector index on demand, and `par memory consent [on|off]` controls project memory for the active
 chat endpoint, or `par memory consent embedding [on|off]` for an independent
 embedding endpoint.
 
