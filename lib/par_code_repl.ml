@@ -131,16 +131,21 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
   in
   Par_code_ui.install_notification_queue ();
   let drain_notices () = Par_code_ui.drain_notifications ui in
-  (* A store whose memories predate the vector index needs an explicit
-     rebuild; say so in the transcript instead of leaving semantic search
-     quietly degraded. *)
+  (* A store whose memories predate the vector index needs a rebuild; say so in
+     the transcript. Startup text printed to stdout is wiped by the first
+     frame, so the note has to travel with the store handle. *)
   (match mem_db with
-   | Some t when Par_code_memory.pending_backfill t > 0 ->
-     Par_code_ui.notify_warning
-       (Printf.sprintf
-          "[memory] %d memories have no vector yet; run `par memory reindex` to build the index (keyword search stays available)"
-          (Par_code_memory.pending_backfill t))
-   | _ -> ());
+   | Some t ->
+     (match Par_code_memory.backfill_note t with
+      | Some note -> Par_code_ui.notify_warning note
+      | None ->
+        if Par_code_memory.pending_backfill t > 0 then
+          Par_code_ui.notify_warning
+            (Printf.sprintf
+               "[memory] %d memories have no vector yet; run `par memory reindex` to build the index (keyword search stays available)"
+               (Par_code_memory.pending_backfill t))
+        else ())
+   | None -> ());
   let active_flow_runs : (string, unit) Hashtbl.t = Hashtbl.create 8 in
   let remember_active_flow id = Hashtbl.replace active_flow_runs id () in
   let forget_active_flow id = Hashtbl.remove active_flow_runs id in

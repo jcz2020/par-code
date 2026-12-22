@@ -20,6 +20,10 @@ type t = {
   (* Memories that still have no vector. A non-zero value means the vector
      index is incomplete and needs an explicit rebuild. *)
   pending_backfill : int;
+  (* What the last open did about the vector index, in one line. The TUI shows
+     it in the transcript: stdout text printed during startup is wiped by the
+     first frame, so the user would otherwise see a silent pause. *)
+  backfill_note : string option;
 }
 
 (* Expose raw db handle for checkpoint schema (v0.4.0) *)
@@ -285,6 +289,7 @@ let embedding_model t = t.mem.Sqlite_memory.embedding_model
 let embedding_dimension t = t.mem.Sqlite_memory.dimension
 
 let pending_backfill t = t.pending_backfill
+let backfill_note t = t.backfill_note
 
 let vector_extension_available () =
   match Sqlite_memory.create ~dimension:1 ":memory:" with
@@ -390,7 +395,10 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
   | Ok mem ->
     let db = mem.Sqlite_memory.db in
     let pending_backfill = ref 0 in
-    let t = { mem; db; vector_available; pending_backfill = 0 } in
+    let backfill_note = ref None in
+    let t =
+      { mem; db; vector_available; pending_backfill = 0; backfill_note = None }
+    in
     secure_db_files path;
     drop_legacy_conversation_fts db;
     let backfill =
@@ -416,19 +424,25 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
           (* Too many rows to rebuild while the user waits for the first
              answer: leave the index pending and say how to finish it. *)
           pending_backfill := gap;
-          ui_notice
-            (Printf.sprintf
-               "[memory] %d memories need vectors; run `par memory reindex` to build the vector index (keyword search stays available)"
-               gap);
+          let msg =
+            Printf.sprintf
+              "[memory] %d memories need vectors; run `par memory reindex` to build the vector index (keyword search stays available)"
+              gap
+          in
+          ui_notice msg;
+          backfill_note := Some msg;
           Ok ()
         end else
           let started = Unix.gettimeofday () in
           ui_notice (Printf.sprintf "[memory] backfilling %d memories..." gap);
           (match rebuild_embedding_index t with
            | Ok n ->
-             ui_notice
-               (Printf.sprintf "[memory] backfilled %d memories in %.1fs" n
-                  (Unix.gettimeofday () -. started));
+             let msg =
+               Printf.sprintf "[memory] backfilled %d memories in %.1fs" n
+                 (Unix.gettimeofday () -. started)
+             in
+             ui_notice msg;
+             backfill_note := Some msg;
              Ok ()
            | Error (`Db_error msg) ->
              Error
@@ -450,7 +464,8 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
          is now authoritative; dropping the host copy prevents split-brain on
          downgrade or later model changes. *)
       ignore (Sqlite3.exec db "DROP TABLE IF EXISTS par_code_embedding_state");
-      Ok { t with pending_backfill = !pending_backfill }
+      Ok { t with pending_backfill = !pending_backfill;
+                  backfill_note = !backfill_note }
 
 let close t =
   Sqlite_memory.close t.mem

@@ -76,7 +76,9 @@
   (`[memory] backfilling N memories…`), and a start only rebuilds a small gap
   on its own. A bigger gap stays pending — keyword search keeps working, `/health`
   shows how many memories still need a vector, and `par memory reindex` finishes
-  the job on demand.
+  the job on demand. The TUI transcript repeats the outcome (`backfilled N
+  memories in Xs`, or the pending count with the command), so a pause at
+  startup is explained instead of looking like a freeze.
 - **A session deleted elsewhere stays deleted**: the tombstone of a deleted
   session is written to the host database as well, so a `par session delete`
   run in another terminal is seen by the background checkpoint and memory

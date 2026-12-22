@@ -396,11 +396,16 @@ let test_bounded_backfill_stays_pending () =
         with
         | Ok db ->
           let n = Par_code_memory.pending_backfill db in
+          let note = Par_code_memory.backfill_note db in
           Par_code_memory.close db;
-          n
+          (n, note)
         | Error (`Db_error msg) -> failf "bounded open failed: %s" msg
       in
-      Alcotest.(check int) "gap above the bound stays pending" 3 pending;
+      Alcotest.(check int) "gap above the bound stays pending" 3 (fst pending);
+      Alcotest.(check bool) "the pending gap is explained" true
+        (match snd pending with
+         | Some note -> string_contains note "par memory reindex"
+         | None -> false);
       (* An explicit rebuild finishes the job. *)
       let rebuilt =
         match
@@ -409,11 +414,17 @@ let test_bounded_backfill_stays_pending () =
         with
         | Ok db ->
           let n = Par_code_memory.pending_backfill db in
+          let note = Par_code_memory.backfill_note db in
           Par_code_memory.close db;
-          n
+          (n, note)
         | Error (`Db_error msg) -> failf "forced open failed: %s" msg
       in
-      Alcotest.(check int) "forced rebuild clears the pending count" 0 rebuilt))
+      Alcotest.(check int) "forced rebuild clears the pending count" 0
+        (fst rebuilt);
+      Alcotest.(check bool) "the rebuild is reported with its size" true
+        (match snd rebuilt with
+         | Some note -> string_contains note "backfilled 3 memories"
+         | None -> false)))
 
 let test_infer_dimension_from_first_write () =
   with_vec_extension (fun () ->

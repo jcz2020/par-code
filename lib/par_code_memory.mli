@@ -39,6 +39,10 @@ val pending_backfill : t -> int
 (** Memories that still have no vector. A non-zero value means the vector
     index is incomplete; [par memory reindex] finishes the job. *)
 
+val backfill_note : t -> string option
+(** One line about what the last open did to the vector index (a rebuild with
+    its duration, or a pending gap). The TUI shows it in the transcript. *)
+
 
 val vector_dimension : t -> int option
 (** Dimension of the active PAR vector index, or [None] when the
