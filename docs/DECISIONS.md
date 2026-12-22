@@ -4557,3 +4557,102 @@ darwin-arm64 / darwin-x64 / windows-x64）。原 plan 在 `.sisyphus/plans/v0.2.
 **影响范围**: `README.md` 平台表与 WSL2 安装说明、`CHANGES.md`、`AGENTS.md`、`docs/v0.22.0-ACCEPTANCE-MATRIX.md`；不修改代码、PAR pin、版本号、release workflow 或已有 Linux/macOS artifact。
 
 **回退方式**: 删除本策略条目和 README 的 WSL2 支持声明即可回到“Windows 未支持、等待 native port”的口径；已有 Linux artifact 无需变化。未来启动 native Windows 时，重新以终端、路径、安装/升级、签名和原生 CI 为完整门禁，不能用 WSL2 验收替代。
+
+## [2026-12-22] 记忆向量回填与维度自适应：回填走 SDK 事务路径，维度可留空自动推断
+
+**Tag**: Memory / Embedding / PAR boundary
+
+**变更前**: 宿主只在写记忆时顺带写向量，已有记忆行没有向量时既不回填，关键词检索仍是唯一可用的路径；`embedding_dimension` 是必填的固定值，用户必须先知道服务端返回多少维才能填对，填错时索引无法使用；维度只能由用户显式给出这一条路。
+
+**变更后**: 打开记忆库时若已存在的行数多于向量行数，宿主调用 SDK 的事务性重建接口回填缺失向量，回填失败则整库降级为关键词检索并继续启动，不阻断进程；`embedding_dimension` 改为可选（未配置即 `auto`），维度由第一次真实 `/embeddings` 响应的向量长度推断，显式值仍然优先，维度变化重建索引。宿主不再自己写向量表、不自己判断维度，也不在失败时 exit。
+
+**原因**: 向量表的所有权、事务重建与维度元数据属于 SDK 的公共能力；宿主自建第二套语义会掩盖上游缺陷，也会让“旧记忆没有向量”这种真实状态长期不可见。回填失败必须降级而不是退出，是项目对“记忆永远不阻断启动”的既有约定。
+
+**影响范围**: `lib/par_code_memory.ml`、`lib/par_code_setup.ml`、`lib/par_code_embedding.ml`、`lib/par_code_config.ml` 及对应单测与集成用例；SQLite schema 由 SDK 管理，宿主不再持有向量元数据表；不修改 PAR 仓库、版本号或配置字段语义（仅维度变为可选）。
+
+**回退方式**: 移除打开记忆库时的回填调用并把维度恢复为必填即可回退；已有向量与关键词检索数据不受影响。
+
+## [2026-12-22] 记忆同意边界：按端点授权，探测与蒸馏共用同一同意
+
+**Tag**: Memory / Privacy / Security
+
+**变更前**: 独立 embedding 端点的同意只在“已经配好 embedding_model 并要写入记忆”这一条路径上生效；启动时的自动发现会按候选列表依次探测，远端 embedding 候选即使没有同意也会被探测到；`/distill` 生成的技能记忆不区分端点同意状态。
+
+**变更后**: 同意的判定单位是端点：`embedding_base_url` 存在时以它为准，否则用 `OLLAMA_HOST`，再否则用当前 provider 的 embedding 端点。自动发现在探测前就按同意过滤候选，未获同意的远端端点根本不会被请求；`/distill` 在 embedding 端点未获同意时拒绝写入并说明原因；回环端点始终按本地处理。配置的 embedding 凭据与自定义头只发送给显式配置的 embedding base，自动发现的候选永远拿不到这些凭据。
+
+**原因**: 把项目记忆发往另一个端点与聊天端点是两件不同的事，聊天侧的同意不能自动外推到 embedding 侧；探测本身就是一次数据外发，所以在探测前过滤而不是事后丢弃。凭据外发面最小化意味着“配置里存在 key”不应等于“任何候选都可能收到 key”。
+
+**影响范围**: `lib/par_code_embedding.ml|.mli`、`lib/par_code_setup.ml`、`lib/par_code_distill.ml|.mli`、`lib/par_code_repl.ml`、`bin/main.ml` 及单测与集成用例；`memory_embedding_consents` 的结构与既有语义不变，旧配置无需迁移；不修改 PAR 仓库。
+
+**回退方式**: 移除探测前的候选过滤、放开 `/distill` 的端点检查并恢复凭据共享即可回退；但会重新出现未授权远端探测与凭据外泄面，不建议回退。
+
+## [2026-12-22] 删除会话采用墓碑：后台 checkpoint 与抽取不得写回已删会话
+
+**Tag**: Sessions / Concurrency / Data integrity
+
+**变更前**: 删除会话只清理 SDK 行与宿主成本/checkpoint 行，没有留下“该会话已被删除”的标记；后台 checkpoint 写入与记忆抽取各自独立持有会话 id，删除之后仍可能为该会话重新落库，于是用户刚删掉的会话又出现在列表里。
+
+**变更后**: 宿主在删除前为会话写入墓碑标记（会话 id 与删除状态），删除路径本身不再等待后台任务；后台 checkpoint 与抽取在写入前检查墓碑，已删除会话直接跳过存储与抽取。这样删除保持即时，后台任务也不会复活会话数据。
+
+**原因**: 等待后台任务结束会把“删除”变成一个不可预测的阻塞操作；与后台写者串行化则需要跨 fiber 的锁与超时。更稳的做法是让写入方对“已删除”这一终态负责——墓碑是幂等的，重复删除无害，也不需要在删除路径上等任何后台任务。
+
+**影响范围**: `lib/par_code_session.ml|.mli`、`lib/par_code_checkpoint.ml|.mli`、`lib/par_code_extractor.ml`、`lib/par_code_repl.ml` 及单测；SQLite 增加宿主自有的墓碑记录，SDK schema 不变；不修改 PAR 仓库。
+
+**回退方式**: 移除墓碑读写与写入前的跳过判断即可回退；删除将重新可能被后台任务复活。
+
+## [2026-12-22] 异步工作流与 Human_approval：运行不阻塞 REPL，审批按角色校验
+
+**Tag**: Workflow / TUI / PAR boundary
+
+**变更前**: `/flow run` 使用同步提交接口，整个工作流跑完或挂起之前 REPL 被占住，用户既看不到进度也无法处理需要回答的审批步骤；没有审批命令，也没有事件通知，挂起原因只能靠反复查询状态推断。
+
+**变更后**: `/flow run` 改用 SDK 的异步提交接口，立即返回 run id 并登记活跃运行；`/flow status [run-id]`、`/flow cancel <run-id>`、`/flow resume <run-id]`（仅崩溃恢复）继续走对应 SDK 接口；新增 `/flow approve <run-id> [approver]`，先确认运行确实挂在 `Human_approval` 步骤上，再按该检查点允许的角色校验审批者（默认 `user`），角色不符时显示允许角色与用法且不调用审批接口，校验通过后在独立 fiber 中执行审批并经统一通知队列回报结果。审批请求事件通过事件总线转成一条带 run id、提示文本与允许角色的通知，且同一次挂起只出现一次。
+
+**原因**: 同步运行把 REPL 变成只读终端，审批场景因此不可用；异步提交是 SDK 已提供的公共能力，宿主不必自建运行表。审批是安全边界：批准者必须在步骤声明的角色集合内，空集合意味着无人可批，因此默认行为是拒绝而不是放行。
+
+**影响范围**: `lib/par_code_flow.ml|.mli`、`lib/par_code_repl.ml`、`lib/par_code_ui.ml|.mli`（通知队列）、`lib/par_code_screen.ml|.mli`（空闲时让出调度以便后台 fiber 收尾）及单测与新增集成用例；不引入完整 Workflow_runtime，不修改 PAR 仓库、版本号或既有 `/flow` 命令语义。
+
+**回退方式**: 把 `/flow run` 改回同步提交并移除 approve 分支即可回退；REPL 会再次被运行占用。
+
+## [2026-12-22] TUI 后台通知走统一队列：单绘制者，冲刷点固定
+
+**Tag**: TUI / Concurrency
+
+**变更前**: 后台 checkpoint、记忆抽取与工作流事件各自直接向转录区写入，与回合内的 ticker 同时绘制同一个终端；提示可能重复出现、顺序错乱，或与工具行交错。
+
+**变更后**: 界面层提供统一的通知队列与事件钩子：没有安装钩子时（CLI 与 `par ask`）行为不变，仍打印到 stdout；TUI 安装钩子后，后台 notice/warning/error/event 进入队列，由主循环与进度 ticker 的既有绘制边界统一冲刷，每个提示在转录区只出现一次。转录区在绘制边界之外由 sink 追加并绘制一次。
+
+**原因**: 回合内外的提示来自不同 fiber，但终端只有一个写入者；把绘制权收敛到既有边界比在每个调用点加锁更少出错，也保证“提示出现一次、且顺序与实际发生一致”这条用户可见约定。
+
+**影响范围**: `lib/par_code_ui.ml|.mli`、`lib/par_code_checkpoint.ml`、`lib/par_code_extractor.ml`、`lib/par_code_cost.ml|.mli`、`lib/par_code_setup.ml`、`lib/par_code_repl.ml` 及单测与新增集成用例；无配置或 schema 变化。
+
+**回退方式**: 移除钩子安装即可回到直接写入行为；提示会再次出现重复与竞态。
+
+## [2026-12-22] shell 取消保留宽限期，spawn 失败给出可读错误
+
+**Tag**: Shell / Process / UX
+
+**变更前**: 取消或超时 `!command` 时子进程被立即终止，来不及清理自己的临时状态；命令不存在时抛出的底层错误直接冒泡到界面，用户看到的是异常文本而不是“命令没找到”。
+
+**变更后**: 取消路径先发 SIGTERM 并留出宽限期，超时后再升级为强制终止，让子进程有机会收尾；spawn 失败被翻译成可读错误文本并走正常错误通道。`Par_code_shell` 继续使用 SDK 的进程运输接口，宿主不自行实现进程树清理。
+
+**原因**: 立即 SIGKILL 会让子进程留下半写文件；可读错误是普通用户能直接行动的信息。宽限期与进程树清理本身属于 SDK 边界，宿主只补“何时终止”的策略。
+
+**影响范围**: `lib/par_code_shell.ml`、`lib/par_code_repl.ml` 及单测与集成用例；不修改 PAR 仓库或进程运输语义。
+
+**回退方式**: 取消宽限期、恢复直接抛出异常即可回退；子进程不再有机会自行收尾。
+
+## [2026-12-22] fetch_url 地址策略对齐 IANA 特殊用途地址登记
+
+**Tag**: Security / Network
+
+**变更前**: `fetch_url` 只检查 IPv4 私网/回环/链路本地等常见段，IPv6 只覆盖回环、ULA、链路本地等少数前缀；若干非全局可达的 IPv6 特殊用途前缀（丢弃前缀、文档段、基准段等）没有被拦截。
+
+**变更后**: 地址判定按 IANA 特殊用途地址登记（`Globally Reachable=False` 与保留段）补齐 IPv6 前缀，并保留 IPv4 现行规则与既有兼容阻断；对登记中标注为全局可达的公共特殊段不做误封。错误文案改为准确描述“私有、本地或非公开地址”。新增单测覆盖 IPv4/IPv6 两侧的允许与拒绝边界。
+
+**原因**: 目的地址校验的规则应来自公开登记而不是手写印象，否则漏掉一段就等于放行一段；同样，误封全局可达段会让合法请求无故失败。
+
+**影响范围**: `lib/par_code_fetch_url.ml`、`test/test_par_code_fetch_url.ml`；不改 SDK、不改配置、不引入新依赖。
+
+**回退方式**: 恢复原 IPv6 前缀集合即可回退；对应前缀会重新放行。
+

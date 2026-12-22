@@ -128,6 +128,34 @@ let test_par_pin_consistency () =
       ".github/workflows/release.yml";
       "scripts/docker/linux-bundle.Dockerfile" ]
 
+let test_followup_docs_coverage () =
+  let readme_text = readme () in
+  let changes = repo_file "CHANGES.md" in
+  let matrix = repo_file "docs/v0.22.0-ACCEPTANCE-MATRIX.md" in
+  (* Machine-checked identifiers only: the surfaces this release changed must
+     be reachable from the docs by their stable names. *)
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool) ("README mentions " ^ needle) true
+         (find_substring readme_text needle <> None))
+    [ "/flow approve"; "/flow status"; "/flow cancel"; "/flow resume";
+      "embedding_dimension"; "embedding_headers"; "embedding_api_key";
+      "max_tokens_per_turn"; "max_total_tokens"; "/memory consent embedding";
+      "WSL2" ];
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool) ("CHANGES mentions " ^ needle) true
+         (find_substring changes needle <> None))
+    [ "/flow approve"; "embedding_headers"; "embedding_dimension";
+      "max_tokens_per_turn"; "max_total_tokens"; "/memory consent embedding";
+      "backfill"; "finish_reason" ];
+  List.iter
+    (fun needle ->
+       Alcotest.(check bool) ("acceptance matrix mentions " ^ needle) true
+         (find_substring matrix needle <> None))
+    [ "flow_approval_test.sh"; "test_par_code_checkpoint";
+      "endpoint-specific"; "tombstone" ]
+
 let () =
   Alcotest.run "par_code_docs"
     [ "docs", [
@@ -136,4 +164,6 @@ let () =
         Alcotest.test_case "permissions example" `Quick test_permissions_example;
         Alcotest.test_case "PAR pin consistency" `Quick
           test_par_pin_consistency;
+        Alcotest.test_case "follow-up doc coverage" `Quick
+          test_followup_docs_coverage;
       ] ]

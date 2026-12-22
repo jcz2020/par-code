@@ -1,5 +1,67 @@
 # CHANGES
 
+## Unreleased — Follow-up hardening: memory, workflows, config, and TUI notices
+
+- **Existing memories get vectors**: opening a memory store whose rows predate
+  the vector index backfills the missing embeddings through the SDK's
+  transactional rebuild path. If the rebuild fails, par-code keeps running on
+  keyword/FTS search instead of exiting, and the reason is visible in
+  `/health`.
+- **Embedding dimension is optional and auto-inferred**: `embedding_dimension`
+  may be left unset (`auto`); the dimension comes from the first real
+  `/embeddings` response. Explicit dimensions still win, and a dimension change
+  rebuilds the index transactionally.
+- **Embedding consent is endpoint-specific**: a remote embedding endpoint only
+  receives project memory after an explicit
+  `/memory consent embedding on` for that endpoint. Discovery probes skip
+  endpoints without consent, and `/distill` refuses to write distilled memory
+  when the embedding endpoint is not approved. Loopback endpoints stay
+  local-allowed. Configured embedding credentials and headers are only sent to
+  an explicitly configured embedding base — never to an auto-discovered
+  candidate.
+- **Config secrets stay masked**: `par config set embedding_api_key` masks the
+  value in its own output and in `par config show --all`, and
+  `embedding_headers` accepts a JSON object (or `none` to clear).
+  `par config advanced` now covers the `max_tokens_per_turn` /
+  `max_total_tokens` quotas, the embedding key (typed without echo), and
+  embedding headers; pressing Enter on every prompt leaves the stored
+  configuration byte-identical.
+- **Async workflow runs and approvals**: `/flow run <id>` returns a run id
+  immediately instead of blocking the REPL. `/flow status [run-id]`,
+  `/flow cancel <run-id>` and `/flow resume <run-id>` (crash recovery only)
+  drive the run; a workflow suspended on a `Human_approval` step can be
+  approved with `/flow approve <run-id> [approver]`, which checks the
+  checkpoint's allowed roles first (the default approver is `user`). An
+  approver outside the allowed roles is rejected with the allowed roles and
+  the usage line, and the run stays suspended.
+- **Deleted sessions stay deleted**: `/session delete` and
+  `par session delete` mark the session as deleted, and the background
+  checkpoint/extraction writers skip deleted sessions instead of recreating
+  their rows.
+- **One painter, queued notices**: background checkpoint, memory extraction and
+  workflow events are queued and flushed by the TUI's existing draw boundary,
+  so a notice appears exactly once in the transcript instead of racing the
+  turn's renderer. Without a TUI (CLI and `par ask`) the same notices still
+  print to stdout.
+- **Streamed truncation is visible**: a response that ends with
+  `finish_reason=max_tokens` or `content_filter` now reports the truncation
+  after the partial text instead of silently looking complete.
+- **Shell and tool-call polish**: cancelling a `!command` stops the child
+  gracefully (SIGTERM grace period, then termination), a missing command is
+  reported with a readable error instead of an exception, and a doom-loop
+  warning waits for the parallel tool rows it refers to before it is printed.
+- **Address policy matches the IANA registries**: `fetch_url` rejects
+  non-global IPv6 special-purpose prefixes (loopback, link-local, unique-local,
+  documentation, and the other reserved ranges) in addition to the existing
+  IPv4 rules, so a fetch cannot be steered into a private range.
+- **Integration failures stay visible**: the integration harness keeps the
+  failing case's output instead of swallowing it, so a red run says why.
+- **Backfilled release note**: the unreleased work that aligned the TUI
+  ordering barrier (a reasoning block or tool row is committed in the order it
+  actually happened) and made project memory default to on for every configured
+  endpoint, with explicit per-endpoint `/memory consent [on|off]` and
+  `/memory consent embedding [on|off]` switches, is recorded here as well.
+
 ## Unreleased — WSL-only Windows support
 
 - **Windows scope**: temporary Windows support now means running the existing

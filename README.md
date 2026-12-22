@@ -126,13 +126,23 @@ configured embedding base, the active loopback provider, `OLLAMA_HOST`, and
 common local endpoints (Ollama, LM Studio, llama.cpp, vLLM), confirms a source
 with a small `/embeddings` request, and uses the returned model and dimension
 automatically; set `PAR_EMBEDDING_AUTO_DETECT=off` to disable probing. An
-explicit `embedding_model` still takes precedence. It is optional: keyless
+explicit `embedding_model` still takes precedence, and `embedding_dimension`
+may be left unset: the dimension is inferred from the first real vector.
+It is optional: keyless
 local endpoints start and run without an API key, and if no embedding source
 is available search falls back to keyword FTS instead of blocking startup.
+Memories written before the vector index existed are backfilled on the next
+open; if that rebuild fails, par-code keeps running on keyword/FTS search.
 Independent remote embedding endpoints use their own consent, separate from
 chat-provider consent: `/memory consent embedding [on|off]` controls whether
 memory text may be sent to that endpoint, and takes effect after restart.
-Loopback embedding models always process memory locally. Changes to the
+The consent is per endpoint: a probe for a remote embedding endpoint that has
+not been approved is skipped entirely, and `/distill` refuses to store
+distilled memory while the embedding endpoint is unapproved.
+Loopback embedding models always process memory locally. Configured embedding
+credentials (`embedding_api_key`, `embedding_headers`) are sent only to an
+explicitly configured embedding base — never to an auto-discovered candidate.
+Changes to the
 embedding model or dimension use PAR's transactional re-embedding path and
 roll back as a unit if the new endpoint fails.
 `/health` shows the embedding source and vector-index state. The sqlite-vec
@@ -236,6 +246,15 @@ Minimal project flow at `.par/flows/review-one.json`:
 Run it with `/flow run review-one src/`. If the file is invalid, the error
 names the JSON field; `/flow` links back to this section.
 
+`/flow run` returns a run id right away and the run continues in the
+background, so the prompt stays usable. `/flow status [run-id]` shows the
+current state, `/flow cancel <run-id]` stops a run, and `/flow resume
+<run-id>` recovers a run whose process crashed. A workflow that stops on a
+`Human_approval` step waits for `/flow approve <run-id> [approver]`; the
+approver defaults to `user` and must be one of the step's allowed roles —
+otherwise par-code prints the allowed roles and the usage line and leaves the
+run suspended.
+
 ### Custom skills
 
 Repeated workflows become skills: `./.par/skills/<id>/skill.md` in a project or
@@ -314,8 +333,10 @@ and requires `--yes` in scripts; `/session delete [ID]` confirms inside the
 TUI. PAR removes the conversation, messages, search rows, events, checkpoints,
 leases, and approvals atomically. par-code then removes its cost ledger and
 host checkpoints in one transaction; provider-consent records are deliberately
-kept. If host cleanup fails after the SDK deletion committed, the command
-prints a full-ID retry command because the operation is idempotent.
+kept. A deleted session is marked as deleted, so the background checkpoint and
+memory-extraction writers skip it instead of writing new rows for a session
+that no longer exists. If host cleanup fails after the SDK deletion committed,
+the command prints a full-ID retry command because the operation is idempotent.
 
 ## Install
 
@@ -372,7 +393,9 @@ as a native Windows port:
 Native `par.exe`, PowerShell-hosted TUI, Windows drive-letter workspaces, and
 Windows tools invoked through WSL interop are outside this support statement.
 WSL2 support uses the existing Linux x86_64/arm64 artifact; there is no
-separate Windows download.
+separate Windows download. This scope is unchanged by the current release
+work: the follow-up fixes touch memory, workflows, configuration and TUI
+notices only.
 
 ### From source
 
@@ -419,7 +442,9 @@ the active provider with the key masked; `par config show --all` prints every
 advanced field. `par config set <field> <value>` stays available for scripts, and
 `par config advanced` is the only path that asks about tuning fields such as
 temperature, iterations, context budgets, approvals, embeddings and judge/max
-settings. If an embedding model is configured but cannot be created (for
+settings. It also covers the per-turn/per-runtime token quotas, the embedding
+key (typed without echo) and embedding headers (a JSON object); pressing Enter
+on every prompt keeps the stored configuration unchanged. If an embedding model is configured but cannot be created (for
 example a missing key or an unsupported endpoint), par-code prints a warning
 and continues with keyword memory search. Typical fields:
 
@@ -438,8 +463,8 @@ and continues with keyword memory search. Typical fields:
 | `mouse_drag` | Plain left-drag behaviour: `select` (default) selects text so a real mouse can copy; `scroll` keeps drag-to-scroll for terminals that report finger drags as mouse drags. Ctrl-X and Shift always select |
 | `language` | `auto` (default), `en`, or `zh-CN`; translated host prompts include the connect picker and approval/cost/memory labels. Provider/model-specific messages and some secondary prompts remain English |
 | `session_warning_tokens`, `turn_warning_tokens` | Optional warning-only thresholds; session warnings fire once at 80% and 100%, turn warnings fire once at their threshold |
-| `max_tokens_per_turn`, `max_total_tokens` | Optional PAR-enforced hard limits for one model turn and the current PAR runtime process. Unset by default; `max_total_tokens` counts all foreground and background model calls and resets on restart |
-| `embedding_base_url`, `embedding_model`, `embedding_dimension`, `embedding_api_key`, `embedding_headers` | Independent OpenAI-compatible embedding endpoint; a non-loopback endpoint starts blocked until `memory_embedding_consents` explicitly allows it |
+| `max_tokens_per_turn`, `max_total_tokens` | Optional PAR-enforced hard limits for one model turn and the current PAR runtime process. Unset by default; `max_total_tokens` counts all foreground and background model calls and resets on restart. `par config advanced` asks for both (blank keeps, `none` clears) |
+| `embedding_base_url`, `embedding_model`, `embedding_dimension`, `embedding_api_key`, `embedding_headers` | Independent OpenAI-compatible embedding endpoint; a non-loopback endpoint starts blocked until `memory_embedding_consents` explicitly allows it. `embedding_dimension` may be left unset to infer it from the first vector; `embedding_api_key` is typed without echo and masked in `config show --all`; `embedding_headers` takes a JSON object (`par config set embedding_headers '{"X-Key":"value"}'`) |
 | `goal_verify_timeout_seconds` | Timeout for the Goal verification command (default 120 seconds; output capped at 32 KiB) |
 | `memory_provider_consents` | Optional per-provider/endpoint override for sending project memory to a model; missing records and new endpoints default to on |
 | `auto_extract`, `checkpoint_*` | Memory extraction and checkpoint cadence |
@@ -519,7 +544,7 @@ Inside the interface:
 | `/undo [n]`, `/undo [n] file <path>`, `/snapshots` | Roll the workspace or one file back · list snapshots |
 | `/image <path>`, `/image clear` | Attach a PNG/JPEG/WebP to the next turn (5 MiB each, 10 MiB per turn) |
 | `/skills`, `/distill` | List user skills · turn a workflow into one |
-| `/flow run\|status\|cancel\|resume` | Run file-defined workflows |
+| `/flow run\|status\|cancel\|approve\|resume` | Run file-defined workflows in the background, watch or cancel a run, approve a suspended run, or recover a crashed run |
 | `/mcp`, `/mcp reload` | List MCP servers and tools · reload them |
 | `/cost`, `/health` | Token usage · runtime health |
 | `/verbosity` | Transcript density: `minimal` / `normal` / `high` (cycles with no argument) |
