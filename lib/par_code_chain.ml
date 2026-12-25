@@ -97,54 +97,26 @@ let run_goal_evaluation
     ~(tool_count_before : int)
     ~(skip_ladder : bool)
     ?(goal_verify_timeout = 120.0)
-    ?goal_verify_approved
+    ?(on_verify = fun _ _ -> ())
     ?(is_cancelled = fun () -> false)
     () : unit =
-               let verify_approved =
-                 match goal_verify_approved with
-                 | Some r -> r
-                 | None -> ref false
-               in
                let approve_verify_command cmd =
-                 if !verify_approved then true
-                 else
-                   let mode =
-                     match Par_code_config.load () with
-                     | Some c -> c.Par_code_config.bash_approval
-                     | None -> "ask"
-                   in
-                   let exact =
-                     List.mem cmd (Par_code_approvals.load ())
-                   in
-                   if mode = "always" || exact then begin
-                     verify_approved := true;
-                     true
-                   end else
-                     match
-                       Par_code_ui.prompt_permission ~backend:ui ~command:cmd
-                       ~reason:(Par_code_i18n.t "goal.verify_approve")
-                         ~always_pattern:cmd ()
-                     with
-                     | Some ("y" | "yes") ->
-                       verify_approved := true;
-                       true
-                     | Some "a" ->
-                       Par_code_approvals.add cmd;
-                       verify_approved := true;
-                       true
-                     | _ -> false
+                 Par_code_command_review.approve ~workspace:(Runtime.workspace rt)
+                   ~ui:(lazy ui) ~configured:"ask" ~allow_noninteractive_edits:false
+                   (Verify cmd)
                in
                let run_verify_command cmd =
                  if cmd = "" then `Ok ""
-                 else if not (approve_verify_command cmd) then
-                   `Denied "verification command was not approved"
+                 else if not (approve_verify_command cmd) then (
+                   on_verify cmd (Par_code_goal_verify.Unavailable "not approved");
+                   `Denied "verification command was not approved")
                  else begin
                    Par_code_ui.render_notice ui
                      (Printf.sprintf "[goal] running verification: %s" cmd);
-                   match
-                     Par_code_goal_verify.run ~rt ~command:cmd
-                       ~timeout:goal_verify_timeout ~is_cancelled ()
-                   with
+                   let outcome = Par_code_goal_verify.run ~rt ~command:cmd
+                       ~timeout:goal_verify_timeout ~is_cancelled () in
+                   on_verify cmd outcome;
+                   match outcome with
                    | Par_code_goal_verify.Exited (0, out) -> `Ok out
                    | Exited (code, out) ->
                      `Failed (Printf.sprintf "verification exited %d\n%s" code out)

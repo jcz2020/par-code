@@ -30,13 +30,12 @@ val open_db : ?path:string ->
     function is active: the first real vector decides the table dimension
     instead of requiring a preconfigured integer.
 
-    [force_rebuild] rebuilds the vector index even when the gap is larger than
-    [max_auto_backfill] (the automatic bound). [max_auto_backfill] caps how
-    many missing vectors a start may rebuild on its own; a bigger gap stays
-    pending and is reported by [pending_backfill]. *)
+    [force_rebuild] rebuilds even a complete index. [max_auto_backfill]
+    bounds the full row count for automatic rebuilds, including after a
+    model or dimension change. [pending_backfill] counts affected memories. *)
 
 val pending_backfill : t -> int
-(** Memories that still have no vector. A non-zero value means the vector
+(** Memories needing a vector for the requested model and dimension. A non-zero value means the vector
     index is incomplete; [par memory reindex] finishes the job. *)
 
 val backfill_note : t -> string option

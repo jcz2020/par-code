@@ -380,7 +380,7 @@ let render_cancel backend msg =
 
 (* Unified notification/event queue for background fibers (checkpoint,
    extraction, workflow events, immediate commands). With no hook installed
-   (one-shot/CLI) notifications print directly as before; the TUI installs the
+   (one-shot/CLI) notifications print directly. The TUI installs the
    queue hook and drains it only at its own paint boundary. *)
 type notification_kind = Notice | Warning | Error | Success | Event
 
@@ -411,7 +411,12 @@ let notify kind text =
   let n = { kind; text } in
   match !notification_hook with
   | Some f -> f n
-  | None -> render_notification (create_backend ()) n
+  | None ->
+    let out = match kind with
+      | Warning | Error -> stderr
+      | Notice | Success | Event -> stdout
+    in
+    render_notification (create_backend_out out) n
 
 let notify_notice text = notify Notice text
 let notify_warning text = notify Warning text
@@ -535,8 +540,7 @@ let prompt_edit ?(backend=create_backend ()) ~(title : string)
   | Some ask ->
     ask ~title ~body:lines
       ~options:
-        [ ("y", "allow once"); ("a", "allow edits this session");
-          ("n", "deny") ]
+        [ ("y", "allow once"); ("n", "deny") ]
   | None ->
     List.iter
       (fun (line, sty) -> render_line backend (text ~style:sty line))
@@ -557,7 +561,6 @@ let prompt_multi_review ?(backend=create_backend ()) ~(title : string)
     in
     (match prompt_edit ~backend ~title ~lines () with
      | Some "y" -> Some (List.map (fun _ -> true) items, "y")
-     | Some "a" -> Some (List.map (fun _ -> true) items, "s")
      | _ -> None)
 
 (* B. LLM chunk rendering *)
@@ -1282,13 +1285,14 @@ let commands : (string * string) list =
     ("/connect", "Add/switch a provider: picker, masked key, Enter defaults");
     ("/sessions", "Pick a saved session to continue (N = list limit, default 20)");
     ("/cost", "Show session token usage");
+    ("/permissions", "Review or change session permissions and protected files");
     ("/plan", "Switch to plan mode (read-only; produces a plan file)");
     ("/build", "Switch to build mode (full tool access; saves current plan)");
     ("/goal", "Set a goal for the agent (judge verifies completion)");
     ("/max", "Best-of-N: run N candidate answers, keep the best (on|off|2-5)");
     ("/skills", "List custom skills (reload: /skills reload)");
     ("/distill", "Turn a repeated workflow into a skill (--id/--user/--force)");
-    ("/resume", "Continue, restore, or discard an interrupted run");
+    ("/resume", "Pending runs: /resume [ID] or /resume list, restore, hide, discard");
     ("/flow", "Run a file-defined workflow (/flow run|status|cancel|resume)");
     ("/mcp", "List the MCP servers and the tools they expose");
     ("/undo", "Restore the workspace or one file (/undo [n] [file PATH])");
@@ -1308,7 +1312,7 @@ let command_description cmd =
 let command_groups : (string * string list) list =
   [ ("Session", [ "/session"; "/health"; "/verbosity"; "/model"; "/provider"; "/connect"; "/sessions";
                    "/cost"; "/reset" ]);
-    ("Work", [ "/plan"; "/build"; "/goal"; "/max" ]);
+    ("Work", [ "/permissions"; "/plan"; "/build"; "/goal"; "/max" ]);
     ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume"; "/memory" ]);
     ("Skills & tools", [ "/skills"; "/distill"; "/flow"; "/mcp" ]);
     ("Workspace", [ "/undo"; "/snapshots" ]);
@@ -1378,6 +1382,7 @@ let render_help_core backend =
       ("/connect", Par_code_i18n.t "help.cmd.connect");
       ("/model", Par_code_i18n.t "help.cmd.model");
       ("/sessions", Par_code_i18n.t "help.cmd.sessions");
+      ("/permissions", Par_code_i18n.t "help.cmd.permissions");
       ("/undo", Par_code_i18n.t "help.cmd.undo");
       ("/memory", Par_code_i18n.t "help.cmd.memory");
       ("/image", Par_code_i18n.t "help.cmd.image");

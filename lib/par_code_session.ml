@@ -19,6 +19,13 @@ let turn_count_of_conversation (conv : Types.conversation) : int =
          if m.role = Types.User then n + 1 else n)
       0 conv.messages
 
+(* A checkpoint already includes the interrupted user message, but any
+   stored counter records turns completed before the interruption. *)
+let recovered_turn_count (conv : Types.conversation) =
+  match List.assoc_opt turn_count_key conv.metadata with
+  | Some (`Int n) when n >= 0 -> n + 1
+  | _ -> turn_count_of_conversation conv
+
 let with_turn_count (conv : Types.conversation) (turn_count : int) :
     Types.conversation =
   let metadata =
@@ -131,7 +138,7 @@ let replay_omitted (messages : Types.message list) : int =
     (fun n (m : Types.message) ->
        let has_non_text =
          List.exists
-           (function Types.Text_block _ -> false | _ -> true)
+           (function Types.Text_block _ | Types.Image_block _ -> false | _ -> true)
            m.content_blocks
        in
        let has_calls =
@@ -183,18 +190,46 @@ let conversation_ids_matching_prefix ~prefix : (string list, string) result =
     ignore (Sqlite3.finalize stmt);
     Ok (List.rev !results))
 
-let resolve_id (prefix : string) : (string, string) result =
-  if String.length prefix >= 36 then
-    Ok prefix
-  else
-    match conversation_ids_matching_prefix ~prefix with
-    | Error e -> Error e
-    | Ok [] -> Error (Printf.sprintf "No session matches prefix '%s'" prefix)
-    | Ok [ s ] -> Ok s
-    | Ok matches ->
-      Error
-        (Printf.sprintf "Prefix '%s' matches %d sessions — be more specific" prefix
-           (List.length matches))
+(* A checkpoint may predate the first conversation save. For legacy rows
+   without roots, require a matching saved project instead of guessing. *)
+let scoped_orphans ~workspace ~scope infos =
+  if infos = [] then Ok [] else
+  with_persistence (fun db ->
+    let raw = Sqlite_persistence.raw_sqlite3_db db in
+    let stmt = Sqlite3.prepare raw
+      "SELECT scope FROM conversations WHERE session_id = ?" in
+    Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt)) (fun () ->
+      let matches (info : Types.orphaned_invoke_info) =
+        match Sqlite_persistence.load_invoke_checkpoint db info.invoke_id with
+        | Ok (Some cp) when cp.session_id = info.session_id ->
+          Sqlite3.Rc.check (Sqlite3.reset stmt);
+          Sqlite3.Rc.check (Sqlite3.bind_text stmt 1 info.session_id);
+          let roots_match =
+            match cp.workspace_roots with
+            | Some roots -> roots = workspace.Par.Workspace.roots
+            | None -> true
+          in
+          roots_match &&
+          (match Sqlite3.step stmt with
+           | Sqlite3.Rc.ROW -> Sqlite3.column stmt 0 = Sqlite3.Data.TEXT scope
+           | Sqlite3.Rc.DONE -> Option.is_some cp.workspace_roots
+           | _ -> false)
+        | _ -> false
+      in
+      Ok (List.filter matches infos)))
+
+let resolve_scoped_id (prefix : string) : (string, string) result =
+  match conversation_ids_matching_prefix ~prefix with
+  | Error e -> Error e
+  | Ok [] -> Error (Printf.sprintf "No session matches prefix '%s'" prefix)
+  | Ok [ s ] -> Ok s
+  | Ok matches ->
+    Error
+      (Printf.sprintf "Prefix '%s' matches %d sessions — be more specific" prefix
+         (List.length matches))
+
+let resolve_id prefix =
+  if String.length prefix >= 36 then Ok prefix else resolve_scoped_id prefix
 
 let rec first_user_text messages =
   match messages with
@@ -551,15 +586,16 @@ let delete_host_data (session_id : string) : (unit, string) result =
           in
           (match
              delete_table "checkpoints",
-             delete_table "par_code_session_cost"
+             delete_table "par_code_session_cost",
+             delete_table "par_code_review_paths"
            with
-           | Ok (), Ok () ->
+           | Ok (), Ok (), Ok () ->
              if Sqlite3.exec db "COMMIT" = Sqlite3.Rc.OK then Ok ()
              else begin
                ignore (Sqlite3.exec db "ROLLBACK");
                Error (Sqlite3.errmsg db)
              end
-           | Error msg, _ | _, Error msg ->
+           | Error msg, _, _ | _, Error msg, _ | _, _, Error msg ->
              ignore (Sqlite3.exec db "ROLLBACK");
              Error msg)
       with Sqlite3.Error msg ->

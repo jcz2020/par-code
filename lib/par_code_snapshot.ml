@@ -26,14 +26,25 @@ let excludes =
 
 (* -- plumbing ------------------------------------------------------------ *)
 
-let run_argv argv : (string, string) result =
+(* A caller such as a commit hook can supply the project's real index.
+   Neither the normal shadow index nor a preview may inherit it. *)
+let git_env index =
+  let vars = Array.to_list (Unix.environment ())
+    |> List.filter (fun v -> not (List.exists (fun prefix ->
+        String.starts_with ~prefix v) ["GIT_INDEX_FILE="; "GIT_TERMINAL_PROMPT="])) in
+  Array.of_list ("GIT_TERMINAL_PROMPT=0" ::
+    (match index with None -> vars | Some p -> ("GIT_INDEX_FILE=" ^ p) :: vars))
+
+let run_argv ?index argv : (string, string) result =
   let devnull = Unix.openfile "/dev/null" [ Unix.O_WRONLY ] 0 in
   let out_read, out_write = Unix.pipe () in
   Unix.set_close_on_exec out_read;
-  let env =
-    Array.append (Unix.environment ()) [| "GIT_TERMINAL_PROMPT=0" |]
-  in
-  match Unix.create_process_env "git" argv env Unix.stdin out_write out_write with
+  let env = git_env index in
+  (* Keep Git warnings out of restored blobs and NUL-separated path lists. *)
+  let stderr = if Array.exists (fun arg -> List.mem arg
+      ["show"; "ls-tree"; "diff"; "ls-files"; "write-tree"; "rev-parse"]) argv
+    then devnull else out_write in
+  match Unix.create_process_env "git" argv env Unix.stdin out_write stderr with
   | exception ex ->
     Unix.close out_read; Unix.close out_write; Unix.close devnull;
     Error (Printexc.to_string ex)
@@ -62,10 +73,10 @@ let run_argv argv : (string, string) result =
     | Unix.WSIGNALED s -> Error (Printf.sprintf "git killed by signal %d" s)
     | Unix.WSTOPPED s -> Error (Printf.sprintf "git stopped by signal %d" s)
 
-let run_git ~root args : (string, string) result =
+let run_git ?index ~root args : (string, string) result =
   (* Explicit flags instead of GIT_DIR/GIT_WORK_TREE: git rejects the latter
      without the former in some call shapes, and the flags are unambiguous. *)
-  run_argv
+  run_argv ?index
     (Array.of_list
        ([ "git"; "--git-dir"; git_dir root; "--work-tree"; root ] @ args))
 
@@ -167,25 +178,17 @@ let recorded_mode ~root ~sha rel =
        |> List.filter (fun s -> s <> "")
        |> List.find_map read_at)
 
-(* True when the workspace has anything to record. *)
-let has_changes ~root : bool =
-  match run_git ~root [ "add"; "-A"; "--"; "." ] with
-  | Error _ -> false
-  | Ok _ ->
-    (match run_git ~root [ "diff"; "--cached"; "--quiet" ] with
-     | Ok _ -> false
-     | Error _ -> true)
-
 let capture ~root ~reason : (string, string) result =
-  match ensure_repo ~root with
-  | Error e -> Error e
-  | Ok () ->
-    if not (has_changes ~root) then Ok ""
-    else
+  let* () = ensure_repo ~root in
+  let* _ = run_git ~root [ "add"; "-A"; "--"; "." ] in
+  let* diff = run_git ~root [ "diff"; "--cached"; "--name-only"; "-z" ] in
+  if diff = "" && Result.is_ok (run_git ~root ["rev-parse"; "--verify"; "HEAD"])
+  then Ok ""
+  else
       match
         run_git ~root
           [ "-c"; "user.name=par"; "-c"; "user.email=par@localhost";
-            "commit"; "--quiet"; "-m"; reason ] with
+            "commit"; "--allow-empty"; "--quiet"; "-m"; reason ] with
       | Error e -> Error e
       | Ok _ ->
         (match run_git ~root [ "rev-parse"; "HEAD" ] with
@@ -224,6 +227,7 @@ let run_git_eio ~sw ~proc_mgr ~root args : (string, string) result =
   try
     let p =
       Eio.Process.spawn ~sw proc_mgr
+        ~env:(Eio.Process.Env.of_array (git_env None))
         ~stdout:(Eio.Flow.buffer_sink buf)
         ~stderr:(Eio.Flow.buffer_sink buf) (Array.to_list argv) in
     match Eio.Process.await p with
@@ -250,18 +254,14 @@ let capture_eio ~env ~clock ~root ~reason ?(timeout = 30.0) ()
               | Ok _ -> Ok ()
               | Error e -> Error e
             in
-            let* changed =
-              match git [ "diff"; "--cached"; "--quiet" ] with
-              | Ok _ -> Ok false
-              | Error _ -> Ok true
-            in
-            if not changed then Ok (`Captured "")
+            let* diff = git [ "diff"; "--cached"; "--name-only"; "-z" ] in
+            if diff = "" && Result.is_ok (git ["rev-parse"; "--verify"; "HEAD"]) then Ok (`Captured "")
             else
               let* () =
                 match
                   git
                     [ "-c"; "user.name=par"; "-c"; "user.email=par@localhost";
-                      "commit"; "--quiet"; "-m"; reason ]
+                      "commit"; "--allow-empty"; "--quiet"; "-m"; reason ]
                 with
                 | Ok _ -> Ok ()
                 | Error e -> Error e
@@ -327,29 +327,6 @@ let restore ~root ~sha : (unit, string) result =
         | Error e -> Error e
         | Ok _ -> Ok ()))
 
-let undo ~root ~(index : int) : (string, string) result =
-  (* Record where we are first. That entry becomes index 0, which is what makes
-     a second `/undo` return to the state the first one left behind. *)
-  let captured =
-    match capture ~root ~reason:"before undo" with
-    | Error e -> Error e
-    | Ok sha -> Ok sha
-  in
-  match captured with
-  | Error e -> Error e
-  | Ok sha ->
-    let entries = list_entries ~root ~limit:(index + 3) () in
-    let offset = if sha = "" then index else index + 1 in
-    (match List.nth_opt entries offset with
-     | None -> Error "no snapshot to go back to"
-     | Some target ->
-       (match restore ~root ~sha:target.sha with
-        | Error e -> Error (Printf.sprintf "restore failed: %s" e)
-        | Ok () ->
-          Ok
-            (Printf.sprintf "restored workspace to snapshot %s (%s)"
-               (String.sub target.sha 0 8) target.reason)))
-
 let head ~root =
   match run_git ~root [ "rev-parse"; "HEAD" ] with
   | Error e -> Error e
@@ -369,7 +346,7 @@ let dedupe_paths paths =
 let changed_files_since ~root ~sha () =
   match
     run_git ~root
-      [ "diff"; "--name-only"; "-z"; sha; "--" ]
+      [ "diff"; "--no-renames"; "--name-only"; "-z"; sha; "--" ]
   with
   | Error e -> Error e
   | Ok diff ->
@@ -533,7 +510,7 @@ type snapshot_entry =
   | Symlink of string
 
 let snapshot_file_at ~root ~sha rel =
-  match run_git ~root [ "ls-tree"; "-z"; sha; "--"; rel ] with
+  match run_git ~root [ "--literal-pathspecs"; "ls-tree"; "-z"; sha; "--"; rel ] with
   | Error e -> Error e
   | Ok "" -> Ok Absent
   | Ok listing ->
@@ -543,7 +520,9 @@ let snapshot_file_at ~root ~sha rel =
         (try int_of_string ("0o" ^ first) with _ -> 0)
       | [] -> 0
     in
-    (match run_git ~root [ "show"; sha ^ ":" ^ rel ] with
+    if git_mode land 0o170000 <> 0o100000 && git_mode land 0o170000 <> 0o120000 then
+      Error ("unsupported snapshot entry " ^ rel)
+    else (match run_git ~root [ "show"; sha ^ ":" ^ rel ] with
      | Error e -> Error e
      | Ok content ->
        if git_mode land 0o170000 = 0o120000 then Ok (Symlink content)
@@ -555,60 +534,110 @@ let snapshot_file_at ~root ~sha rel =
          in
          Ok (Regular (mode, content)))
 
-let undo_file ~root ~(index : int) ~path
-    : ((string * string list), string) result =
-  match normalize_target ~root path with
-  | Error _ as e -> e
-  | Ok (root, components) ->
-    let rel = String.concat "/" components in
-    (match reject_symlinks root components with
-     | Error _ as e -> e
-     | Ok current_path ->
-       (match capture ~root ~reason:("before undo " ^ rel) with
-        | Error _ as e -> e
-        | Ok captured ->
-          let offset = if captured = "" then index else index + 1 in
-          let entries = list_entries ~root ~limit:(offset + 1) () in
-          (match List.nth_opt entries offset with
-           | None -> Error "no snapshot to restore from"
-           | Some target ->
-             (match
-                snapshot_file_at ~root ~sha:target.sha rel
-              with
-              | Error e -> Error e
-              | Ok snapshot_content ->
-                (match
-                   changed_files_since ~root ~sha:target.sha ()
-                 with
-                 | Error e -> Error e
-                 | Ok changed ->
-                   let result =
-                     match snapshot_content with
-                     | Regular (mode, content) ->
-                       atomic_write_file ~mode current_path content
-                     | Symlink target_path ->
-                       atomic_symlink_file current_path target_path
-                     | Absent ->
-                       (try
-                          if Sys.file_exists current_path then
-                            Unix.unlink current_path;
-                          Ok ()
-                        with
-                        | Unix.Unix_error (Unix.ENOENT, _, _) -> Ok ()
-                        | Unix.Unix_error (e, _, _) ->
-                          Error (Unix.error_message e))
-                   in
-                   (match result with
-                    | Error e ->
-                      Error
-                        (Printf.sprintf
-                           "restore of %s failed (workspace snapshot unchanged): %s"
-                           rel e)
-                    | Ok () ->
-                      Ok
-                        (Printf.sprintf
-                           "restored %s from snapshot %s (%s)"
-                           rel
-                           (String.sub target.sha 0 8)
-                           target.reason,
-                         changed)))))))
+type change = Overwrite | Restore | Remove
+type preview = {
+  root : string;
+  target : entry;
+  baseline : string;
+  tree : string;
+  changes : (change * string) list;
+}
+
+(* Build a temporary index. A cancelled preview must leave the shadow
+   index, the user's index and the snapshot history alone. *)
+let workspace_tree ~root ~baseline =
+  let dir = Filename.temp_dir "par-undo" "" in
+  let index = Filename.concat dir "index" in
+  Fun.protect ~finally:(fun () ->
+    List.iter (fun p -> try Sys.remove p with _ -> ()) [index; index ^ ".lock"];
+    (try Unix.rmdir dir with _ -> ())) (fun () ->
+      let git = run_git ~root ~index in
+      let* _ = git ["read-tree"; baseline] in
+      let* _ = git ["add"; "-A"; "--"; "."] in
+      let* tree = git ["write-tree"] in
+      Ok (String.trim tree))
+
+let preview ~root ~index =
+  if index < 0 || index = max_int || is_whole_home root then Error "unsafe undo target"
+  else match List.nth_opt (list_entries ~root ~limit:(index + 1) ()) index with
+  | None -> Error "no snapshot to go back to"
+  | Some target ->
+    let* baseline = head ~root in
+    let* tree = workspace_tree ~root ~baseline in
+    let* raw = run_git ~root ["diff"; "--no-renames"; "--name-status"; "-z";
+                              tree; target.sha; "--"] in
+    let rec parse acc = function
+      | [] -> Ok {root; target; baseline; tree; changes = List.rev acc}
+      | ("A" | "D" | "T" | "M" as code) :: path :: rest ->
+        let action = match code with "A" -> Restore | "D" -> Remove | _ -> Overwrite in
+        parse ((action, path) :: acc) rest
+      | _ -> Error "cannot establish undo scope"
+    in parse [] (split_nul raw)
+
+let select_file p path =
+  let* _, components = normalize_target ~root:p.root path in
+  let* _ = reject_symlinks p.root components in
+  let rel = String.concat "/" components in
+  match List.filter (fun (_, file) -> file = rel) p.changes with
+  | [] -> Error "file is unchanged or outside snapshot coverage"
+  | changes -> Ok {p with changes}
+
+let check_path ~root (action, rel) =
+  (* A tree diff names the directory entry itself. unlink and atomic rename
+     act on the leaf, including a dangling link. Never traverse a link. *)
+  let* root, parts = normalize_target ~root rel in
+  let* path = match List.rev parts with
+    | [] -> Error "a file path is required"
+    | leaf :: parents ->
+      let* dir = reject_symlinks root (List.rev parents) in
+      Ok (Filename.concat dir leaf)
+  in
+  try
+    let stat = Unix.lstat path in
+    if action = Restore || not (List.mem stat.st_kind [Unix.S_REG; Unix.S_LNK]) then
+      Error ("unexpected file at " ^ rel)
+    else Ok path
+  with
+  | Unix.Unix_error (Unix.ENOENT, _, _) when action = Restore -> Ok path
+  | Unix.Unix_error (e, _, _) -> Error (Unix.error_message e)
+
+let apply p =
+  let root = p.root in
+  let stale = Error "Workspace or snapshot changed. Review /undo again." in
+  let* current = head ~root in
+  if current <> p.baseline then stale else
+  let* tree = workspace_tree ~root ~baseline:current in
+  if tree <> p.tree then stale else
+  let rec validate = function
+    | [] -> Ok ()
+    | change :: rest -> let* _ = check_path ~root change in validate rest
+  in
+  let* () = validate p.changes in
+  let* _ = Result.map_error (fun error -> "Protection snapshot failed. " ^ error)
+      (capture ~root ~reason:"before undo") in
+  let* protected = run_git ~root ["rev-parse"; "HEAD^{tree}"] in
+  if String.trim protected <> p.tree then stale else
+  let rec restore_files = function
+    | [] -> Ok (Printf.sprintf "restored %d file(s) from snapshot %s"
+                  (List.length p.changes) (String.sub p.target.sha 0 8))
+    | ((action, rel) as change) :: rest ->
+      let* path = check_path ~root change in
+      let* content = snapshot_file_at ~root ~sha:p.target.sha rel in
+      let* () = match action, content with
+        | Remove, Absent ->
+          (try Unix.unlink path; Ok () with Unix.Unix_error (e, _, _) -> Error (Unix.error_message e))
+        | Remove, _ | _, Absent -> Error "unexpected snapshot content"
+        | _, Regular (mode, body) -> atomic_write_file ~mode path body
+        | _, Symlink target -> atomic_symlink_file path target
+      in restore_files rest
+  in restore_files p.changes
+
+let undo ~root ~index =
+  let* p = preview ~root ~index in
+  apply p
+
+let undo_file ~root ~index ~path =
+  let* p = preview ~root ~index in
+  let* file = select_file p path in
+  let* msg = apply file in
+  Ok (msg, List.map snd p.changes)

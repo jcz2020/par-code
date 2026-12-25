@@ -94,6 +94,7 @@ type modal = {
 (* v0.15.1: model picker — a list that scrolls, unlike a modal's one-key choice. *)
 type picker = {
   p_title : string;
+  p_notes : string list;
   p_items : string list;
   mutable p_query : string;   (* v0.18.4: typed filter, case-insensitive substring *)
   mutable p_index : int;
@@ -201,6 +202,7 @@ type t = {
   (* Oldest first. A turn's tool lines travel as one foldable entry so Ctrl-O
      can bring the hidden ones back without rebuilding the transcript. *)
   mutable transcript : entry array;
+  mutable replay : Par_code_history.t option;
   (* v0.18.8: append is O(1) amortised and the frame materialises only the
      visible rows. [heights] caches each entry's row count for the current
      width and verbosity; [heights_scan_from] points at the first slot whose
@@ -392,6 +394,7 @@ let create_with_term (term : Notty_unix.Term.t) : t =
   { term;
     saved_tty;
     transcript = [||];
+    replay = None;
     t_used = 0;
     heights = [||];
     heights_sum = 0;
@@ -1141,16 +1144,19 @@ let content_cols (t : t) = max 8 (width t - 2)
 let fresh_cache () : render_cache = { rc_cols = -1; rc_runs = []; rc_expanded = false }
 
 (* v0.18.8: the transcript grows by doubling and appends do not copy it. *)
-let append_entry (t : t) (e : entry) =
-  if t.t_used >= Array.length t.transcript then begin
-    let cap = max 32 (max 1 (Array.length t.transcript * 2)) in
+let reserve_entries (t : t) ~needed (e : entry) =
+  if needed > Array.length t.transcript then begin
+    let cap = max needed (max 32 (Array.length t.transcript * 2)) in
     let next = Array.make cap e in
     Array.blit t.transcript 0 next 0 t.t_used;
     t.transcript <- next;
     let h = Array.make cap (-1) in
     Array.blit t.heights 0 h 0 t.t_used;
     t.heights <- h
-  end;
+  end
+
+let append_entry (t : t) (e : entry) =
+  reserve_entries t ~needed:(t.t_used + 1) e;
   t.transcript.(t.t_used) <- e;
   t.heights.(t.t_used) <- -1;
   t.t_used <- t.t_used + 1
@@ -1268,6 +1274,9 @@ let flush_tools (t : t) = commit_tools t
    drop the old transcript at that point, or the user keeps reading one
    session while sending to another. *)
 let reset_transcript (t : t) =
+  t.replay <- None;
+  t.transcript <- [||];
+  t.heights <- [||];
   t.t_used <- 0;
   t.heights_sum <- 0;
   t.heights_scan_from <- 0;
@@ -1583,6 +1592,12 @@ let take_queued (t : t) : string list =
 let queue_line (t : t) (line : string) =
   if String.trim line <> "" then t.pending_lines <- t.pending_lines @ [ line ]
 
+let clear_queued_input (t : t) =
+  let count = List.length t.queued + List.length t.pending_lines in
+  t.queued <- [];
+  t.pending_lines <- [];
+  count
+
 (* v0.18.12: a line starting with a known slash command is not a model
    message when typed mid-turn; it waits for the idle reader. *)
 let is_command_line (line : string) : bool =
@@ -1727,6 +1742,43 @@ let line_count (t : t) =
        List.length
          (block_runs_cached ~cols ~verbosity:t.verbosity (pending_block t)))
   + List.length (partial_runs t ~cols)
+
+(* [scroll] measures distance from the bottom. Unlike a new reply,
+   prepended history must not increase that distance or move the viewport. *)
+let prepend_history ?(all = false) t history =
+  let limit = max 32 (min 100 (snd (screen_size t))) in
+  let entries = Par_code_history.page ~all ~limit history
+    |> List.map (fun img -> Line (img, fresh_cache ())) in
+  let n = List.length entries in
+  (match entries with
+   | [] -> ()
+   | first :: _ ->
+    ensure_heights t;
+    let old = t.t_used in
+    reserve_entries t ~needed:(old + n) first;
+    Array.blit t.transcript 0 t.transcript n old;
+    Array.blit t.heights 0 t.heights n old;
+    let previous = t.heights_sum in
+    List.iteri (fun i entry ->
+      t.transcript.(i) <- entry;
+      let rows = entry_runs ~cols:t.heights_cols ~verbosity:t.verbosity entry in
+      t.heights.(i) <- List.length rows;
+      t.heights_sum <- t.heights_sum + t.heights.(i)) entries;
+    t.t_used <- old + n;
+    t.heights_scan_from <- t.t_used;
+    let added = t.heights_sum - previous in
+    t.last_total <- t.last_total + added;
+    let shift (row, col) = row + added, col in
+    t.sel <- Option.map (fun (a, b) -> shift a, shift b) t.sel);
+  n
+
+let show_history t ~sid ~omitted messages =
+  let history = Par_code_history.create ~sid ~omitted messages in
+  t.replay <- Some history;
+  if prepend_history t history = 0 then
+    append_text t "No saved user or assistant messages in this session.";
+  t.scroll <- 0;
+  t.last_sig <- ""
 
 (* v0.15.7: when the frame gains or loses lines, a viewport that is scrolled
    up must stay on the same content. [scroll] is measured from the bottom, so
@@ -2712,7 +2764,11 @@ let frame (t : t) : Notty.image =
       ~orphans:t.recovery_orphans
       ~restore_available:t.recovery_restore_available
   in
-  let recovery_wanted = match recovery_banner with Some _ -> 1 | None -> 0 in
+  let guidance = Par_code_recovery.guidance ~width:w ~orphans:t.recovery_orphans
+      ~restore_available:t.recovery_restore_available in
+  let recovery_wanted = match recovery_banner with
+    | Some _ -> 1 + List.length guidance
+    | None -> 0 in
   let queue_wanted = recovery_wanted + queued_wanted in
   let header_h, composer_h, queue_h, menu_h, body_h =
     layout_heights ~height:h ~input_h
@@ -2770,8 +2826,9 @@ let frame (t : t) : Notty.image =
                 rh_end = span.end_col;
                 rh_action = span.action })
             banner.spans;
-      [ I.hsnap ~align:`Left w
-          (I.string A.(fg yellow ++ st bold) (sanitize_text banner.text)) ]
+      I.hsnap ~align:`Left w
+        (I.string A.(fg yellow ++ st bold) (sanitize_text banner.text))
+      :: List.map (fun line -> I.string A.(fg lightwhite) line) guidance
   in
   if recovery_banner = None then t.recovery_hits <- [];
   let queued_rows =
@@ -2803,6 +2860,11 @@ let frame (t : t) : Notty.image =
   (* v0.15.4: a drag keeps adding to [scroll]; without a ceiling, scrolling
      past the top left a large value behind and the next drag down appeared
      stuck. Clamp before drawing. *)
+  (match t.replay with
+   | Some history when t.scroll > 0 && Par_code_history.has_more history
+                       && t.scroll + body_h >= line_count t ->
+     ignore (prepend_history t history)
+   | _ -> ());
   let total = line_count t in
   t.scroll <-
     scroll_after_layout ~scroll:t.scroll ~total ~body:body_h
@@ -2947,7 +3009,8 @@ let frame (t : t) : Notty.image =
       if t.select_mode then "select · drag to copy · Ctrl-X/Esc exit"
       else text
     in
-    let left = " " ^ scroll_hint ^ text ^ hint in
+    let permission = Par_code_permission_menu.status_prefix () in
+    let left = " " ^ scroll_hint ^ permission ^ text ^ hint in
     (* v0.18.3 visual pass: the bar carries hierarchy — model bold, mode in
        its colour, the rest quiet — instead of one grey run. *)
     let styled_status (s : string) =
@@ -2984,6 +3047,7 @@ let frame (t : t) : Notty.image =
         [ I.string A.empty " "
         ; (if scroll_hint = "" then I.empty
            else I.string A.(fg yellow) (sanitize_text scroll_hint))
+        ; I.string A.(fg cyan ++ st bold) permission
         ; styled_status text
         ; (if hint = "" then I.empty
            else I.string A.(fg lightblack) (sanitize_text hint)) ]
@@ -3001,8 +3065,12 @@ let frame (t : t) : Notty.image =
     I.string A.(fg lightblack) (String.concat "" (List.init w (fun _ -> "─")))
   in
   let body =
+    let inner_w =
+      match t.modal with
+      | Some { m_items = Some _; _ } -> max 1 (w - 4)
+      | _ -> modal_inner_width ~width:w
+    in
     let box ~title ~rows ~footer =
-      let inner_w = modal_inner_width ~width:w in
       let border l r =
         I.string A.(fg lightblack)
           (l ^ String.concat "" (List.init inner_w (fun _ -> "─")) ^ r)
@@ -3064,7 +3132,9 @@ let frame (t : t) : Notty.image =
       (* v0.18.8: the box names the row budget; the picker must not assume it
          can paint 12 rows and then be cropped. v0.18.11: when the window fits
          no row at all, say so and make Enter refuse the hidden selection. *)
-      let _, _, footer_h, cap = box_capacity ~body_h ~title_h:1 ~footer_h:1 in
+      let notes = List.concat_map (wrap_text ~cols:inner_w) p.p_notes in
+      let _, _, footer_h, cap =
+        box_capacity ~body_h ~title_h:(1 + List.length notes) ~footer_h:1 in
       let cap_rows = max 0 cap in
       p.p_visible <- cap_rows;
       let visible = min 12 (min total (max 1 cap_rows)) in
@@ -3096,12 +3166,12 @@ let frame (t : t) : Notty.image =
       in
       let img, _, _, _, _ =
         box
-          ~title:[ (title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ()) ]
+          ~title:((title, Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true ())
+                  :: List.map (fun s -> s, Par_code_ui.no_style) notes)
           ~rows:items ~footer
       in
       img
     | Some m, _ ->
-      let inner_w = modal_inner_width ~width:w in
       let leading_spaces s =
         let n = ref 0 in
         while !n < String.length s && s.[!n] = ' ' do incr n done;
@@ -3115,40 +3185,42 @@ let frame (t : t) : Notty.image =
         |> List.map (fun l -> (indent ^ l, sty))
       in
       let title_sty = Par_code_ui.style ~fg:Par_code_ui.Cyan ~bold:true () in
-      let title_rows = wrapped_with (m.title, title_sty) in
-      let review_rows =
+      let title_rows, review_rows =
         match m.m_items with
-        | None -> None
+        | None -> wrapped_with (m.title, title_sty), None
         | Some items ->
-          Some
-            (List.concat
-               (List.mapi
-                  (fun i (label, lines) ->
-                     let mark = if i = m.m_cursor then ">" else " " in
-                     let checked =
-                       if i < Array.length m.m_selected && m.m_selected.(i)
-                       then "[x]" else "[ ]"
-                     in
-                     let header =
-                       (Printf.sprintf "%s %s %s" mark checked label,
-                        Par_code_ui.style ~bold:(i = m.m_cursor) ())
-                     in
-                     header
-                     :: List.map
-                          (fun (line, sty) -> ("      " ^ line, sty))
-                          lines)
-                  items))
+          let selected = Array.fold_left (fun n v -> if v then n + 1 else n) 0 m.m_selected in
+          let label, lines = List.nth items m.m_cursor in
+          let title = Printf.sprintf "%s · %d/%d · %d selected · pending"
+              m.title (m.m_cursor + 1) (List.length items) selected in
+          let mark = if m.m_selected.(m.m_cursor) then "[x]" else "[ ]" in
+          let header = Printf.sprintf " > %s %s" mark label in
+          let style = Par_code_ui.style ~bold:true () in
+          let rows = [(" " ^ title, title_sty);
+                      (truncate_to_width ~width:inner_w header, style)] in
+          let lines =
+            if text_width header > inner_w then (label, style) :: lines
+            else match lines with
+              | (first, _) :: rest when first = label && rest <> [] -> rest
+              | _ -> lines
+          in
+          rows, Some lines
       in
       let body_rows =
         match review_rows with
-        | Some rows -> List.concat_map wrapped_with rows
+        | Some rows ->
+          List.concat_map (fun (line, sty) ->
+            wrap_text ~cols:(max 1 (inner_w - 2)) line
+            |> List.map (fun part -> (" " ^ part, sty))) rows
         | None -> List.concat_map wrapped_with m.body
       in
       (* v0.18.8: one row per option so a tap can answer, plus a hint row that
          also reports the scroll position of a long body. *)
       let option_rows =
         match review_rows with
-        | Some _ -> []
+        | Some _ ->
+          [ (" ↑↓ item   PgUp/PgDn diff   Space toggle   A all   N none",
+              Par_code_ui.style ~dim:true ()) ]
         | None ->
           List.map
             (fun (k, label) ->
@@ -3175,10 +3247,8 @@ let frame (t : t) : Notty.image =
       let hint =
         match review_rows with
         | Some _ ->
-          let selected = Array.fold_left (fun n v -> if v then n + 1 else n) 0 m.m_selected in
-          Printf.sprintf
-            "Space toggle - A all - N none - y apply - s allow session - Enter/Esc/n deny (%d/%d selected)"
-            selected (Array.length m.m_selected)
+          Printf.sprintf " y apply   n/Enter/Esc deny   s future edits   %d-%d/%d"
+            (m.m_scroll + 1) (m.m_scroll + List.length shown) m.m_total
         | None ->
           modal_hint ~total:m.m_total ~visible:m.m_visible ~scroll:m.m_scroll
             ~shown:(List.length shown)
@@ -3244,7 +3314,14 @@ let frame (t : t) : Notty.image =
             ; I.string A.empty (String.make pad ' ')
             ; I.string A.(fg green) label ]
       in
-      I.vcat [ I.hsnap ~align:`Left w line; rule ]
+      let second =
+        match t.replay with
+        | None -> rule
+        | Some history ->
+          I.hsnap ~align:`Left w
+            (I.string A.(fg lightblack) (sanitize_text (" " ^ Par_code_history.label history)))
+      in
+      I.vcat [ I.hsnap ~align:`Left w line; second ]
   in
   let composer =
     if composer_h = 0 then I.empty
@@ -3390,13 +3467,21 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
      | (`Escape | `Enter), _ -> answer_modal t None
      | `ASCII 'n', _ -> answer_modal t None
      | (`Arrow `Up | `ASCII 'k'), _ ->
-       modal.m_cursor <- max 0 (modal.m_cursor - 1)
+       if modal.m_cursor > 0 then begin
+         modal.m_cursor <- modal.m_cursor - 1;
+         modal.m_scroll <- 0
+       end
      | (`Arrow `Down | `ASCII 'j'), _ ->
-       modal.m_cursor <- min last (modal.m_cursor + 1)
-     | `Page `Up, _ ->
-       modal.m_cursor <- max 0 (modal.m_cursor - 10)
-     | `Page `Down, _ ->
-       modal.m_cursor <- min last (modal.m_cursor + 10)
+       if modal.m_cursor < last then begin
+         modal.m_cursor <- modal.m_cursor + 1;
+         modal.m_scroll <- 0
+       end
+     | `Page (`Up | `Down as dir), _ ->
+       let step = max 1 (modal.m_visible - 1) in
+       modal.m_scroll <- scroll_offset
+         ~scroll:(modal.m_scroll + (if dir = `Up then -step else step))
+         ~total:modal.m_total ~visible:modal.m_visible
+     | _ when modal.m_visible = 0 -> ()
      | (`ASCII ' ' | `ASCII '\t'), _ ->
        if Array.length modal.m_selected > 0 then begin
          let i = modal.m_cursor in
@@ -3411,7 +3496,6 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
          answer_modal t (Some "y")
        end
      | (`ASCII 's' | `ASCII 'S'), _ ->
-       Array.fill modal.m_selected 0 (Array.length modal.m_selected) true;
        answer_modal t (Some "s")
      | _ -> ())
   | Some modal, _ ->
@@ -3628,6 +3712,7 @@ let handle_key (t : t) ~(page : int) ((k, mods) : Notty.Unescape.key) =
        | None -> history_move t (-1))
     | `Home when ctrl ->
       (* v0.18.9: jump the transcript, not the line, with Ctrl-Home. *)
+      Option.iter (fun history -> ignore (prepend_history ~all:true t history)) t.replay;
       (match t.view with
        | Some (_, _, height) ->
          t.scroll <- max 0 (line_count t - height)
@@ -3723,7 +3808,7 @@ let frame_sig (t : t) : string =
   Printf.sprintf "%dx%d|%d|%d|%d|%d|%s|%d|%d|%s|%s|%s|%b|%s|%b|%b|%s|%b|%d|%b|%d|%d"
     w h t.t_used (String.length t.partial) t.scroll
     (List.length t.tool_block) t.status t.menu_index (List.length t.menu)
-    t.activity t.header t.composer_label (t.picker <> None)
+    t.activity t.header (t.composer_label ^ Par_code_permission_menu.status_prefix ()) (t.picker <> None)
     (Option.value (toast_message t) ~default:"")
     (t.modal <> None) t.editing sel t.select_mode
     (List.length t.queued) t.turn_active (String.length t.input) t.cursor
@@ -4306,13 +4391,13 @@ let run (t : t) ~(tick : t -> unit) : unit =
 
 (* Read one line through the frame. Returns [None] when the screen is closing. *)
 (** A scrollable list picker: [Some item] on Enter, [None] on Esc. *)
-let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int)
+let pick ?(notes = []) (t : t) ~(title : string) ~(items : string list) ~(initial : int)
     ?(allow_custom = false) () :
     string option =
   if items = [] && not allow_custom then None
   else begin
     let p =
-      { p_title = title;
+      { p_title = title; p_notes = notes;
         p_items = items;
         p_query = "";
         p_index = max 0 (min initial (List.length items - 1));
@@ -4321,6 +4406,8 @@ let pick (t : t) ~(title : string) ~(items : string list) ~(initial : int)
         p_allow_custom = allow_custom }
     in
     t.picker <- Some p;
+    (* A picker may replace another picker without a frame in between. *)
+    t.last_sig <- "";
     let rec loop () =
       if not t.running then None
       else
@@ -4400,6 +4487,8 @@ let read_line ?(secret = false) ?(cancel_on_escape = false)
       t.cancel_on_escape <- false;
       t.line_cancelled <- false) loop
 
+let is_running (t : t) = t.running
+
 let stop (t : t) = t.running <- false
 
 (* In-frame modal. Returns the chosen key, or None on Esc. *)
@@ -4435,9 +4524,33 @@ and ask_styled (t : t) ~(title : string)
   in
   loop ()
 
+let permission_pick t ~title ~notes ~items ~initial =
+  pick ~notes t ~title ~items ~initial ()
+
+let permissions t =
+  Par_code_permission_menu.show ~pick:(permission_pick t) ~ask:(ask t)
+
+let future_edits t =
+  let module Policy = Par_code_review_policy in
+  let files = Policy.protected () in
+  let mode = Par_code_permission_menu.describe (Policy.effective ()) in
+  let options = ["y", "allow future edits this session"; "r", "ask for each edit"]
+    @ (if files = [] then [] else ["p", "manage protected files"])
+    @ ["n", "back"] in
+  match ask t ~title:"Future edits · current request stays pending"
+          ~body:[ "Current setting: " ^ mode;
+                  Printf.sprintf "Protected files (%d) and mandatory rules still require review."
+                    (List.length files) ] ~options with
+  | Some "y" -> Policy.set_permission Allow
+  | Some "r" -> Policy.set_permission Ask
+  | Some "p" ->
+    Par_code_permission_menu.manage ~pick:(permission_pick t) ~ask:(ask t) files
+  | _ -> ()
+
 let ask_multi_select (t : t) ~(title : string)
     ~(items : (string * (string * Par_code_ui.style) list) list)
     : (bool list * string) option =
+  if items = [] then None else
   let selected = Array.make (List.length items) true in
   let modal =
     { title; body = []; options = [];
@@ -4451,6 +4564,12 @@ let ask_multi_select (t : t) ~(title : string)
     if not t.running then None
     else
       match t.modal_answer with
+      | Some "s" ->
+        future_edits t;
+        t.modal_answer <- None;
+        t.modal_option_rows <- [];
+        t.modal <- Some modal;
+        loop ()
       | Some action ->
         t.modal_answer <- None;
         t.modal <- None;

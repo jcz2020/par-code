@@ -203,6 +203,22 @@ let test_merge_rejects_non_extension () =
   Alcotest.(check int) "archive kept unchanged" 3
     (List.length merged.messages)
 
+let test_interrupted_compaction () =
+  let full = conv (List.init 16 (fun i ->
+    if i mod 2 = 0 then user_msg () else assistant_msg ())) in
+  let brief = Par_code_context.compact full ~budget_tokens:1 ~summary () in
+  let returned = conv (brief.messages @ [user_msg (); assistant_msg ()]) in
+  let merge = Result.get_ok (Par_code_context.recovery_merge
+      ~load:(fun () -> Ok (Some full)) returned) in
+  let archived = merge returned in
+  Alcotest.(check int) "full history, summary and two new messages" 19
+    (List.length archived.messages);
+  Alcotest.(check bool) "cannot replace missing archive" true
+    (Result.is_error (Par_code_context.recovery_merge ~load:(fun () -> Ok None) returned));
+  let merge = Result.get_ok (Par_code_context.recovery_merge
+      ~load:(fun () -> Alcotest.fail "unnecessary load") full) in
+  Alcotest.(check bool) "ordinary history stays intact" true (merge full == full)
+
 let () =
   Alcotest.run "par_code_context"
     [ "compact_orphans", [
@@ -218,6 +234,8 @@ let () =
           `Quick test_in_tail_pairs_preserved;
       ];
       "merge_history", [
+        Alcotest.test_case "interrupted compact input"
+          `Quick test_interrupted_compaction;
         Alcotest.test_case "summary appended"
           `Quick test_with_summary_appends_one_message;
         Alcotest.test_case "full history kept"

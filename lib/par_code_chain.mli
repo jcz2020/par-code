@@ -47,7 +47,7 @@ val run_goal_evaluation :
   tool_count_before:int ->
   skip_ladder:bool ->
   ?goal_verify_timeout:float ->
-  ?goal_verify_approved:bool ref ->
+  ?on_verify:(string -> Par_code_goal_verify.outcome -> unit) ->
   ?is_cancelled:(unit -> bool) ->
   unit ->
   unit

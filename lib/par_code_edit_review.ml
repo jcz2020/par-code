@@ -1,5 +1,6 @@
 type item = {
   label : string;
+  paths : string list;
   lines : (string * Par_code_ui.style) list;
 }
 
@@ -10,6 +11,7 @@ type decision = {
 
 type t = {
   title : string;
+  routine : bool;
   items : item list;
   decide : bool list -> decision option;
 }
@@ -21,6 +23,11 @@ let take_error () =
   let e = !decide_error in
   decide_error := None;
   e
+
+let suspend_rejections () =
+  let previous = !rejected_queue in
+  rejected_queue := [];
+  fun () -> rejected_queue := previous
 
 let record_rejected labels =
   if labels <> [] then rejected_queue := !rejected_queue @ [ labels ]
@@ -237,6 +244,7 @@ let build_edit ~cwd ?workspace ~input edits_json =
       | Some p when String.trim p <> "" -> p
       | _ -> "(unknown path)"
     in
+    let paths = Option.to_list (string_field input "path") in
     let labels =
       List.mapi
         (fun i (_, old_, _) ->
@@ -252,7 +260,7 @@ let build_edit ~cwd ?workspace ~input edits_json =
            let lines =
              Par_code_edit_preview.unified_body ~old_text:current ~new_text:next
            in
-           previews next ({ label; lines } :: acc) label_rest parsed_rest
+           previews next ({ label; paths; lines } :: acc) label_rest parsed_rest
          | Error missing ->
            let lines =
              [ (Printf.sprintf
@@ -260,7 +268,7 @@ let build_edit ~cwd ?workspace ~input edits_json =
                   (first_line missing),
                 Par_code_edit_preview.diff_style ("-" ^ first_line missing)) ]
            in
-           previews current ({ label; lines } :: acc) label_rest parsed_rest)
+           previews current ({ label; paths; lines } :: acc) label_rest parsed_rest)
       | _ -> List.rev acc
     in
     let old_text =
@@ -305,18 +313,34 @@ let build_edit ~cwd ?workspace ~input edits_json =
            in
            Some { input = modified; rejected })
     in
-    Some { title = "Review edits"; items; decide }
+    Some { title = "Review edits"; routine = true; items; decide }
+
+let patch_paths (fp : Par.Apply_patch.file_patch) =
+  [fp.old_path; fp.new_path]
+  |> List.filter (fun p -> p <> "" && p <> "/dev/null")
+  |> List.sort_uniq String.compare
+
+(* A malformed AST cannot identify all targets reliably. In particular,
+   adjacent file headers can be consumed as body rows in a single hunk.
+   Check the SDK result only, never interpret or repair the patch here. *)
+let consistent_patch (fp : Par.Apply_patch.file_patch) =
+  patch_paths fp <> [] && List.for_all (fun (h : Par.Apply_patch.hunk) ->
+    let old_count, new_count = List.fold_left (fun (old, next) -> function
+      | Par.Apply_patch.Context _ -> old + 1, next + 1
+      | Removed _ -> old + 1, next
+      | Added _ -> old, next + 1) (0, 0) h.lines in
+    h.old_count = old_count && h.new_count = new_count) fp.hunks
 
 let build_patch_ast ~input patches =
   let item_specs = ref [] in
   List.iter
     (fun (fp : Par.Apply_patch.file_patch) ->
        let path =
-         if fp.new_path <> "" then fp.new_path else fp.old_path
+         if fp.new_path <> "" && fp.new_path <> "/dev/null" then fp.new_path else fp.old_path
        in
        if fp.is_new || fp.is_deleted || fp.hunks = [] then
          item_specs :=
-           (`File (path, fp.is_new, fp.is_deleted)) :: !item_specs
+           (`File (path, fp.is_new, fp.is_deleted, patch_paths fp)) :: !item_specs
        else
          List.iteri
            (fun i _h ->
@@ -328,24 +352,24 @@ let build_patch_ast ~input patches =
     List.map
       (fun spec ->
          match spec with
-         | `File (path, true, _) ->
-           { label = "create " ^ path;
+         | `File (path, true, _, paths) ->
+           { paths; label = "create " ^ path;
              lines =
                [ ("create " ^ path,
                   Par_code_edit_preview.diff_style ("+++ " ^ path)) ] }
-         | `File (path, _, true) ->
-           { label = "delete " ^ path;
+         | `File (path, _, true, paths) ->
+           { paths; label = "delete " ^ path;
              lines =
                [ ("delete " ^ path,
                   Par_code_edit_preview.diff_style ("--- " ^ path)) ] }
-         | `File (path, _, _) ->
-           { label = "patch " ^ path;
+         | `File (path, _, _, paths) ->
+           { paths; label = "patch " ^ path;
              lines =
                [ ("patch " ^ path,
                   Par_code_edit_preview.diff_style ("diff " ^ path)) ] }
          | `Hunk (path, (fp : Par.Apply_patch.file_patch), i) ->
            let h = List.nth fp.hunks i in
-           { label = Printf.sprintf "%s · hunk %d" path (i + 1);
+           { paths = patch_paths fp; label = Printf.sprintf "%s · hunk %d" path (i + 1);
              lines =
                (Printf.sprintf "%s · hunk %d" path (i + 1),
                 Par_code_edit_preview.diff_style
@@ -384,7 +408,10 @@ let build_patch_ast ~input patches =
         let patch = ast_string chosen_patches in
         Some { input = set_string_field input "patch" patch; rejected }
   in
-  Some { title = "Review patch"; items; decide }
+  let routine = List.for_all (fun (fp : Par.Apply_patch.file_patch) ->
+    not fp.is_deleted && fp.hunks <> [] && List.length (patch_paths fp) = 1)
+      patches in
+  Some { title = "Review patch"; routine; items; decide }
 
 let build_write ~cwd ?workspace ~input path content =
   let full =
@@ -398,13 +425,13 @@ let build_write ~cwd ?workspace ~input path content =
   match admitted with
   | Error e ->
     let item =
-      { label = "write " ^ path;
+      { paths = [path]; label = "write " ^ path;
         lines =
           [ (Printf.sprintf "Cannot preview this path safely: %s" e,
              Par_code_edit_preview.diff_style "") ] }
     in
     Some
-      { title = "Review write";
+      { title = "Review write"; routine = false;
         items = [ item ];
         decide =
           (function
@@ -415,9 +442,9 @@ let build_write ~cwd ?workspace ~input path content =
     let lines =
       Par_code_edit_preview.unified_body ~old_text:"" ~new_text:content
     in
-    let item = { label = "create " ^ path; lines } in
+    let item = { paths = [path]; label = "create " ^ path; lines } in
     Some
-      { title = "Review write";
+      { title = "Review write"; routine = true;
         items = [ item ];
         decide =
           (function
@@ -431,11 +458,11 @@ let build_write ~cwd ?workspace ~input path content =
       if hunks = [] then
         if old_text = content then
           let item =
-            { label = "no change to " ^ path;
+            { paths = [path]; label = "no change to " ^ path;
               lines = [ ("No content changes", Par_code_edit_preview.diff_style " ") ] }
           in
           Some
-            { title = "Review write";
+            { title = "Review write"; routine = false;
               items = [ item ];
               decide =
                 (function
@@ -443,7 +470,7 @@ let build_write ~cwd ?workspace ~input path content =
                   | _ -> None) }
         else
           let item =
-            { label = "trailing newline change in " ^ path;
+            { paths = [path]; label = "trailing newline change in " ^ path;
               lines =
                 [ ("Only the trailing newline changes:",
                    Par_code_edit_preview.diff_style "@@");
@@ -455,7 +482,7 @@ let build_write ~cwd ?workspace ~input path content =
                    Par_code_edit_preview.diff_style "+") ] }
           in
           Some
-            { title = "Review write";
+            { title = "Review write"; routine = false;
               items = [ item ];
               decide =
                 (function
@@ -465,7 +492,7 @@ let build_write ~cwd ?workspace ~input path content =
         let items =
           List.mapi
             (fun i hunk ->
-               { label = Printf.sprintf "%s · hunk %d" path (i + 1);
+               { paths = [path]; label = Printf.sprintf "%s · hunk %d" path (i + 1);
                  lines = List.map styled_line (String.split_on_char '\n' hunk) })
             hunks
         in
@@ -504,7 +531,7 @@ let build_write ~cwd ?workspace ~input path content =
                  { input = set_string_field input "content" content;
                    rejected })
         in
-        Some { title = "Review write"; items; decide }
+        Some { title = "Review write"; routine = false; items; decide }
 
 let prepare ~(cwd : string) ?workspace ~(tool : string)
     ~(input : Yojson.Safe.t) () : t option =
@@ -525,7 +552,8 @@ let prepare ~(cwd : string) ?workspace ~(tool : string)
      | None -> None
      | Some patch ->
        (match Par.Apply_patch.parse_diff patch with
-        | Ok patches when patches <> [] -> build_patch_ast ~input patches
+        | Ok patches when patches <> [] && List.for_all consistent_patch patches ->
+          build_patch_ast ~input patches
         | Ok _ | Error _ ->
           let proposal =
             Par_code_edit_preview.for_tool ~cwd ~tool ~input
@@ -533,12 +561,6 @@ let prepare ~(cwd : string) ?workspace ~(tool : string)
           (match proposal with
            | None -> None
            | Some p ->
-             let item = { label = "apply patch"; lines = p.body } in
-             Some
-               { title = p.title;
-                 items = [ item ];
-                 decide =
-                   (function
-                     | [ true ] -> Some { input; rejected = [] }
-                     | _ -> None) })))
+             let item = { paths = []; label = "Unverified patch"; lines = p.body } in
+             Some { title = p.title; routine = false; items = [item]; decide = (fun _ -> None) })))
   | _ -> None

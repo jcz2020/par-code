@@ -39,6 +39,17 @@ val short_id : string -> string
 val picker_items :
   now:float -> Par.Types.orphaned_invoke_info list -> string list
 
+val guidance :
+  width:int -> orphans:Par.Types.orphaned_invoke_info list ->
+  restore_available:bool -> string list
+
+val resolve :
+  prefix:string -> Par.Types.orphaned_invoke_info list ->
+  (Par.Types.orphaned_invoke_info, string) result
+
+val discard_details :
+  now:float -> Par.Types.orphaned_invoke_info list -> string list
+
 val discard_all :
   Par.Types.orphaned_invoke_info list ->
   forget:(string -> (unit, string) result) ->

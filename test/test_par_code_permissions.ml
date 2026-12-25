@@ -25,7 +25,7 @@ let test_parse_actions () =
   Alcotest.(check bool) "unknown action is dropped" true
     (parse {|{"tool":"bash","action":"maybe"}|} = None)
 
-let test_first_match_wins () =
+let test_specific_deny () =
   let rules =
     [ rule ~match_:"git push" "bash" Par_code_permissions.Deny;
       rule ~match_:"git" "bash" Par_code_permissions.Allow ]
@@ -98,11 +98,61 @@ let test_ask_hook_non_bash_blocks () =
   | Par.Hook.Block _ -> ()
   | _ -> Alcotest.fail "non-bash ask must fail closed"
 
+let test_mandatory_review () =
+  let decide rules = Par_code_permissions.decide ~rules (ctx "bash") in
+  let allow = rule "*" Allow and ask = rule "bash" Ask in
+  Alcotest.(check bool) "ask overrides allow" true (decide [allow; ask] = Some Ask);
+  Alcotest.(check bool) "deny overrides ask" true
+    (decide [allow; ask; rule "bash" Deny] = Some Deny)
+
+let test_switch () =
+  let module P = Par_code_review_policy in
+  let check label bash edit =
+    Alcotest.(check bool) label true (P.effective () = { P.bash; edit }) in
+  Fun.protect ~finally:P.clear (fun () ->
+    P.activate ~db_path:":memory:" ~scope:"local" ~sid:"A";
+    P.configure { Par_code_config.default with bash_approval = "auto_project" };
+    check "mixed" Project Ask;
+    P.set_permission Allow;
+    check "s edits only" Project Allow;
+    P.switch Ask;
+    check "revoke" Ask Ask;
+    P.switch Allow;
+    P.set_permission Ask;
+    check "edit downgrade" Allow Ask;
+    P.switch Project;
+    check "both" Project Project;
+    P.switch Default;
+    check "restored" Project Ask;
+    P.switch Allow;
+    let prior = P.snapshot () in
+    P.activate ~db_path:":memory:" ~scope:"local" ~sid:"B";
+    check "new session" Ask Ask;
+    P.restore prior;
+    check "cancelled session change" Allow Allow)
+
+let test_cancel () =
+  let module P = Par_code_review_policy in
+  let module Menu = Par_code_permission_menu in
+  Fun.protect ~finally:P.clear (fun () ->
+    P.activate ~db_path:":memory:" ~scope:"local" ~sid:"A";
+    P.switch Project;
+    let ask ~title:_ ~body:_ ~options:_ = None in
+    let show choose =
+      Menu.show ~pick:(fun ~title:_ ~notes:_ ~items ~initial:_ -> choose items) ~ask;
+      Alcotest.(check bool) "unchanged" true (P.overrides () = { P.bash = Project; edit = Project })
+    in
+    show (fun _ -> None);
+    show (fun items -> List.nth_opt items 2))
+
 let () =
   Alcotest.run "par_code_permissions"
     [ "rules", [
+        Alcotest.test_case "mandatory review" `Quick test_mandatory_review;
+        Alcotest.test_case "temporary modes" `Quick test_switch;
+        Alcotest.test_case "cancel and decline" `Quick test_cancel;
         Alcotest.test_case "parse actions" `Quick test_parse_actions;
-        Alcotest.test_case "first match wins" `Quick test_first_match_wins;
+        Alcotest.test_case "specific deny" `Quick test_specific_deny;
         Alcotest.test_case "deny overrides allow" `Quick test_deny_overrides_allow;
         Alcotest.test_case "case insensitive" `Quick test_case_insensitive_substring;
         Alcotest.test_case "subject per tool" `Quick test_subject_per_tool;

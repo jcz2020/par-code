@@ -214,11 +214,101 @@ let test_undo_file_rejects_non_directory_component () =
        | Error _ -> ()
        | Ok _ -> Alcotest.fail "non-directory component must be rejected"))
 
+let get = function Ok value -> value | Error msg -> Alcotest.fail msg
+
+let test_undo_links () =
+  let open Par_code_snapshot in
+  with_workspace (fun outside ->
+    let target = Filename.concat outside "target" in
+    write_file target "untouched";
+    with_workspace (fun root ->
+      let file = Filename.concat root in
+      Unix.symlink "original" (file "changed");
+      write_file (file "regular") "before";
+      ignore (get (capture ~root ~reason:"before links"));
+      Unix.unlink (file "changed");
+      Unix.symlink target (file "changed");
+      Unix.symlink "missing" (file "added");
+      Unix.unlink (file "regular");
+      Unix.symlink target (file "regular");
+      ignore (get (undo ~root ~index:0));
+      Alcotest.(check string) "restore previous link" "original" (Unix.readlink (file "changed"));
+      Alcotest.(check string) "replace link with file" "before" (read_file (file "regular"));
+      Alcotest.(check bool) "remove dangling link" false (Array.mem "added" (Sys.readdir root));
+      ignore (get (undo ~root ~index:0));
+      Alcotest.(check string) "restore added link" "missing" (Unix.readlink (file "added"));
+      Alcotest.(check string) "restore replaced link" target (Unix.readlink (file "regular"));
+      Alcotest.(check string) "external target unchanged" "untouched" (read_file target)))
+
+let test_undo_link_parent () =
+  let open Par_code_snapshot in
+  with_workspace (fun outside ->
+    let target = Filename.concat outside "child" in
+    write_file target "untouched";
+    with_workspace (fun root ->
+      let dir = Filename.concat root "dir" in
+      Unix.mkdir dir 0o700;
+      let path = Filename.concat dir "child" in
+      write_file path "before";
+      ignore (get (capture ~root ~reason:"before"));
+      Unix.unlink path;
+      Unix.rmdir dir;
+      Unix.symlink outside dir;
+      Alcotest.(check bool) "linked parent refused" true (Result.is_error (undo ~root ~index:0));
+      Alcotest.(check string) "link retained" outside (Unix.readlink dir);
+      Alcotest.(check string) "child unchanged" "untouched" (read_file target)))
+
+let test_stale_preview () =
+  let open Par_code_snapshot in
+  with_workspace (fun root ->
+    let path = Filename.concat root "local.txt" in
+    write_file path "uncommitted";
+    let sha = get (capture ~root ~reason:"before") in
+    write_file path "changed";
+    let plan = get (preview ~root ~index:0) in
+    Alcotest.(check string) "preview does not commit" sha (get (head ~root));
+    write_file path "changed while deciding";
+    Alcotest.(check bool) "must confirm again" true (Result.is_error (apply plan));
+    Alcotest.(check string) "latest edit kept" "changed while deciding" (read_file path))
+
+let test_protection_failure () =
+  let open Par_code_snapshot in
+  with_workspace (fun root ->
+    let path = Filename.concat root "important.txt" in
+    write_file path "original";
+    ignore (get (capture ~root ~reason:"before"));
+    write_file path "manual";
+    let plan = get (preview ~root ~index:0) in
+    write_file (Filename.concat (git_dir root) "index.lock") "held";
+    (match apply plan with
+     | Error msg when String.starts_with ~prefix:"Protection snapshot failed" msg -> ()
+     | _ -> Alcotest.fail "expected protection failure");
+    Alcotest.(check string) "manual edit intact" "manual" (read_file path))
+
+let test_empty_workspace () =
+  let open Par_code_snapshot in
+  with_workspace (fun root ->
+    ignore (get (capture ~root ~reason:"empty"));
+    let file = Filename.concat root "新增.txt" in
+    write_file file "new";
+    let plan = get (preview ~root ~index:0) in
+    Alcotest.(check bool) "new file marked for removal" true
+      (plan.changes = [Remove, "新增.txt"]);
+    ignore (get (apply plan));
+    Alcotest.(check bool) "removed" false (Sys.file_exists file);
+    ignore (get (undo ~root ~index:0));
+    Alcotest.(check string) "protected" "new" (read_file file))
+
 let () =
   Alcotest.run "par_code_snapshot"
     [ "snapshots", [
+        Alcotest.test_case "preview expires" `Quick test_stale_preview;
+        Alcotest.test_case "protection failure" `Quick test_protection_failure;
+        Alcotest.test_case "initially empty" `Quick test_empty_workspace;
         Alcotest.test_case "capture and restore" `Quick test_capture_and_restore;
         Alcotest.test_case "undo is reversible" `Quick test_undo_is_reversible;
+        Alcotest.test_case "undo leaf links twice" `Quick test_undo_links;
+        Alcotest.test_case "undo refuses linked parent" `Quick test_undo_link_parent;
         Alcotest.test_case "no change, no snapshot" `Quick test_no_changes_is_empty;
         Alcotest.test_case "ignored paths survive" `Quick test_ignored_paths_survive;
         Alcotest.test_case "whole home guard" `Quick test_whole_home_guard;

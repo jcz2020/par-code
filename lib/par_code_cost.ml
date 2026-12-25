@@ -82,8 +82,8 @@ let current_snapshot ~session_id =
 let add_delta t ~session_id ~requests ~responses ~prompt ~completion ~total =
   if requests = 0 && responses = 0 then ()
   else
-    Mutex.protect t.mutex (fun () ->
-        try
+    try
+      Mutex.protect t.mutex (fun () ->
           let stmt =
             Sqlite3.prepare t.db
               "INSERT INTO par_code_session_cost \
@@ -98,16 +98,22 @@ let add_delta t ~session_id ~requests ~responses ~prompt ~completion ~total =
                  total_tokens = total_tokens + excluded.total_tokens, \
                  updated_at = excluded.updated_at"
           in
-          ignore (Sqlite3.bind_text stmt 1 session_id);
-          ignore (Sqlite3.bind_int stmt 2 requests);
-          ignore (Sqlite3.bind_int stmt 3 responses);
-          ignore (Sqlite3.bind_int stmt 4 prompt);
-          ignore (Sqlite3.bind_int stmt 5 completion);
-          ignore (Sqlite3.bind_int stmt 6 total);
-          ignore (Sqlite3.bind_double stmt 7 (Unix.gettimeofday ()));
-          ignore (Sqlite3.step stmt);
-          ignore (Sqlite3.finalize stmt)
-        with _ -> ())
+          Fun.protect
+            ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+            (fun () ->
+               let open Sqlite3.Data in
+               Sqlite3.Rc.check
+                 (Sqlite3.bind_values stmt
+                    [ TEXT session_id; INT (Int64.of_int requests);
+                      INT (Int64.of_int responses); INT (Int64.of_int prompt);
+                      INT (Int64.of_int completion); INT (Int64.of_int total);
+                      FLOAT (Unix.gettimeofday ()) ]);
+               if Sqlite3.step stmt <> Sqlite3.Rc.DONE then
+                 failwith (Sqlite3.errmsg t.db)))
+    with ex ->
+      (try Par_code_ui.notify_warning
+         ("Usage counters not saved: " ^ Printexc.to_string ex)
+       with _ -> ())
 
 let record t ~session_id (event : Types.event) =
   let session_id = if String.trim session_id = "" then "_unassigned" else session_id in

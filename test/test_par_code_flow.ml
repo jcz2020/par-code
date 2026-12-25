@@ -97,6 +97,11 @@ let test_parse_command () =
   Alcotest.(check bool) "approve named role" true
     (parse_command "approve run-1 reviewer"
      = Approve { id = "run-1"; approver = "reviewer" });
+  List.iter (fun role ->
+    Alcotest.(check bool) "exact multi-word role" true
+      (parse_command ("  approve   run-1   " ^ role ^ "  ")
+       = Approve { id = "run-1"; approver = role }))
+    ["release manager"; "release  manager"; "项目 管理员"];
   Alcotest.(check bool) "resume" true
     (parse_command "resume run-1" = Resume "run-1");
   Alcotest.(check bool) "malformed is usage" true

@@ -2,7 +2,7 @@
 
    A rule matches a tool call by tool name and, optionally, by a substring of
    its most telling argument (the command for `bash`, the path for file tools).
-   The first matching rule wins, so the file is read top to bottom:
+   A denial wins, followed by mandatory review, then allow:
 
      { "rules": [
          { "tool": "bash", "match": "git push", "action": "deny" },
@@ -10,10 +10,7 @@
          { "tool": "write", "match": ".env",    "action": "ask"  },
          { "tool": "read",  "action": "allow" } ] }
 
-   Rules live in the project (`.par/permissions.json`) and are shadowed by the
-   user file (`~/.par/permissions.json`)? No — both are read, project first,
-   because a repository is allowed to tighten but the operator's file decides
-   for machine-wide patterns. See [load] for the exact order. *)
+   Both user and project rules apply. *)
 
 open Par
 
@@ -74,9 +71,6 @@ let load_file path : rule list =
     | _ -> []
   with _ -> []
 
-(* User rules and project rules both apply; a deny anywhere wins, then the
-   first matching rule decides. This prevents a broad user allow from
-   shadowing a project deny. *)
 let load () : rule list =
   load_file (permissions_path ()) @ load_file (project_permissions_path ())
 
@@ -113,7 +107,7 @@ let subject (ctx : Hook.tool_call_context) =
   | _ -> Yojson.Safe.to_string ctx.input
 
 let matches_rule (ctx : Hook.tool_call_context) subject (r : rule) =
-  r.tool = "*" || r.tool = ctx.tool_name
+  (r.tool = "*" || r.tool = ctx.tool_name)
   &&
   match r.match_ with
   | None -> true
@@ -130,7 +124,8 @@ let decide ~(rules : rule list) (ctx : Hook.tool_call_context) : action option =
   let matching = List.filter (matches_rule ctx subject) rules in
   match List.find_opt (fun r -> r.action = Deny) matching with
   | Some _ -> Some Deny
-  | None -> (match matching with r :: _ -> Some r.action | [] -> None)
+  | None when List.exists (fun r -> r.action = Ask) matching -> Some Ask
+  | None -> if matching = [] then None else Some Allow
 
 let hook (rules : rule list) : Hook.tool_call_hook =
  fun ctx ->
@@ -155,3 +150,22 @@ let hook (rules : rule list) : Hook.tool_call_hook =
                interactive prompt; change the rule to allow or deny."
               ctx.tool_name }
   | None -> Hook.Allow
+
+(* This gate runs before any cached approval, including Goal verification.
+   A forced confirmation never persists an exception. *)
+let command_gate ~rules ~interactive ~allow_noninteractive_edits ~may_write
+    ~protected ~strict cmd =
+  let action = decide ~rules
+      { Hook.tool_name = "bash"; tool_call_id = "";
+        input = `Assoc ["command", `String cmd]; has_ui = interactive } in
+  if action = Some Deny then `Deny
+  else if may_write && not interactive && not allow_noninteractive_edits then `No_write
+  else if strict || action = Some Ask || (protected && may_write) then
+    if interactive then `Ask_once else `Deny
+  else if action = Some Allow then `Allow
+  else `Policy
+
+let strict () =
+  match Sys.getenv_opt "PAR_APPROVAL_STRICT" with
+  | Some ("1" | "true") -> true
+  | _ -> false

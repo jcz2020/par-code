@@ -60,28 +60,7 @@ let parse_embedding_headers_input input =
   let s = String.trim input in
   if s = "" then Ok None
   else if String.lowercase_ascii s = "none" then Ok (Some [])
-  else
-    match
-      (try Ok (Yojson.Safe.from_string s)
-       with Yojson.Json_error msg -> Error msg)
-    with
-    | Ok (`Assoc fields) ->
-      let rec parse acc = function
-        | [] -> Ok (List.rev acc)
-        | (name, `String value) :: rest when String.trim name <> "" ->
-          parse ((String.trim name, value) :: acc) rest
-        | _ ->
-          Error "expected a JSON object mapping header names to string values"
-      in
-      (match parse [] fields with
-       | Ok headers ->
-         (match Par_code_config.validate_header_pairs headers with
-          | Ok () -> Ok (Some headers)
-          | Error msg -> Error msg)
-       | Error msg -> Error msg)
-    | Ok _ ->
-      Error "expected a JSON object mapping header names to string values"
-    | Error msg -> Error ("invalid JSON (" ^ msg ^ ")")
+  else Result.map Option.some (Par_code_config.parse_embedding_headers s)
 
 let show_profiles ui (cfg : Par_code_config.config) =
   let profiles = Par_code_config.profiles cfg in

@@ -62,3 +62,15 @@ val undo_file :
 val restore : root:string -> sha:string -> (unit, string) result
 (** Low-level restore, exposed for tests. Removes files added after [sha] and
     leaves ignored paths (`.par/`, `_build/`, …) alone. *)
+
+type change = Overwrite | Restore | Remove
+type preview = private {
+  root : string;
+  target : entry;
+  baseline : string;
+  tree : string;
+  changes : (change * string) list;
+}
+val preview : root:string -> index:int -> (preview, string) result
+val select_file : preview -> string -> (preview, string) result
+val apply : preview -> (string, string) result

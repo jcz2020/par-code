@@ -259,3 +259,26 @@ let merge_after_compaction ~(strict : bool) ~(full : conversation)
   else
     let delta = drop kept returned.messages in
     { returned with messages = full.messages @ delta }
+
+(* An interrupted invocation can contain just the compact model input.
+   Rebuild that prefix against the archive before consuming the checkpoint.
+   Keep the original archive out of the model request. *)
+let recovery_merge ~(load : unit -> (conversation option, string) result)
+    (checkpoint : conversation) : (conversation -> conversation, string) result =
+  let marker = "[Session context summary]\n" in
+  match checkpoint.messages with
+  | _ :: { role = System; content_blocks = [Text_block { text; _ }]; _ } :: _
+    when String.starts_with ~prefix:marker text ->
+    let summary = String.sub text (String.length marker)
+        (String.length text - String.length marker) in
+    (match load () with
+     | Error msg -> Error msg
+     | Ok None -> Error "Cannot find the full history for this compacted run."
+     | Ok (Some saved) ->
+       let compacted = compact saved ~budget_tokens:0 ~summary () in
+       if not (list_prefix_shape compacted.messages checkpoint.messages) then
+         Error "Saved history no longer matches this checkpoint. Recovery paused."
+       else
+         let full = with_summary saved ~summary in
+         Ok (fun returned -> merge_after_compaction ~strict:true ~full ~compacted ~returned))
+  | _ -> Ok Fun.id

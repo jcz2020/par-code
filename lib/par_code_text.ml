@@ -162,8 +162,7 @@ let validate_header_pairs pairs =
       match acc with
       | Error _ -> acc
       | Ok () ->
-        let name = String.trim name in
-        if name = "" then Error "header name must not be empty"
+        if String.trim name = "" then Error "header name must not be empty"
         else if header_has_control_char name then
           Error
             (Printf.sprintf "header name %S must not contain control characters"
@@ -180,9 +179,7 @@ let validate_header_pairs pairs =
 let safe_header_pairs pairs =
   List.filter_map
     (fun (name, value) ->
-      let name = String.trim name in
-      if name = "" || header_has_control_char name
-         || header_has_control_char value
-      then None
-      else Some (name, value))
+      match validate_header_pairs [name, value] with
+      | Error _ -> None
+      | Ok () -> Some (String.trim name, value))
     pairs

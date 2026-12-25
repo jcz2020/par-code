@@ -179,8 +179,34 @@ PY
   tmux_send "/flow resume $id2"
   tmux_wait_for "\[flow\] $id2 is suspended \(waiting for approval\); use /flow approve $id2" 8
   tmux_assert_not_contains 'resumed \(still suspended\)'
+  # A role is not a run id. A second request must not borrow the first id.
+  tmux_send '/flow run approve'
+  tmux_wait_for 'one of several workflows' 8
+  local id3
+  id3="$(latest_run_id)"
+  [ -n "$id3" ] && [ "$id2" != "$id3" ] || fail 'missing concurrent flow'
+  [ "$(tmux_capture | grep -c "approval requested for $id2")" = 1 ] ||
+    fail 'approval attached to the wrong workflow'
+  tmux_send "/flow cancel $id3"
+  tmux_wait_for "\[flow\] $id3 cancelled" 8
   tmux_send "/flow cancel $id2"
   tmux_wait_for "\[flow\] $id2 cancelled" 8
+  tmux_kill
+
+  # Exact role matching includes the spaces inside the role name.
+  sed -e 's/"user"/"release manager"/' -e 's/"approve"/"release"/' \
+    .par/flows/approve.json > .par/flows/release.json
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/flow run release'
+  tmux_wait_for 'suspended \(waiting for approval\)'
+  id="$(latest_run_id)"
+  [ -n "$id" ] || fail 'missing multi-word role run'
+  tmux_send "/flow approve $id release"
+  tmux_wait_for "approver 'release' not allowed"
+  tmux_send "/flow approve $id release manager"
+  tmux_wait_for "approving $id as release manager"
+  tmux_wait_for "\[flow\] approved $id: completed \(success" 12
   tmux_kill
 }
 

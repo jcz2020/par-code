@@ -1107,6 +1107,20 @@ let header_has_control_char = Par_code_text.header_has_control_char
 let validate_header_pairs = Par_code_text.validate_header_pairs
 let safe_header_pairs = Par_code_text.safe_header_pairs
 
+let parse_embedding_headers s =
+  let rec parse acc = function
+    | [] -> Ok (List.rev acc)
+    | (name, `String value) :: rest ->
+      (match validate_header_pairs [name, value] with
+       | Error _ as error -> error
+       | Ok () -> parse ((String.trim name, value) :: acc) rest)
+    | _ -> Error "expected a JSON object mapping header names to string values"
+  in
+  match Yojson.Safe.from_string s with
+  | `Assoc fields -> parse [] fields
+  | _ -> Error "expected a JSON object mapping header names to string values"
+  | exception Yojson.Json_error msg -> Error ("invalid JSON (" ^ msg ^ ")")
+
 (** Hide URL userinfo so a credential embedded in a base URL never reaches
     `config show`. *)
 let mask_url url =
@@ -1190,34 +1204,10 @@ let update_field ~field ~value =
       let v = String.trim value in
       if is_clear v then { cfg with embedding_headers = [] }
       else
-        (match (try Ok (Yojson.Safe.from_string v) with
-                | Yojson.Json_error msg -> Error msg) with
-         | Ok (`Assoc fields) ->
-           let rec parse acc = function
-             | [] -> Ok (List.rev acc)
-             | (name, `String value) :: rest when String.trim name <> "" ->
-               parse ((String.trim name, value) :: acc) rest
-             | _ ->
-               Error "expected a JSON object mapping header names to string values"
-           in
-           (match parse [] fields with
-            | Ok embedding_headers ->
-              (match validate_header_pairs embedding_headers with
-               | Ok () -> { cfg with embedding_headers }
-               | Error msg ->
-                 Printf.eprintf
-                   "Invalid value for embedding_headers: %s\n" msg;
-                 exit 1)
-            | Error msg ->
-              Printf.eprintf "Invalid value for embedding_headers: %s\n" msg;
-              exit 1)
-         | Ok _ ->
-           Printf.eprintf
-             "Invalid value for embedding_headers: expected a JSON object\n";
-           exit 1
+        (match parse_embedding_headers v with
+         | Ok embedding_headers -> { cfg with embedding_headers }
          | Error msg ->
-           Printf.eprintf
-             "Invalid value for embedding_headers: invalid JSON (%s)\n" msg;
+           Printf.eprintf "Invalid value for embedding_headers: %s\n" msg;
            exit 1)
     (* ── Required float ── *)
     | "temperature" ->

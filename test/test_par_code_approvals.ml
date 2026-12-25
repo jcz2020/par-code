@@ -281,6 +281,38 @@ let test_screen_auto_project () =
   Alcotest.(check bool) "auto_project without git asks" false
     (is_allow (screen ~mode:`Auto_project ~has_git_root:false [ "pwd" ]))
 
+let test_routine_commands () =
+  List.iter (fun argv ->
+    Alcotest.(check bool) (String.concat " " argv) false
+      (is_allow (screen ~mode:`Auto_project argv)))
+    [["make"; "deploy"]; ["make"; "test"; "clean"]; ["npm"; "publish"];
+     ["git"; "push"]; ["touch"; "local"]; ["dune"; "clean"];
+     ["dune"; "build"; "--root"; "../other"]; ["unknown"]; ["rm"; "a"]];
+  List.iter (fun argv ->
+    Alcotest.(check bool) (String.concat " " argv) true
+      (is_allow (screen ~mode:`Auto_project argv)))
+    [["make"; "test"]; ["dune"; "runtest"]; ["cargo"; "check"]]
+
+let test_verify_shell () =
+  let verify = Par_code_command_review.verification_argv in
+  Alcotest.(check (list string)) "test" ["make"; "test"] (verify "make test");
+  List.iter (fun cmd ->
+    Alcotest.(check (list string)) cmd [] (verify cmd))
+    ["make test && echo yes"; "make test\nmake clean"; "make test >log";
+     "make test # foo"; "make test;"; "make $target"; "ls"]
+
+let test_ordinary_targets () =
+  with_temp_dir (fun root ->
+    let ws = Result.get_ok (Par.Workspace.of_dir root) in
+    let safe = Par_code_approvals.ordinary_target ws in
+    let file = Filename.concat root ".env" in
+    Out_channel.with_open_text file (fun oc -> output_string oc "test");
+    Unix.symlink file (Filename.concat root "alias");
+    Alcotest.(check bool) "new project file" true (safe "./file.ml");
+    List.iter (fun name -> Alcotest.(check bool) name false (safe name))
+      [""; "../other"; ".env"; ".env.staging"; ".par/permissions.json";
+       ".git/config"; "secrets.key"; "alias"; "/etc/hosts"])
+
 let test_screen_force_ask () =
   Alcotest.(check bool) "force_ask overrides in-project" false
     (is_allow (screen ~force_ask:true [ "pwd" ]));
@@ -359,6 +391,9 @@ let () =
     "screen", [
       test_case "allows in project"  `Quick test_screen_allows_in_project;
       test_case "asks for unsafe"    `Quick test_screen_asks_for_unsafe_commands;
+      test_case "routine commands" `Quick test_routine_commands;
+      test_case "verification shell" `Quick test_verify_shell;
+      test_case "ordinary targets" `Quick test_ordinary_targets;
       test_case "auto_project"       `Quick test_screen_auto_project;
       test_case "always"             `Quick test_screen_always;
       test_case "force_ask"          `Quick test_screen_force_ask;

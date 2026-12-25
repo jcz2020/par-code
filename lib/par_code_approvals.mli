@@ -38,6 +38,12 @@ type class_ =
     their path is inside the workspace. *)
 val classify : Par.Workspace.workspace -> argv:string list -> class_
 
+val ordinary_target : Par.Workspace.workspace -> string -> bool
+(** Admitted, non-sensitive project file suitable for routine editing. *)
+
+val routine_build : string list -> bool
+(** Complete argument vectors for conventional project builds and tests. *)
+
 (** {1 Bash approval policy} *)
 
 (** [Allow] runs the command; [Ask reason] must reach a human (the reason is
@@ -51,8 +57,8 @@ type command_verdict =
     ask (the `PAR_APPROVAL_STRICT=1` safety fallback). Persisted patterns are
     exact command strings; patterns ending in [*] are legacy wildcards and are
     ignored. [Always] allows everything, [Ask] auto-allows only inspection
-    commands whose paths are in the project, and [Auto_project] classifies
-    every command. [env/printenv], shell interpreters with [-c],
+    commands whose paths are in the project, and [Auto_project] adds known builds
+    and tests. [env/printenv], shell interpreters with [-c],
     [find -exec/-delete], [git] options that read/write outside or push, and
     unresolved shell expansions always ask. *)
 val screen_command :

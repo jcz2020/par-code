@@ -288,15 +288,48 @@ PY
     --content "auth module has a race condition" >/dev/null 2>&1 \
     || fail "seeding memory failed"
   cat "$log" | assert_not_contains 'auth module has a race condition'
+  local out rc=0
+  out="$(PAR_EMBEDDING_AUTO_DETECT=0 par_cli memory reindex 2>&1)" || fail "history-only reindex failed: $out"
+  printf '%s\n' "$out" | assert_contains 'auto-detection disabled'
   # An explicit reindex embeds the stored memories through the endpoint.
-  local out
-  out="$(par_cli memory reindex 2>&1)" || fail "par memory reindex failed: $out"
+  out="$(par_cli memory reindex 2>&1)" || rc=$?
+  if [ "$rc" = 1 ] && ! vec_extension_ready; then
+    printf '%s\n' "$out" | assert_contains 'sqlite-vec unavailable'
+    printf '%s\n' "$out" | assert_contains 'Memory vector rebuild failed'
+    par_cli ask "keyword fallback" >/dev/null 2>&1 || fail 'chat must remain available'
+    return
+  fi
+  [ "$rc" = 0 ] || fail "par memory reindex failed: $out"
   printf '%s\n' "$out" | assert_contains 'Memory vector index'
   cat "$log" | assert_contains '"path": "/v1/embeddings"'
   cat "$log" | assert_contains 'auth module has a race condition'
   if vec_extension_ready; then
     embedding_state | assert_contains 'reindex-embed 8'
   fi
+
+  # A complete index still needs an explicit refresh at a replacement endpoint.
+  mv "$HOME/.par/par.db" "$HOME/.par/custom.db"
+  start_mock replacement "MOCK_EMBED_DIM=8" "MOCK_EMBED_MODEL=reindex-embed"
+  python3 - "$HOME/.par/config.json" "$MOCK_PORT" "$HOME/.par/custom.db" <<'PY'
+import json, sys
+p, port, db = sys.argv[1:]
+c = json.load(open(p))
+c.update(db_uri=db, embedding_model="reindex-embed", embedding_dimension=8,
+         embedding_base_url="http://127.0.0.1:%s/v1" % port)
+open(p, "w").write(json.dumps(c))
+PY
+  out="$(par_cli memory reindex 2>&1)" || fail "refresh failed: $out"
+  [ "$(grep -c 'auth module has a race condition' "$MOCK_LOG")" = 1 ] || fail 'expected one full refresh'
+  par_cli memory search-history missing >/dev/null
+  [ ! -e "$HOME/.par/par.db" ] || fail 'opened a second database'
+
+  start_mock broken "MOCK_CHAT_ONLY=1"
+  par_cli config set embedding_base_url "http://127.0.0.1:$MOCK_PORT/v1" >/dev/null
+  out="$(par_cli memory reindex 2>&1)" || rc=$?
+  [ "$rc" = 1 ] || fail "expected failure exit code: $out"
+  printf '%s\n' "$out" | assert_contains 'Memory vector rebuild failed'
+  [ ! -e "$HOME/.par/par.db" ] || fail 'fallback created a second database'
+  par_cli ask "keyword fallback" >/dev/null 2>&1 || fail 'chat must remain available'
 }
 
 test_explicit_base_probe_credentials() {
@@ -460,14 +493,30 @@ test_remote_ollama_host_consent_boundary() {
   local remote_ip
   remote_ip="$(python3 - <<'PY'
 import socket
-s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+# A tunnel may own the default route. Prefer a local interface and verify
+# that a hostname address can actually host the test server here.
 try:
-    s.connect(("1.1.1.1", 80))
-    print(s.getsockname()[0])
-except Exception:
-    print("")
-finally:
-    s.close()
+    addresses = socket.gethostbyname_ex(socket.gethostname())[2]
+except OSError:
+    addresses = []
+for ip in addresses:
+    if ip.startswith("127.") or ip == "0.0.0.0":
+        continue
+    try:
+        with socket.socket() as probe:
+            probe.bind((ip, 0))
+    except OSError:
+        continue
+    print(ip)
+    break
+else:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        try:
+            route.connect(("1.1.1.1", 80))
+            print(route.getsockname()[0])
+        except OSError:
+            print("")
 PY
 )"
   if [ -z "$remote_ip" ] || case "$remote_ip" in 127.*) true;; *) false;; esac; then
@@ -476,7 +525,7 @@ PY
   fi
   start_mock chatonly "MOCK_CHAT_ONLY=1"
   local chat_port="$MOCK_PORT"
-  start_mock remote_embed "MOCK_BIND=0.0.0.0" "MOCK_EMBED_DIM=8" \
+  start_mock remote_embed "MOCK_BIND=$remote_ip" "MOCK_EMBED_DIM=8" \
     "MOCK_EMBED_MODEL=remote-embed"
   local embed_port="$MOCK_PORT" embed_log="$MOCK_LOG"
   export OLLAMA_HOST="${remote_ip}:${embed_port}"

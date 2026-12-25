@@ -188,6 +188,11 @@ val reset_transcript : t -> unit
     the REPL switches to another saved session, so the screen never shows one
     conversation while the model holds another. *)
 
+val show_history :
+  t -> sid:string -> omitted:int -> Par.Types.message list -> unit
+(** Prepend the newest page of the loaded conversation. Older messages are
+    formatted as the user scrolls up. No text is added to input history. *)
+
 val capped_split : max:int -> expanded:bool -> 'a list -> 'a list * int
 (** v0.18.8: rows to show for a capped entry and how many stay hidden. The
     last row is reserved for the "more lines" marker when collapsed. *)
@@ -247,8 +252,8 @@ val ask_multi_select :
   items:(string * (string * Par_code_ui.style) list) list ->
   (bool list * string) option
 (** Edit-review multi-select modal. Space toggles the current item, arrows or
-    j/k move, A selects all, N selects none, y accepts, s accepts and allows
-    later edits this session, while Enter/Esc/n deny. *)
+    j/k move, page keys scroll the focused diff, A selects all, N clears,
+    y applies the selection, s opens future permissions and Enter/Esc/n deny. *)
 
 val set_turn_active : t -> bool -> unit
 (** v0.15.6: mark a turn as running. While it is, the input line stays
@@ -261,6 +266,10 @@ val queue_prompt : t -> string -> unit
 
 val take_queued : t -> string list
 (** Remove and return every queued prompt, oldest first. *)
+
+val clear_queued_input : t -> int
+(** Clear submitted prompts and deferred commands, retaining input history.
+    Returns the number of removed entries. *)
 
 val queue_line : t -> string -> unit
 (** v0.18.12: hold a slash command typed during a turn for the next idle
@@ -353,6 +362,7 @@ val poll_interrupt : ?handle_keys:bool -> t -> bool(** While a turn runs (the RE
     left alone. *)
 
 
+val is_running : t -> bool
 val stop : t -> unit
 
 val ask :
@@ -376,7 +386,11 @@ val load_history : t -> path:string -> unit
 (** Load prompt history from [path] (oldest line first on disk) and remember it
     so later entries are saved back there. *)
 
+val permissions : t -> unit
+(** Open the local session permission picker, including during a turn. *)
+
 val pick :
+  ?notes:string list ->
   t ->
   title:string ->
   items:string list ->

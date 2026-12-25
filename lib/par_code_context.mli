@@ -55,3 +55,10 @@ val merge_after_compaction :
     tool docs before a turn without changing the count. It still refuses a
     conversation that does not start with the compacted messages (for example
     a recovery path that hands back the full conversation). *)
+
+val recovery_merge :
+  load:(unit -> (Par.Types.conversation option, string) result) ->
+  Par.Types.conversation ->
+  (Par.Types.conversation -> Par.Types.conversation, string) result
+(** Prepare the archive merge before continuing or restoring a checkpoint.
+    An ordinary checkpoint needs no additional database read. *)

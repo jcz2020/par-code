@@ -1227,89 +1227,7 @@ This is the LAST thing you do. The user will be asked to confirm.
           | _ -> Hook.Allow
         else Hook.Allow);
     Runtime.register_tool_call_hook rt
-      (Par_code_permissions.hook (Par_code_permissions.load ()));
-    (* v0.15.6: a file-changing tool shows what it will do before it does it.
-       The hook runs before the handler and sees the full input, so the diff is
-       built from the arguments plus the file on disk. *)
-    Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
-        let is_editing_tool =
-          List.mem
-            (String.lowercase_ascii ctx.tool_name)
-            [ "write"; "write_file"; "edit"; "str_replace"; "apply_patch";
-              "write_plan_file"; "plan_submit" ]
-        in
-        let policy () =
-          match Par_code_config.load () with
-          | Some (c : Par_code_config.config) -> c.edit_approval
-          | None -> "ask"
-        in
-        let decline_without_preview () =
-          if not (Par_code_ui.modal_installed ()) then
-            if allow_noninteractive_edits then Hook.Allow
-            else
-              Hook.Block
-                { reason =
-                    "file changes are disabled in one-shot mode; rerun with --allow-edits to permit reviewed snapshots" }
-          else if not (Par_code_edit_preview.should_ask ~policy:(policy ())) then
-            Hook.Allow
-          else
-            match
-              Par_code_ui.prompt_confirm ~backend:(Lazy.force ui)
-                (Printf.sprintf
-                   "Allow %s to change files without a diff preview?"
-                   ctx.tool_name)
-            with
-            | Some ("y" | "yes") -> Hook.Allow
-            | _ ->
-              Hook.Block
-                { reason = "the user declined this file change" }
-        in
-        match
-          Par_code_edit_review.prepare ~cwd:(Sys.getcwd ())
-            ~workspace:(Runtime.workspace rt)
-            ~tool:ctx.tool_name ~input:ctx.input ()
-        with
-        | None when not is_editing_tool -> Hook.Allow
-        | None -> decline_without_preview ()
-        | Some review ->
-          if not (Par_code_ui.modal_installed ()) then
-            if allow_noninteractive_edits then Hook.Allow
-            else
-              Hook.Block
-                { reason =
-                    "file changes are disabled in one-shot mode; rerun with --allow-edits to permit reviewed snapshots" }
-          else begin
-            if not (Par_code_edit_preview.should_ask ~policy:(policy ())) then
-              Hook.Allow
-            else
-              (match
-                 Par_code_ui.prompt_multi_review ~backend:(Lazy.force ui)
-                   ~title:review.Par_code_edit_review.title
-                   ~items:
-                     (List.map
-                        (fun (item : Par_code_edit_review.item) ->
-                           (item.label, item.lines))
-                        review.items)
-                   ()
-               with
-               | Some (bits, action) ->
-                 if action = "s" then
-                   Par_code_edit_preview.allow_session := true;
-                 (match review.decide bits with
-                  | None ->
-                    let reason =
-                      Option.value (Par_code_edit_review.take_error ())
-                        ~default:"no proposed edits were selected"
-                    in
-                    Hook.Block { reason }
-                  | Some (decision : Par_code_edit_review.decision) ->
-                    Par_code_edit_review.record_rejected decision.rejected;
-                    if decision.rejected = [] then Hook.Allow
-                    else Hook.Modify { input = decision.input })
-               | None ->
-                 Hook.Block
-                   { reason = "the user declined this file change" })
-          end);
+      (Par_code_tool_review.hook ~rt ~ui ~allow_noninteractive_edits);
     (* v0.15.3: tool events carry no arguments, so the transcript would only
        ever say "read (1.2ms)". Remember each call's input so the renderer can
        describe what was asked for; the queue is per tool, in call order. *)
@@ -1334,82 +1252,9 @@ This is the LAST thing you do. The user will be asked to confirm.
                List.map to_string (json |> member "argv" |> to_list)
              with _ -> [cmd]
            in
-           let full_cmd = String.concat " " argv in
-           (* v0.13.0 W1: explicit permission rules win over this policy. *)
-           let permission_action =
-             Par_code_permissions.decide
-               ~rules:(Par_code_permissions.load ())
-               { Hook.tool_name = "bash"; tool_call_id = "";
-                 input = (try Yojson.Safe.from_string cmd with _ -> `Null);
-                 has_ui = true }
-           in
-           match permission_action with
-           | Some Par_code_permissions.Allow -> true
-           | Some Par_code_permissions.Deny -> false
-           | _ ->
-             let force_ask_from_rule =
-               match permission_action with
-               | Some Par_code_permissions.Ask -> true
-               | _ -> false
-             in
-             let effective_mode = cfg.Par_code_config.bash_approval in
-             let mode : [ `Ask | `Auto_project | `Always ] =
-               if effective_mode = "always" then `Always
-               else if effective_mode = "auto_project" then `Auto_project
-               else `Ask
-             in
-             let has_git_root =
-               let rec find_git dir =
-                 let git_path = Filename.concat dir ".git" in
-                 if Sys.file_exists git_path then true
-                 else
-                   let parent = Filename.dirname dir in
-                   if parent = dir then false
-                   else find_git parent
-               in
-               find_git (Sys.getcwd ())
-             in
-             let workspace = Some (Runtime.workspace rt) in
-             let patterns = Par_code_approvals.load () in
-             let strict_fallback =
-               match Sys.getenv_opt "PAR_APPROVAL_STRICT" with
-               | Some "1" | Some "true" -> true
-               | _ -> false
-             in
-             let ask_user ?(suffix="") () =
-               let reason =
-                 let s = String.trim suffix in
-                 if s = "" then "the approval policy requires a human here" else s
-               in
-               (match
-                  Par_code_ui.prompt_permission ~backend:(Lazy.force ui)
-                    ~command:full_cmd ~reason
-                    ~always_pattern:full_cmd ()
-                with
-                | Some ("y" | "yes") -> true
-                | Some "a" ->
-                  (* v0.19.0: approve this exact command, never a wildcard. *)
-                  Par_code_approvals.add full_cmd;
-                  true
-                | _ -> false)
-             in
-             (match
-                Par_code_approvals.screen_command ~mode ~patterns ~has_git_root
-                  ~force_ask:(strict_fallback || force_ask_from_rule) ~argv
-                  ~full_cmd ~workspace
-              with
-              | Par_code_approvals.Allow -> true
-              | Par_code_approvals.Ask reason ->
-                if (not (Par_code_ui.modal_installed ()))
-                   && not allow_noninteractive_edits
-                   && Par_code_approvals.command_may_write argv
-                then begin
-                  Par_code_ui.render_warning (Lazy.force ui)
-                    ("[approval] " ^ reason
-                     ^ " \xe2\x80\x94 file changes are disabled in one-shot mode; rerun with --allow-edits to permit reviewed snapshots");
-                  false
-                end else
-                  ask_user ~suffix:(" \xe2\x80\x94 " ^ reason) ())))
+           Par_code_command_review.approve ~workspace:(Runtime.workspace rt)
+             ~ui ~configured:cfg.Par_code_config.bash_approval
+             ~allow_noninteractive_edits (Bash argv)))
       Runtime.default_bash_confirm);
     (* SDK demo skills are registered dormant: their Auto trigger ran every
        turn and their Keyword triggers fire on ordinary words ("audit",
@@ -1442,6 +1287,7 @@ This is the LAST thing you do. The user will be asked to confirm.
     let cleanup () =
       if not !closed then begin
         closed := true;
+        Par_code_review_policy.clear ();
         Par_code_cost.clear_current ();
         (match mem_db with Some t -> Par_code_memory.close t | None -> ());
         ignore (Runtime.close rt);

@@ -219,7 +219,59 @@ class Handler(BaseHTTPRequestHandler):
                     }),
                 },
             }
-        if MOCK_ORDER_SEQUENCE:
+        if os.environ.get("MOCK_M1") and last_user >= 0:
+            task = msg_text(messages[last_user])
+            if (task.startswith("M1_hold") or task == "M4_wait" or
+                    (task == "M1_edit" and turn_tool_results)):
+                for _ in range(300):
+                    if os.path.exists(LOG_FILE + ".go"):
+                        break
+                    time.sleep(0.1)
+            if task == "M1_goal" and not turn_tool_results:
+                tool_call = {
+                    "id": "call_goal", "type": "function",
+                    "function": {"name": "goal_done", "arguments": json.dumps({
+                        "summary": "Complete, ready for verification"})}}
+                text = None
+            elif task in ("M3_check", "M3_read") and not turn_tool_results:
+                argv = ["make", "test"] if task == "M3_check" else ["ls"]
+                tool_call = {
+                    "id": "call_" + str(last_user), "type": "function",
+                    "function": {"name": "bash", "arguments": json.dumps({"argv": argv})}}
+                text = None
+            elif task.startswith("M4_") and not turn_tool_results:
+                name = "bash"
+                args = {"argv": ["make", "test"]}
+                if task.startswith("M4_write"):
+                    name = "write"
+                    args = {"path": task.split(" ", 1)[1], "content": "edited", "create_dirs": False}
+                elif task.startswith("M4_touch"):
+                    args = {"argv": ["touch", task.split(" ", 1)[1]]}
+                tool_call = {
+                    "id": "call_" + str(last_user), "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(args)}}
+                text = None
+            elif task == "M1_shell" and not turn_tool_results:
+                tool_call = {
+                    "id": "call_shell", "type": "function",
+                    "function": {"name": "bash", "arguments": json.dumps({
+                        "argv": ["touch", "should-not-exist"]})}}
+                text = None
+            elif task.startswith("M1_edit") and not turn_tool_results:
+                edits = [{"old": f"before-{i}", "new": f"after-{i}"}
+                         for i in range(1, 10)]
+                if "again" in task:
+                    edits = [edits[3]]
+                if "long" in task:
+                    edits[8]["new"] = "多行修改" * 500
+                tool_call = {
+                    "id": "call_" + task, "type": "function",
+                    "function": {"name": "edit", "arguments": json.dumps({
+                        "path": "./work.txt", "edits": edits})}}
+                text = None
+            else:
+                text = "DONE_" + task
+        elif MOCK_ORDER_SEQUENCE:
             step = len(turn_tool_results)
             if step == 0:
                 text = "ORDER_START"

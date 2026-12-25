@@ -20,6 +20,7 @@ val turn_count_of_conversation : Types.conversation -> int
 (** Read the persisted par-code turn count, falling back to the number of user
     messages for sessions saved before this metadata existed. *)
 
+val recovered_turn_count : Par.Types.conversation -> int
 val with_turn_count : Types.conversation -> int -> Types.conversation
 (** Store the current turn count in conversation metadata. *)
 
@@ -51,6 +52,13 @@ val load_most_recent_scoped : unit -> ((string * Types.conversation) option, str
 (** Load the most recent conversation for the current project scope.
     Returns [Ok None] if no sessions exist for this project. *)
 
+val persistence_path : unit -> string
+val scoped_orphans :
+  workspace:Par.Workspace.workspace -> scope:string ->
+  Par.Types.orphaned_invoke_info list ->
+  (Par.Types.orphaned_invoke_info list, string) result
+
+val resolve_scoped_id : string -> (string, string) result
 val resolve_id : string -> (string, string) result
 (** Resolve a session ID or unique prefix to a full session ID.
     If [prefix] is >= 36 chars, treated as full UUID.

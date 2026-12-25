@@ -59,8 +59,38 @@ let test_ledger_roundtrip () =
            in
            Alcotest.(check int) "isolated session" 0 other.total_tokens))
 
+let test_cost_write_warning () =
+  with_temp_path (fun path ->
+    Eio_main.run @@ fun _env ->
+    Eio.Switch.run @@ fun sw ->
+    let ledger = Par_code_cost.create ~path in
+    let warnings = ref [] in
+    Par_code_ui.set_notification_hook (Some (fun n ->
+      if n.kind = Warning then warnings := n.text :: !warnings));
+    Fun.protect
+      ~finally:(fun () ->
+        Par_code_ui.set_notification_hook None;
+        Par_code_cost.close ledger)
+      (fun () ->
+        let db = Sqlite3.db_open path in
+        Sqlite3.Rc.check (Sqlite3.exec db
+          "CREATE TRIGGER fail_cost BEFORE INSERT ON par_code_session_cost \
+           BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        ignore (Sqlite3.db_close db);
+        let bus = Par_code_cost.make_event_bus ledger ~switch:sw in
+        bus.set_session_id_fn "S";
+        bus.publish_fn (Types.Llm_request_sent
+          { task_id = Types.Task_id.create (); model = "local" });
+        Alcotest.(check int) "no usage recorded" 0
+          (Par_code_cost.snapshot ledger ~session_id:"S").requests;
+        Alcotest.(check bool) "independent warning" true
+          (match !warnings with
+           | [msg] -> String.starts_with ~prefix:"Usage counters not saved" msg
+           | _ -> false)))
+
 let () =
   Alcotest.run "par_code_cost"
     [ "cost", [
+        Alcotest.test_case "write warning" `Quick test_cost_write_warning;
         Alcotest.test_case "ledger roundtrip" `Quick test_ledger_roundtrip;
       ] ]

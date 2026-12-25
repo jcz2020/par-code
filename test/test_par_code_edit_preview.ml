@@ -84,12 +84,17 @@ let apply_patch_preview_keeps_markers () =
   | None -> Alcotest.fail "apply_patch must have a preview"
 
 let policy_always_never_asks () =
-  Par_code_edit_preview.allow_session := false;
-  Alcotest.(check bool) "always" false (Par_code_edit_preview.should_ask ~policy:"always");
-  Alcotest.(check bool) "ask" true (Par_code_edit_preview.should_ask ~policy:"ask");
-  Par_code_edit_preview.allow_session := true;
-  Alcotest.(check bool) "session allow" false (Par_code_edit_preview.should_ask ~policy:"ask");
-  Par_code_edit_preview.allow_session := false
+  let module Policy = Par_code_review_policy in
+  let ask policy routine =
+    Par_code_edit_preview.should_ask ~policy ~routine:(fun () -> routine) in
+  Alcotest.(check bool) "always" false (ask Allow false);
+  Alcotest.(check bool) "ask" true (ask Ask true);
+  Alcotest.(check bool) "project" false (ask Project true);
+  Alcotest.(check bool) "risky" true (ask Project false);
+  Policy.activate ~db_path:":memory:" ~scope:"test" ~sid:"1";
+  Policy.set_permission Allow;
+  Alcotest.(check bool) "session allow" false (ask (Policy.effective ()).edit false);
+  Policy.clear ()
 
 let () =
   Alcotest.run "par_edit_preview"

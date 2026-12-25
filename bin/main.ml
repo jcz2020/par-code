@@ -559,8 +559,15 @@ let parse_kind = function
   | s -> Error (Printf.sprintf
     "Unknown kind: %s (expected: preference|convention|insight|gotcha|task_map)" s)
 
+let memory_db_path = function
+  | None -> Par_code_config.db_path ()
+  | Some cfg ->
+    let `Sqlite path = Par_code_config.to_persistence_config cfg in
+    path
+
 let with_memory_db f =
-  match Par_code_memory.open_db () with
+  let path = memory_db_path (Par_code_config.load ()) in
+  match Par_code_memory.open_db ~path () with
   | Error (`Db_error msg) ->
     Par_code_ui.render_error ui (Printf.sprintf "Error opening memory database: %s" msg);
     exit 1
@@ -569,8 +576,8 @@ let with_memory_db f =
 
 (* Conversation search lives in the SDK store now; commands that only read
    sessions open the persistence service directly, like the session group. *)
-let with_persistence_db f =
-  let path = Par_code_config.db_path () in
+let with_persistence_db config f =
+  let path = memory_db_path config in
   let retention = 30.0 *. 24.0 *. 60.0 *. 60.0 in
   match Sqlite_persistence.create ~retention_ttl:retention path with
   | Error e ->
@@ -953,7 +960,7 @@ let info_memory_consent =
     ~doc:"Show or change project-memory permission for the active endpoint"
 
 let cmd_memory_search_history query =
-  with_persistence_db (fun db ->
+  with_persistence_db (Par_code_config.load ()) (fun db ->
     match Sqlite_persistence.search_conversation_history ~limit:10 db query with
     | Error e ->
       Par_code_ui.render_error ui
@@ -976,7 +983,8 @@ let cmd_memory_search_history query =
         ~rows)
 
 let cmd_memory_reindex () =
-  with_persistence_db (fun db ->
+  let config = Par_code_config.load () in
+  with_persistence_db config (fun db ->
     match Sqlite_persistence.reindex_conversation_search db with
     | Error e ->
       Par_code_ui.render_error ui
@@ -988,20 +996,32 @@ let cmd_memory_reindex () =
     | Ok n ->
       Par_code_ui.render_notice ui
         (Printf.sprintf "Indexed %d session(s) still in the single-blob layout." n));
-  (* The memory vector index is the other half of "reindex": a store whose
-     memories predate the vector index needs one explicit rebuild, which the
-     normal start only does for a small gap. *)
-  match Par_code_config.load () with
+  (* Both indexes must use the same configuration snapshot. *)
+  match config with
   | None ->
     Par_code_ui.render_notice ui
       "No config found; skipped the memory vector rebuild."
   | Some cfg ->
+    let configured =
+      List.exists (Option.fold ~none:false ~some:(fun s -> String.trim s <> ""))
+        [cfg.embedding_model; cfg.embedding_base_url]
+    in
+    let failed = ref true in
     Par_code_setup.setup_runtime cfg ~require_model:false
       ~force_memory_reindex:true ~start_mcp:false
-      ~f:(fun _rt _mem_db ->
+      ~f:(fun _rt mem_db ->
         Par_code_ui.render_notice ui
           (Printf.sprintf "Memory vector index: %s"
-             (Par_code_embedding.status_line ()))) ()
+             (Par_code_embedding.status_line ()));
+        failed := Option.is_none mem_db ||
+          (match Par_code_embedding.status () with
+           | Ready { index = Indexed; _ } -> false
+           | Ready _ -> true
+           | Off _ -> configured)) ();
+    if !failed then begin
+      Par_code_ui.render_error ui "Memory vector rebuild failed.";
+      exit 1
+    end
 
 let cmd_memory_reindex_term =
   let open Term in

@@ -27,7 +27,7 @@ let custom : (string, entry) Hashtbl.t = Hashtbl.create 16
    at load time instead of silently doing nothing. *)
 let reserved_commands =
   [ "help"; "session"; "health"; "reset"; "checkpoint"; "checkpoints";
-    "quit"; "exit"; "cost"; "plan"; "build"; "max"; "goal";
+    "quit"; "exit"; "cost"; "permissions"; "plan"; "build"; "max"; "goal";
     "skills"; "distill"; "dream" ]
 
 let builtin_skill_ids =

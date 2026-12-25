@@ -99,6 +99,38 @@ let test_compact_banner () =
     Alcotest.(check bool) "fits" true (String.length b.text <= 24);
     Alcotest.(check int) "no click spans" 0 (List.length b.spans)
 
+let test_guidance () =
+  let runs = [info "aaaaaaaa-1"; info "aaaaaaaa-2"] in
+  List.iter (fun width ->
+    let lines = guidance ~width ~orphans:runs ~restore_available:true in
+    let text = String.concat "\n" lines in
+    Alcotest.(check bool) "fits" true
+      (List.for_all (fun s -> Par_code_text.text_width s <= width) lines);
+    List.iter (fun cmd -> Alcotest.(check bool) cmd true (contains text cmd))
+      ["/resume (pick)"; "/resume restore"; "/resume hide"; "/resume list"])
+    [24; 32; 44; 80; 160];
+  let waiting = guidance ~width:80 ~orphans:[approval "blocked"] ~restore_available:true in
+  Alcotest.(check bool) "no continue while waiting" false
+    (contains (String.concat " " waiting) "continue");
+  Alcotest.(check bool) "ambiguous prefix refused" true
+    (Result.is_error (resolve ~prefix:"aaaaaaaa" runs));
+  Alcotest.(check bool) "waiting run refused" true
+    (Result.is_error (resolve ~prefix:"block" [approval "blocked"]));
+  Alcotest.(check bool) "unique prefix" true
+    (resolve ~prefix:"aaaaaaaa-2" runs = Ok (List.nth runs 1));
+  let details = discard_details ~now runs |> String.concat "\n" in
+  Alcotest.(check bool) "scope and workspace" true
+    (contains details "All 2 pending runs" && contains details "will not be undone")
+
+let test_hit_areas () =
+  let b = Option.get (banner ~now ~width:200 ~orphans:[info "run-1234"]
+      ~restore_available:true) in
+  List.iter (fun span ->
+    let label = String.sub b.text span.start_col (span.end_col - span.start_col) in
+    Alcotest.(check string) "click targets displayed label"
+      (match span.action with Continue -> "[Continue]" | Restore_only -> "[Restore]"
+       | Discard -> "[Discard]" | Hide -> "[Hide]") label) b.spans
+
 let test_no_banner () =
   Alcotest.(check bool) "none" true
     (banner ~now ~width:80 ~orphans:[] ~restore_available:true = None)
@@ -136,6 +168,8 @@ let test_picker_items () =
 let () =
   Alcotest.run "par_recovery"
     [ "recovery", [
+        Alcotest.test_case "keyboard guidance and unique prefixes" `Quick test_guidance;
+        Alcotest.test_case "click offsets" `Quick test_hit_areas;
         Alcotest.test_case "short_id" `Quick test_short_id;
         Alcotest.test_case "age_stale" `Quick test_age_and_stale;
         Alcotest.test_case "single_banner" `Quick test_single_banner_actions;

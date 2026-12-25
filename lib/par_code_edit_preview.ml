@@ -131,23 +131,8 @@ let for_tool ~(cwd : string) ~(tool : string) ~(input : Yojson.Safe.t) :
            body = List.map (fun line -> (line, diff_style line)) lines })
   | _ -> None
 
-(* "a" in the dialog allows further edits for the rest of this process. *)
-let allow_session = ref false
-
-let has_git_root (start : string) : bool =
-  let rec go dir =
-    if Sys.file_exists (Filename.concat dir ".git") then true
-    else
-      let parent = Filename.dirname dir in
-      if parent = dir then false else go parent
-  in
-  try go start with _ -> false
-
-(** [policy] is the config value: ask / auto_project / always. *)
-let should_ask ~(policy : string) : bool =
-  if !allow_session then false
-  else
-    match policy with
-    | "always" -> false
-    | "auto_project" -> not (has_git_root (Sys.getcwd ()))
-    | _ -> true
+let should_ask ~policy ~routine =
+  match policy with
+  | Par_code_review_policy.Allow -> false
+  | Project -> not (routine ())
+  | Default | Ask -> true

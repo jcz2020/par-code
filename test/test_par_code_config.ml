@@ -1417,6 +1417,15 @@ let test_wizard_keep_and_parse_helpers () =
     (Result.is_error (parse_embedding_headers_input "[]"))
 
 let test_header_validation () =
+  List.iter (fun name ->
+      let raw = Yojson.Safe.to_string (`Assoc [name, `String "value"]) in
+      Alcotest.(check bool) "original CLI name validated" true
+        (Result.is_error (Par_code_config.parse_embedding_headers raw));
+      Alcotest.(check bool) "original wizard name validated" true
+        (Result.is_error (Par_code_config_wizard.parse_embedding_headers_input raw));
+      Alcotest.(check int) "manual config discards invalid name" 0
+        (List.length (Par_code_config.safe_header_pairs [name, "value"])))
+    ["X-Test\t"; "\rX-Test"; "X-Test\n"];
   Alcotest.(check (result unit string)) "plain headers pass"
     (Ok ())
     (Par_code_config.validate_header_pairs

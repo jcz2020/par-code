@@ -162,8 +162,9 @@ let usage =
   "/flow | /flow run <id> [spec...] | /flow status [run-id] | /flow cancel <run-id> | /flow approve <run-id> [approver] | /flow resume <run-id>"
 
 let parse_command (args : string) : command =
+  let line = String.trim args in
   let words =
-    String.split_on_char ' ' args |> List.filter (fun s -> s <> "")
+    String.split_on_char ' ' line |> List.filter (fun s -> s <> "")
   in
   match words with
   | [] -> List_flows
@@ -173,8 +174,16 @@ let parse_command (args : string) : command =
   | [ "status"; id ] -> Status (Some id)
   | [ "cancel"; id ] -> Cancel id
   | [ "approve"; id ] -> Approve { id; approver = "user" }
-  | [ "approve"; id; approver ] when String.trim approver <> "" ->
-    Approve { id; approver = String.trim approver }
+  | "approve" :: id :: _ ->
+    (* The role is the entire remaining argument. Internal spaces are
+       significant to the SDK's exact membership check. *)
+    let rec skip_spaces i =
+      if i < String.length line && line.[i] = ' ' then skip_spaces (i + 1)
+      else i
+    in
+    let start = skip_spaces (String.length "approve") + String.length id in
+    let approver = String.trim (String.sub line start (String.length line - start)) in
+    if approver = "" then Usage else Approve { id; approver }
   | [ "resume"; id ] -> Resume id
   | _ -> Usage
 

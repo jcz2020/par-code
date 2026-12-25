@@ -330,27 +330,20 @@ let rebuild_embedding_index t =
 let count_rows db sql =
   try
     let stmt = Sqlite3.prepare db sql in
-    let count =
+    Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt)) (fun () ->
       match Sqlite3.step stmt with
-      | Sqlite3.Rc.ROW -> Sqlite3.column_int stmt 0
-      | _ -> 0
-    in
-    let _ = Sqlite3.finalize stmt in
-    Some count
+      | Sqlite3.Rc.ROW -> Some (Sqlite3.column_int stmt 0)
+      | _ -> None)
   with _ -> None
 
-let memory_row_count db =
-  Option.value (count_rows db "SELECT count(*) FROM memory_entries") ~default:0
+let memory_row_count db = count_rows db "SELECT count(*) FROM memory_entries"
 
 let vector_row_count db =
   if table_exists db "memory_entries_vec" then
-    Option.value (count_rows db "SELECT count(*) FROM memory_entries_vec")
-      ~default:0
-  else 0
+    count_rows db "SELECT count(*) FROM memory_entries_vec"
+  else Some 0
 
-(* Automatic backfill is bounded: a big store would otherwise make the
-   first turn wait for one embedding round-trip per 32 memories. Bigger gaps
-   are left for an explicit `par memory reindex`. *)
+(* The SDK rebuilds every row, including those that already have a vector. *)
 let max_auto_backfill_rows = 128
 
 let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
@@ -379,20 +372,33 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
          exist. infer_dimension preserves an existing on-disk identity. *)
       Sqlite_memory.create ~dimension ~infer_dimension:true path
   in
-  let mem_result =
+  let needs_manual entries = not force_rebuild && entries > max_auto_backfill in
+  let count_error = "cannot determine memory index size" in
+  let open_store () =
     match open_mem ~rebuild_embeddings:false with
-    | Error e
-      when use_embeddings
-           && needs_embedding_rebuild (Memory_error.to_string e) ->
-      (match open_mem ~rebuild_embeddings:true with
-       | Error e -> Error (`Db_error (Memory_error.to_string e))
-       | Ok mem -> Ok mem)
-    | Error e -> Error (`Db_error (Memory_error.to_string e))
-    | Ok mem -> Ok mem
+    | Error e when use_embeddings && needs_embedding_rebuild (Memory_error.to_string e) ->
+      (* The old vectors belong to a different model or dimension. Count
+         through a keyword-only handle before authorizing a full rebuild. *)
+      (match Sqlite_memory.create ~dimension ~infer_dimension:true path with
+       | Error e -> Error (Memory_error.to_string e)
+       | Ok mem ->
+         match memory_row_count mem.db with
+         | Some n when needs_manual n -> Ok (mem, `Deferred n)
+         | size ->
+           Sqlite_memory.close mem;
+           match size with
+           | None -> Error count_error
+           | Some n ->
+             ui_notice (Printf.sprintf "[memory] rebuilding %d memories..." n);
+             (match open_mem ~rebuild_embeddings:true with
+              | Ok rebuilt -> Ok (rebuilt, `Rebuilt n)
+              | Error e -> Error (Memory_error.to_string e)))
+    | Error e -> Error (Memory_error.to_string e)
+    | Ok mem -> Ok (mem, `Check)
   in
-  match mem_result with
-  | Error e -> Error e
-  | Ok mem ->
+  match open_store () with
+  | Error msg -> Error (`Db_error msg)
+  | Ok (mem, state) ->
     let db = mem.Sqlite_memory.db in
     let pending_backfill = ref 0 in
     let backfill_note = ref None in
@@ -407,42 +413,48 @@ let open_db ?path ?embedding_fn ?embedding_model ?(dimension = 1536)
         ui_notice (Printf.sprintf "[migration] %d memories migrated successfully"
           (List.length old_memories))
       end;
-      if use_embeddings then
-        let entries = memory_row_count db in
-        let vectors = vector_row_count db in
-        let gap = entries - vectors in
-        if gap <= 0 then Ok ()
-        else if gap > max_auto_backfill && not force_rebuild then begin
-          (* Too many rows to rebuild while the user waits for the first
-             answer: leave the index pending and say how to finish it. *)
-          pending_backfill := gap;
-          let msg =
-            Printf.sprintf
-              "[memory] %d memories need vectors; run `par memory reindex` to build the vector index (keyword search stays available)"
-              gap
-          in
-          ui_notice msg;
-          backfill_note := Some msg;
-          Ok ()
-        end else
-          let started = Unix.gettimeofday () in
-          ui_notice (Printf.sprintf "[memory] backfilling %d memories..." gap);
-          (match rebuild_embedding_index t with
-           | Ok n ->
-             let msg =
-               Printf.sprintf "[memory] backfilled %d memories in %.1fs" n
-                 (Unix.gettimeofday () -. started)
-             in
-             ui_notice msg;
-             backfill_note := Some msg;
-             Ok ()
-           | Error (`Db_error msg) ->
-             Error
-               (Printf.sprintf
-                  "embedding backfill for %d existing memories \
-                   (%d indexed) failed: %s"
-                  entries vectors msg))
-      else Ok ()
+      let defer ~entries gap =
+        pending_backfill := gap;
+        let msg = Printf.sprintf
+            "[memory] missing vectors: %d (full rebuild: %d rows); run `par memory reindex` (keyword search stays available)"
+            gap entries in
+        ui_notice msg;
+        backfill_note := Some msg;
+        Ok ()
+      in
+      match state with
+      | `Deferred entries -> defer ~entries entries
+      | `Rebuilt n ->
+        let msg = Printf.sprintf "[memory] rebuilt %d memories" n in
+        ui_notice msg;
+        backfill_note := Some msg;
+        Ok ()
+      | `Check when not use_embeddings -> Ok ()
+      | `Check ->
+        match memory_row_count db, vector_row_count db with
+        | None, _ | _, None -> Error count_error
+        | Some entries, Some vectors ->
+          let gap = entries - vectors in
+          if gap <= 0 && not force_rebuild then Ok ()
+          else if needs_manual entries then defer ~entries gap
+          else
+            let started = Unix.gettimeofday () in
+            ui_notice (Printf.sprintf "[memory] backfilling %d memories..." entries);
+            (match rebuild_embedding_index t with
+             | Ok n ->
+               let msg =
+                 Printf.sprintf "[memory] backfilled %d memories in %.1fs" n
+                   (Unix.gettimeofday () -. started)
+               in
+               ui_notice msg;
+               backfill_note := Some msg;
+               Ok ()
+             | Error (`Db_error msg) ->
+               Error
+                 (Printf.sprintf
+                    "embedding backfill for %d existing memories \
+                     (%d indexed) failed: %s"
+                    entries vectors msg))
     in
     match backfill with
     | Error msg ->

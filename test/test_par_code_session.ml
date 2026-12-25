@@ -71,9 +71,15 @@ let test_resolve_id_short_full_uuid () =
     (Ok full_uuid) (resolve_id full_uuid)
 
 let test_resolve_id_no_match () =
-  Alcotest.(check (result string string)) "no match"
-    (Error "No session matches prefix 'zzzzzznosession'")
-    (resolve_id "zzzzzznosession")
+  with_temp_home (fun _ ->
+    ignore (Par_code_config.config_dir ());
+    Alcotest.(check (result string string)) "no match"
+      (Error "No session matches prefix 'zzzzzznosession'")
+      (resolve_id "zzzzzznosession");
+    let id = "12345678-1234-1234-1234-123456789abc" in
+    Alcotest.(check (result string string)) "resume checks full ID in project"
+      (Error (Printf.sprintf "No session matches prefix '%s'" id))
+      (resolve_scoped_id id))
 
 let test_truncate_utf8_cjk () =
   let s = "用一句话说明 is_palindrome 的时间复杂度，以及更多内容" in

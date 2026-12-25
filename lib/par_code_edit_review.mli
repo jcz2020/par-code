@@ -2,6 +2,7 @@
 
 type item = {
   label : string;
+  paths : string list;
   lines : (string * Par_code_ui.style) list;
 }
 
@@ -12,6 +13,7 @@ type decision = {
 
 type t = {
   title : string;
+  routine : bool;
   items : item list;
   decide : bool list -> decision option;
 }
@@ -31,6 +33,10 @@ val prepare :
 
     [edit] selects edit entries, [apply_patch] selects hunks (with new/deleted
     files kept whole-file), and overwriting [write] selects hunks. *)
+
+val suspend_rejections : unit -> (unit -> unit)
+(** Clear per-turn reminders before recovery. The returned function restores
+    the previous session's reminders if the recovery fails. *)
 
 val record_rejected : string list -> unit
 (** Queue a concise note for the next model turn. *)

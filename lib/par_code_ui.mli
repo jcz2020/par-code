@@ -201,8 +201,8 @@ val notify_success : string -> unit
 val notify_event : string -> unit
 val drain_notifications : backend -> unit
 (** [notify_*] enqueues when a hook is installed (the TUI installs
-    [install_notification_queue]) and otherwise renders to stdout through a
-    fresh backend, preserving one-shot/CLI output. [drain_notifications]
+    [install_notification_queue]). Without a hook, warnings and errors go to
+    stderr and other notifications go to stdout. [drain_notifications]
     renders queued notifications to [backend] in FIFO order; call it only at a
     single TUI paint boundary. *)
 
@@ -259,7 +259,7 @@ val prompt_edit :
   lines:(string * style) list ->
   unit ->
   string option
-(** Ask before a file-changing tool call; returns y / a / n, or [None]. *)
+(** Ask before a file-changing tool call; returns y / n, or [None]. *)
 
 val prompt_multi_review :
   ?backend:backend ->
@@ -267,8 +267,8 @@ val prompt_multi_review :
   items:(string * (string * style) list) list ->
   unit ->
   (bool list * string) option
-(** Choose individual edits/hunks. The second value is ["y"] for this call or
-    ["s"] when the user also allowed later edits this session. *)
+(** Choose individual edits/hunks. Only ["y"] approves this request.
+    The screen handles changes to future permissions separately. *)
 
 val prompt_permission :
   ?backend:backend ->

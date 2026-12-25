@@ -282,6 +282,11 @@ test_advanced_preserves_values() {
     | par_cli config advanced >/dev/null 2>&1 || fail "config advanced failed"
   cmp -s "$before" "$HOME/.par/config.json" \
     || fail "config advanced all-Enter changed config bytes"
+  local out
+  out="$(printf '%s\n' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' '' \
+    '{"X-Test\t":"rejected"}' | par_cli config advanced 2>&1)"
+  printf '%s\n' "$out" | assert_contains 'Invalid embedding_headers'
+  cmp -s "$before" "$HOME/.par/config.json" || fail "wizard changed invalid headers"
   python3 - "$HOME/.par/config.json" <<'PY'
 import json, sys
 c = json.load(open(sys.argv[1]))
@@ -430,6 +435,11 @@ test_invalid_embedding_headers_preserves_config() {
     rc=0
     par_cli config set embedding_headers "$bad" >/dev/null 2>&1 || rc=$?
     [ "$rc" -ne 0 ] || fail "invalid embedding_headers $bad must exit non-zero"
+  done
+  for bad in '{"X-Test\t":"new"}' '{"\rX-Test":"new"}'; do
+    if par_cli config set embedding_headers "$bad" >/dev/null 2>&1; then
+      fail "control characters in a header name must be rejected before trimming"
+    fi
   done
   # A CRLF inside a header value would be written into the request verbatim and
   # split it into extra headers, so it must be refused before it is stored.

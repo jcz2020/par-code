@@ -38,6 +38,10 @@ let current () =
 let catalog lang key =
   match lang, key with
   | En, _ -> None
+  | Zh_cn, "save.full" ->
+    Some "请先释放会话数据库所在磁盘的空间。"
+  | Zh_cn, "save.full_retry" ->
+    Some "请先释放会话数据库所在磁盘的空间，再按 r 重试保存。"
   | Zh_cn, "workspace.choose_project" ->
     Some "选择项目目录（留空退出）："
   | Zh_cn, "workspace.no_project" ->
@@ -182,6 +186,7 @@ let catalog lang key =
     Some "切换模型或供应商"
   | Zh_cn, "help.cmd.sessions" ->
     Some "打开已保存会话"
+  | Zh_cn, "help.cmd.permissions" -> Some "调整本会话权限与文件复审名单"
   | Zh_cn, "help.cmd.undo" ->
     Some "恢复修改前的工作区"
   | Zh_cn, "help.cmd.memory" ->
@@ -336,6 +341,8 @@ let catalog lang key =
 
 let english_default key =
   match key with
+  | "save.full" -> "Free up space on the disk holding the session database."
+  | "save.full_retry" -> "Free up space on the disk holding the session database, then press r to retry."
   | "workspace.choose_project" -> "Choose a project folder (blank to quit): "
   | "workspace.no_project" -> "no workspace selected"
   | "connect.choose" -> "How do you want to connect?"
@@ -420,6 +427,7 @@ let english_default key =
   | "help.cmd.connect" -> "set up a local or cloud model"
   | "help.cmd.model" -> "switch model or provider"
   | "help.cmd.sessions" -> "open a saved conversation"
+  | "help.cmd.permissions" -> "manage session permissions and protected files"
   | "help.cmd.undo" -> "restore the workspace after a change"
   | "help.cmd.memory" -> "review or forget project memory"
   | "help.cmd.image" -> "attach an image or screenshot to the next turn"

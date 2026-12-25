@@ -131,13 +131,14 @@ may be left unset: the dimension is inferred from the first real vector.
 It is optional: keyless
 local endpoints start and run without an API key, and if no embedding source
 is available search falls back to keyword FTS instead of blocking startup.
-Memories written before the vector index existed are backfilled on the next
-open; if that rebuild fails, par-code keeps running on keyword/FTS search.
-A start rebuilds only a small gap on its own and says what it is doing
-(`[memory] backfilling N memories…`). A bigger gap stays pending instead of
-delaying your first answer: keyword search keeps working, `/health` shows how
-many memories still need a vector, and `par memory reindex` rebuilds the
-vector index on demand.
+Each vector rebuild processes all stored memories. Startup rebuilds a missing
+or outdated index automatically for up to 128 memories. Larger stores stay
+pending even if just one vector is missing. Keyword search remains available
+while a rebuild is pending or after a failure. Check `/health` for the gap.
+Run `par memory reindex` to refresh both indexes in the configured database.
+This also refreshes a complete vector index after you change endpoints while
+keeping the model and dimension. A failed rebuild exits with a nonzero status.
+Without an embedding source, you can still rebuild conversation history.
 Independent remote embedding endpoints use their own consent, separate from
 chat-provider consent: `/memory consent embedding [on|off]` controls whether
 memory text may be sent to that endpoint, and takes effect after restart.
@@ -183,15 +184,47 @@ touched, and open threads. When the conversation approaches
 mid-sentence; before the first checkpoint exists, the fallback summary keeps
 the original request and the latest user messages. The estimate behind the
 status-bar `ctx` percentage and compaction includes the system prompt and tool
-schemas and counts non-ASCII/CJK text conservatively. `/checkpoints` lists them,
-`/checkpoint` forces one, and `/resume` continues a run that a crash
-interrupted. When a recovery point exists, the composer shows an actionable
-`Recovery` strip with its age, stale marker, and estimated context size. Click
-Continue, Restore, Discard, or Hide, or use Alt+R / Alt+O / Alt+D /
-Alt+H / Esc with an empty prompt. Restore adopts the saved conversation
-without running the model or tools; Continue is cancellable and keeps the
-checkpoint for retry. Discard asks for confirmation and atomically removes the
-checkpoint, approval row, and lease.
+schemas and counts non-ASCII/CJK text conservatively. `/checkpoints` lists
+checkpoints and `/checkpoint` forces one.
+
+Open the most recent conversation with `par -c`, choose a saved one with
+`par --continue ID`, or switch with `/sessions`. The History line identifies
+the conversation and counts omitted tool and system content. The transcript
+opens at the latest exchange, with code indentation and image placeholders.
+Use PgUp to see earlier messages, Ctrl-Home to jump to the beginning, and
+Ctrl-End to return to the latest reply. The runtime loads the full conversation
+and the terminal formats older pages on demand. Reading history leaves the
+saved conversation unchanged and runs no model or tools.
+
+The Recovery strip identifies pending work separately. `/resume list` shows
+run IDs, sessions, ages and available actions. A unique run ID prefix works
+wherever a run ID is accepted. With multiple interrupted runs, omit the ID
+to choose from a list.
+
+- `/resume [ID]` continues the task in its original workspace and session.
+  Cancelling returns to the previous session and keeps the checkpoint for retry.
+  Queued input stays in input history. Press ↑ to review it before resending.
+- `/resume restore [ID]` opens the saved conversation and ends that task
+  without invoking the model or tools.
+- `/resume hide` hides the strip until you use `/resume list` or restart.
+- `/resume discard` asks before removing **all pending runs in this workspace**,
+  including their recovery checkpoints, approvals and leases. Saved history
+  and files on disk stay in place.
+
+With an empty prompt, Alt+R continues, Alt+O restores, Alt+D opens discard
+confirmation, and Alt+H or Esc hides the strip.
+
+If a conversation write fails, the current turn stays in memory. Automatic
+checkpoints, goal verification and queued turns wait until the save succeeds.
+File changes already on disk remain in place. If SQLite reports `FULL`, free
+space on the disk holding the session database before retrying. Export also
+needs writable space in the temporary directory. Press `r` to retry the save,
+`v` to inspect changes since the undo snapshot, or `e` to export the current
+transcript to a private temporary Markdown file. Exporting keeps execution
+paused. Press `c` to stop automation, including plan completion, and clear
+queued prompts and commands. Press `q` and confirm to exit with unsaved messages. A deleted session cannot be recreated
+by retrying. In scripts, `par ask` keeps the answer on standard output, reports
+the failed save on standard error and exits with a nonzero status.
 
 ### Plan mode
 
@@ -253,12 +286,13 @@ names the JSON field; `/flow` links back to this section.
 
 `/flow run` returns a run id right away and the run continues in the
 background, so the prompt stays usable. `/flow status [run-id]` shows the
-current state, `/flow cancel <run-id]` stops a run, and `/flow resume
+current state, `/flow cancel <run-id>` stops a run, and `/flow resume
 <run-id>` recovers a run whose process crashed. A workflow that stops on a
 `Human_approval` step waits for `/flow approve <run-id> [approver]`; the
 approver defaults to `user` and must be one of the step's allowed roles —
 otherwise par-code prints the allowed roles and the usage line and leaves the
-run suspended.
+run suspended. For a role with spaces, type the full name as in
+`/flow approve <run-id> release manager`. Internal spaces must match exactly.
 
 ### Custom skills
 
@@ -307,14 +341,71 @@ process restart.
 
 ### Permissions and undo
 
-Two rule files — `~/.par/permissions.json` and `./.par/permissions.json` — hold
-ordered `allow` / `ask` / `deny` rules matched against tool names and command or
-path substrings; the first match wins, and user-level rules are read before
-project ones. Bash approval has three modes (`ask`, `auto_project`, `always`).
-Whole-workspace snapshots live under `.par/snapshot.git`, so `/undo [n]` and
-`/snapshots` can roll back a bad edit. `/undo [n] file <path>` restores one
-regular file and prints which files differed. Partial edit acceptance records
-rejected hunks so the next model turn knows they were not applied.
+Open `/permissions` at the prompt or while a turn is running. Use ↑/↓ and
+Enter to choose a setting, or Esc to cancel. This local command takes effect
+at the next permission check. Running commands continue and pending reviews
+still need an answer. The status bar shows **Custom** with both settings
+when Bash and edit permissions differ.
+
+| Session setting | What par can do automatically |
+| --- | --- |
+| Ask | Run safe inspection commands inside the project. Ask before editing or running other commands. |
+| Project | Also make routine edits, create ordinary files and run recognized builds and tests in a Git project. Confirm overwrites, file deletions, sensitive targets and unknown commands. |
+| Full access | After a second confirmation, run permitted commands and edits without ordinary prompts. Commands may delete files or publish externally. |
+| Restore defaults | Return to the configured `bash_approval` and `edit_approval` settings and saved approvals. |
+
+Use Project only in repositories you trust. Even a familiar command such as
+`make test` can execute arbitrary project code. Extra arguments and compound
+verification scripts require review in Project. Choosing Ask or Project
+temporarily ignores saved command approvals and command allow rules.
+Goal verification follows the same session choice. Switching modes leaves
+configuration, saved approvals and protected files unchanged. Switching
+sessions or restarting clears temporary permissions.
+
+Rules in `~/.par/permissions.json` and `./.par/permissions.json` match tool names
+and command or path substrings. A matching `deny` takes priority, followed by
+`ask`, then `allow`. A wildcard tool still requires the specified substring.
+Full access preserves mandatory review, Plan restrictions and workspace
+boundaries. `PAR_APPROVAL_STRICT=1` requires confirmation for every agent
+command, including Goal verification.
+
+At the end of a turn, `[turn]` lists workspace changes since the pre-turn
+snapshot. These may include edits made by other processes. If the snapshot is
+unavailable, the file scope is unknown. Recognized checks such as `make test`,
+`dune runtest` and `cargo test` show each exit result in order, including failed
+attempts before a successful retry. Goal verification commands appear here too.
+An exit of zero describes that command alone. Inspection commands and custom
+scripts that par cannot identify as checks give no verification claim.
+Press Ctrl-O to expand the latest tool block or click a tool row for its output
+excerpt.
+
+Use `/snapshots` to list undo points under `.par/snapshot.git`. `/undo` previews
+the latest one and `/undo 1` previews the one before it. Review which files
+would be overwritten, restored or removed. Manual edits are at risk. A
+`changed after turn` marker highlights differences from the latest turn's
+file metadata when the snapshot matches. Press `n` or Esc to cancel, `f` to
+pick one file from a multi-file preview, or `y` to confirm. You can also start
+with `/undo [n] file <path>`. Changes while reviewing require a fresh preview.
+If the protection snapshot fails, restoration stops before overwriting files.
+A full undo can remove or replace a symbolic link itself. It never follows
+a linked parent directory. Single-file undo refuses paths through links.
+
+Use ↑/↓ to focus an edit and PgUp/PgDn to read its diff. Space toggles one
+item, `A` selects all and `N` clears the selection. Press `y` to apply the
+checked items. Enter, Esc and `n` reject this request. Press `s` to configure
+future edits in this session. Returning from settings preserves your position
+and selection. Shell permissions are independent.
+
+Excluding even one hunk or rejecting a batch puts the affected files on the
+session's mandatory review list. This includes declining a write when a
+large file has no diff preview. Approving a later edit once keeps that protection. To remove it, choose **Protected files** in `/permissions` or
+press `s` then `p` during review, select one path and confirm.
+Protected paths survive reopening the session. Temporary grants expire on
+session change. A fork starts with its own list. Commands that may write
+files and external tools require confirmation while the list is active.
+These checks cover agent requests. They cannot prevent other processes from
+editing the workspace. In scripts and piped input, writes require
+`--allow-edits` even when an automatic policy would normally allow them.
 
 <!-- permissions-example:start -->
 ```json
@@ -336,7 +427,7 @@ the shell, `/sessions` picks one from inside the interface, and partial IDs are
 enough to resume. `par session delete ID` asks for confirmation in a terminal
 and requires `--yes` in scripts; `/session delete [ID]` confirms inside the
 TUI. PAR removes the conversation, messages, search rows, events, checkpoints,
-leases, and approvals atomically. par-code then removes its cost ledger and
+leases, and approvals atomically. par-code then removes protected paths, its cost ledger and
 host checkpoints in one transaction; provider-consent records are deliberately
 kept. A deleted session is marked as deleted, so the background checkpoint and
 memory-extraction writers skip it instead of writing new rows for a session
@@ -460,7 +551,7 @@ and continues with keyword memory search. Typical fields:
 | `max_tokens`, `top_p`, `temperature` | Generation limits (advanced) |
 | `context_window_tokens` | Model context window (default 128000; advanced) |
 | `context_budget_tokens` | When older turns collapse into a checkpoint (advanced) |
-| `bash_approval` | `ask` / `auto_project` / `always` (advanced) |
+| `bash_approval`, `edit_approval` | `ask` / `auto_project` / `always` (advanced) |
 | `tool_output_chars` | One tool result's preview cap (default 32768); the full output goes to `.par/tool-results/` |
 | `tool_output_retention_days` | How long spilled tool output is kept (default 7; `0` keeps forever) |
 | `max_candidates` | Default Best-of-N width |
@@ -545,7 +636,7 @@ Inside the interface:
 | `/goal`, `/max` | Autonomous goal with judge · Best-of-N width |
 | `/checkpoints`, `/checkpoint` | List · force a session checkpoint |
 | `/memory` | List, search, show, forget, export, or manage chat/embedding consent with `/memory consent [embedding] [on\|off]`; `/memory help` for forms |
-| `/resume` | Continue, restore, or discard an interrupted run |
+| `/resume [ID]`, `/resume restore [ID]`, `/resume list`, `/resume hide`, `/resume discard` | Continue a task, restore its history, list pending runs, hide the strip or confirm workspace-wide discard |
 | `/undo [n]`, `/undo [n] file <path>`, `/snapshots` | Roll the workspace or one file back · list snapshots |
 | `/image <path>`, `/image clear` | Attach a PNG/JPEG/WebP to the next turn (5 MiB each, 10 MiB per turn) |
 | `/skills`, `/distill` | List user skills · turn a workflow into one |
@@ -605,8 +696,8 @@ around it (history, memory search, snapshots) is local.
 
 **Can it edit files and run commands on its own?** It can, and that is why the
 permission ruleset, approval modes, and workspace snapshots exist. `deny` rules
-win over everything, delete-class commands always prompt, and `/undo` restores a
-snapshot.
+win in every mode. Select Ask in `/permissions` to review commands that can
+change files. Use `/undo` to preview a snapshot before restoring it.
 
 **How is it different from other terminal agents?** It is one process with no
 daemon or plugin layer, its state is a local SQLite file you can inspect, long

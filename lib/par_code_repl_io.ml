@@ -202,17 +202,15 @@ let load_initial_conv (ui : Par_code_ui.backend) (rt : Runtime.runtime) (target 
           next turns append to the same conversation (the explicit -c <id>
           path already does this through Runtime.load_conversation). *)
        (try Runtime.set_session_id rt sid with _ -> ());
-       Par_code_ui.render_notice ui (Printf.sprintf "Resumed most recent session: %s" sid);
        Some (Par_code_payload.sanitize conv)
      | Ok None -> Par_code_ui.render_warning ui "No prior session found."; None
      | Error e -> Par_code_ui.render_error ui (Printf.sprintf "Failed to load session: %s" e); None)
   | Resume_of id_or_prefix ->
-    (match Par_code_session.resolve_id id_or_prefix with
+    (match Par_code_session.resolve_scoped_id id_or_prefix with
      | Error msg -> Par_code_ui.render_error ui msg; None
      | Ok sid ->
        (match Runtime.load_conversation rt sid with
         | Ok (Some conv) ->
-          Par_code_ui.render_notice ui (Printf.sprintf "Resumed session: %s" sid);
           Some (Par_code_payload.sanitize conv)
         | Ok None -> Par_code_ui.render_error ui (Printf.sprintf "Session not found: %s" sid); None
         | Error e -> Par_code_ui.render_error ui (Printf.sprintf "Failed to load session %s: %s" sid (Par_code_setup.error_to_string e)); None))

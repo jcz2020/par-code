@@ -287,6 +287,42 @@ let reason_of_class ~argv = function
       (String.concat ", " paths)
   | Unknown -> Par_code_i18n.t "approval.unparsed"
 
+(* Match complete argv shapes only. Arbitrary targets, scripts and extra
+   arguments can change the operation, including publishing or cleaning. *)
+let routine_build = function
+  | ["make"] | ["make"; ("build" | "test" | "check")]
+  | ["dune"; ("build" | "runtest" | "test")]
+  | ["cargo"; ("build" | "check" | "test")]
+  | ["go"; ("build" | "test"); "./..."]
+  | ["go"; ("build" | "test")] | ["pytest"]
+  | [("npm" | "pnpm" | "yarn"); "test"]
+  | [("npm" | "pnpm" | "yarn"); "run"; "build"] -> true
+  | _ -> false
+
+(* Require both the requested name and the admitted path to be ordinary
+   project files. Do not infer safety from the presence of .git alone. *)
+let ordinary_target workspace path =
+  let root = Workspace.root workspace in
+  let safe_name name =
+    let lower = String.lowercase_ascii name in
+    not (is_sensitive_path lower) &&
+    not (String.starts_with ~prefix:".env." (Filename.basename lower)) &&
+    not (List.exists (function ".git" | ".par" | ".." -> true | _ -> false)
+           (String.split_on_char '/' lower))
+  in
+  let ordinary path =
+    try
+      let st = Unix.lstat path in
+      st.st_kind = Unix.S_REG && st.st_nlink = 1
+    with Unix.Unix_error (Unix.ENOENT, _, _) -> true
+       | Unix.Unix_error _ -> false
+  in
+  path <> "" && safe_name path &&
+  match Par_code_workspace.admit_file workspace path with
+  | Error _ -> false
+  | Ok target ->
+    path_under ~root target && safe_name target && ordinary target
+
 (** The whole bash approval policy as one pure decision.
 
     Order: [Always] → persisted exact patterns → commands that are never
@@ -295,7 +331,7 @@ let reason_of_class ~argv = function
     push) → unresolved shell expansions → mode. In [Ask] only the
     inspection commands are auto-approved when all their paths are inside
     the project; anything else still asks, preserving the old ask-mode
-    contract. [Auto_project] classifies every command. Persisted patterns
+    contract. [Auto_project] adds known build and test commands. Persisted patterns
     that still end in [*] are legacy wildcards from before v0.19.0 and are
     ignored; a new 'a' saves the exact command. *)
 let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
@@ -337,7 +373,8 @@ let screen_command ~(mode : [ `Ask | `Auto_project | `Always ])
     | `Auto_project ->
       if not has_git_root then
         Ask (Par_code_i18n.t "approval.outside")
-      else decide_by_path ()
+      else if inspect || routine_build argv then decide_by_path ()
+      else Ask "only routine project builds and tests run automatically"
     | `Always -> Allow
 
 let read_only_always_ask =
@@ -355,6 +392,7 @@ let command_may_write argv =
   else if git_runs_outside_or_pushes argv then true
   else
     match argv with
+    | "env" :: _ :: _ -> true
     | "git" :: sub :: _ -> not (List.mem sub git_read_subcommands)
     | [ "git" ] -> true
     | _ ->

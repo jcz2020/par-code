@@ -3051,3 +3051,63 @@ the PAR SDK dependency that ships bundled in the binary.
 ### Planning
 - Roadmap defined (v0.2.0 → v1.0.0): one user-perceivable capability per
   release. See README "Roadmap" and docs/DECISIONS.md.
+
+## Unreleased · M1
+
+- Restore and continue interrupted work under the original project and session.
+  Cancelling recovery restores the previous conversation and temporary permissions.
+- Pause checkpoints, Goal verification and queued prompts when the conversation
+  cannot be saved. Retry only the write, inspect changes, export the in-memory
+  conversation or cancel pending work. Report accounting failures separately.
+- Separate edit selection (`y`) from future permissions (`s`), keep the focused
+  diff visible and remember excluded files until explicitly removed in that session.
+- Enforce script write opt-in and mandatory confirmations before automatic
+  approval. Avoid guessing the target of concurrent workflow approvals.
+
+## Unreleased · M2
+
+- Open `par -c`, `par --continue ID` and `/sessions` at the latest exchange.
+  Page through earlier questions and answers with code and image placeholders
+  without invoking the model or changing saved messages.
+- Show interrupted runs separately from the open conversation. List or hide
+  pending work, continue or restore by unique run ID prefix, and review the
+  affected runs before discarding recovery data for the workspace.
+
+## Unreleased · M3
+
+- Show workspace changes and observed check results in turn summaries.
+  Preserve failed attempts, timeouts and cancellations across retries in a turn.
+- Preview overwrites, restores and removals before undo. Allow file selection
+  and cancellation. Stop when the preview is stale or protection fails.
+- Record an initial undo point even in an empty project.
+
+## Unreleased · M4
+
+- Switch session permissions with `/permissions` during or between turns.
+  Show Bash and edit settings together and require confirmation for full access.
+- Manage protected files from the same picker. Keep pending edits and
+  per-file review requirements intact when changing permissions.
+- Apply the current command policy to Goal verification on every check.
+  Honor mandatory review ahead of allow rules and restrict project automation
+  to routine edits and recognized builds and tests.
+
+## Unreleased · M5
+
+- Explain how to free space before retrying a failed conversation save when
+  SQLite reports a full database. Keep the diagnostic on stderr in scripts.
+- Send background warnings and errors to stderr in CLI mode so usage warnings
+  stay out of redirected answers.
+
+## Unreleased · M6
+
+- Keep queued input out of the previous session when recovery is cancelled
+  or fails. Stopping automation clears pending commands and prompts and
+  prevents automatic plan completion after a save retry.
+- Keep declined files under review even when a diff is unavailable.
+  Whole-workspace undo restores or removes leaf links without following them.
+- Limit startup vector rebuilds to stores of at most 128 memories, including
+  model and dimension changes. Explicit reindex refreshes complete indexes,
+  reports failures through its exit status and uses the configured database
+  for conversation history and memory operations.
+- Accept multi-word approval roles with exact spacing. Validate original
+  embedding header names before trimming in both configuration interfaces.

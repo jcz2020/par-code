@@ -426,6 +426,54 @@ let test_bounded_backfill_stays_pending () =
          | Some note -> string_contains note "backfilled 3 memories"
          | None -> false)))
 
+let test_full_rebuild_budget () =
+  with_vec_extension (fun () ->
+    with_temp_home (fun ~tmpdir:_ ->
+      let rows = ref 0 in
+      let embed texts =
+        rows := !rows + List.length texts;
+        Ok (List.map (fun _ -> Array.make 8 1.) texts)
+      in
+      let add db content =
+        ignore (add_mem db ~project_id:"p" ~kind:Gotcha ~content ~summary:content)
+      in
+      let check ?(force=false) model ~pending ~expected =
+        rows := 0;
+        let db =
+          match Par_code_memory.open_db ~embedding_fn:embed ~embedding_model:model
+                  ~dimension:8 ~max_auto_backfill:2 ~force_rebuild:force () with
+          | Ok db -> db
+          | Error (`Db_error msg) -> failf "open %s failed: %s" model msg
+        in
+        Fun.protect ~finally:(fun () -> Par_code_memory.close db) (fun () ->
+          Alcotest.(check int) "actual embedded rows" expected !rows;
+          Alcotest.(check int) "pending vectors" pending
+            (Par_code_memory.pending_backfill db);
+          if pending > 0 then begin
+            let note = Option.value ~default:"" (Par_code_memory.backfill_note db) in
+            Alcotest.(check bool) "reports total work" true
+              (string_contains note "full rebuild: 3 rows");
+            Alcotest.(check bool) "keyword recall stays usable" true
+              (List.exists (fun (m : Par_code_memory.memory) -> m.summary = "third")
+                 (recall_ok db ~project_id:"p" ~query:"third"))
+          end)
+      in
+      let seed = open_ok ~dimension:8 () in
+      List.iter (add seed) ["first"; "second"];
+      Par_code_memory.close seed;
+      check "first-model" ~pending:0 ~expected:2;
+      let extra = open_ok ~dimension:8 () in
+      add extra "third";
+      Par_code_memory.close extra;
+      check "first-model" ~pending:1 ~expected:0;
+      check ~force:true "first-model" ~pending:0 ~expected:3;
+      check "first-model" ~pending:0 ~expected:0;
+      check ~force:true "first-model" ~pending:0 ~expected:3;
+      check "second-model" ~pending:3 ~expected:0;
+      check "first-model" ~pending:0 ~expected:0;
+      check ~force:true "second-model" ~pending:0 ~expected:3;
+      check "second-model" ~pending:0 ~expected:0))
+
 let test_infer_dimension_from_first_write () =
   with_vec_extension (fun () ->
     with_temp_home (fun ~tmpdir:_ ->
@@ -484,4 +532,6 @@ let () =
           test_infer_dimension_from_first_write;
         Alcotest.test_case "bounded backfill stays pending" `Quick
           test_bounded_backfill_stays_pending;
+        Alcotest.test_case "full rebuild budget and forced refresh" `Quick
+          test_full_rebuild_budget;
       ] ]
