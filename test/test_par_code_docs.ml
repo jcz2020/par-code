@@ -113,17 +113,20 @@ let count_substring hay needle =
   if needle = "" then 0 else loop 0 0
 
 let test_par_pin_consistency () =
-  let version = "0.23.0-beta.20261219" in
+  let version = "0.23.2-beta.20261227" in
   let versioned = "v" ^ version in
   let project = repo_file "dune-project" in
   Alcotest.(check bool) "dune-project floor" true
     (find_substring project ("(par (>= " ^ version ^ "))") <> None);
+  Alcotest.(check bool) "generated opam floor" true
+    (find_substring (repo_file "par_code.opam") ("\"par\" {>= \"" ^ version ^ "\"}") <> None);
   List.iter
     (fun path ->
        let content = repo_file path in
+       let pins = count_substring content "opam pin add par" in
+       Alcotest.(check bool) (path ^ " pins PAR") true (pins > 0);
        Alcotest.(check int) (path ^ " every PAR pin uses the release tag")
-         (count_substring content "opam pin add par")
-         (count_substring content versioned))
+         pins (count_substring content ("par.git#" ^ versioned)))
     [ ".github/workflows/ci.yml";
       ".github/workflows/release.yml";
       "scripts/docker/linux-bundle.Dockerfile" ]
@@ -156,9 +159,28 @@ let test_followup_docs_coverage () =
     [ "flow_approval_test.sh"; "test_par_code_checkpoint";
       "endpoint-specific"; "tombstone" ]
 
+let test_strategy () =
+  let require source marker =
+    Alcotest.(check bool) marker true (find_substring source marker <> None)
+  in
+  let strategy = repo_file "docs/STRATEGY.md" in
+  let roadmap = repo_file "docs/ROADMAP.md" in
+  for i = 1 to 10 do require strategy (Printf.sprintf "| S%02d |" i) done;
+  for i = 7 to 12 do require roadmap (Printf.sprintf "| M%d |" i) done;
+  List.iter (fun path ->
+      let source = repo_file path in
+      List.iter (require source) ["STRATEGY.md"; "ROADMAP.md"])
+    ["README.md"; "AGENTS.md"];
+  List.iter (fun path ->
+      let source = repo_file path in
+      require source "diff --git separator is optional";
+      require source "No newline at end of file")
+    ["lib/par_code_config.ml"; "lib/par_code_setup.ml"]
+
 let () =
   Alcotest.run "par_code_docs"
     [ "docs", [
+        Alcotest.test_case "strategy and patch format" `Quick test_strategy;
         Alcotest.test_case "workflow example" `Quick test_workflow_example;
         Alcotest.test_case "MCP examples" `Quick test_mcp_examples;
         Alcotest.test_case "permissions example" `Quick test_permissions_example;

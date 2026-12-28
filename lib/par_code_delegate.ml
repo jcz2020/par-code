@@ -171,31 +171,32 @@ let text_of_batch (json : Yojson.Safe.t) : string =
   | `String t when String.length t > 0 -> t
   | _ -> "(subagent returned no text)"
 
-(* Pure and unit-tested. [invoke_parallel] returns successes and failures as
-   two lists, each in input order; this interleaves them back so slot i belongs
-   to task i. Entries are matched by their input text, in order, so duplicate
-   task strings still line up. Never compare the dispatch specs themselves:
-   they carry an approval handler (a function) and [(=)] would raise. *)
+(* The SDK returns each dispatch spec alongside its outcome. Give every
+   branch an opaque identity independent of text, even on partial failure. *)
+let batch_spec ~id task : Runtime.agent_dispatch_spec =
+  let system : Types.message =
+    { role = System; content_blocks = Message.content_of_string explore_system_prompt;
+      tool_calls = None; tool_call_id = None; name = None }
+  in
+  { agent_id = explore_agent_id; input = Some task; workspace = None;
+    approval_handler = None; blocking_approval = false;
+    conversation = Some { messages = [system]; metadata = ["task_id", `String id] } }
+
+let batch_id (spec : Runtime.agent_dispatch_spec) =
+  match spec.conversation with
+  | Some c -> (match List.assoc_opt "task_id" c.metadata with
+               | Some (`String id) -> id | _ -> "")
+  | None -> ""
+
 let merge_batch_results ~(inputs : string list)
     ~(successes : (string * Yojson.Safe.t) list)
     ~(failures : (string * Types.error_category) list) :
   [ `Ok of Yojson.Safe.t | `Failed of Types.error_category ] list =
-  let pending_successes = ref successes in
-  let pending_failures = ref failures in
-  List.map
-    (fun input ->
-       match !pending_successes with
-       | (s_input, json) :: rest when s_input = input ->
-         pending_successes := rest;
-         `Ok json
-       | _ ->
-         (match !pending_failures with
-          | (f_input, err) :: rest when f_input = input ->
-            pending_failures := rest;
-            `Failed err
-          | _ ->
-            `Failed
-              (Types.Internal (Printf.sprintf "no result for task %S" input))))
+  List.map (fun id ->
+    match List.assoc_opt id successes, List.assoc_opt id failures with
+    | Some result, None -> `Ok result
+    | None, Some err -> `Failed err
+    | _ -> `Failed (Types.Internal ("Missing or ambiguous result for task " ^ id)))
     inputs
 
 (* Validation is pure so it can be tested without a Runtime or an LLM. *)
@@ -271,19 +272,9 @@ let make_delegate_batch_tool
              Par_code_ui.render_delegation_start backend ~agent_type:at
                ~task:(Printf.sprintf "[%d/%d] %s" (i + 1) count task))
           parsed;
-        let inputs = List.map snd parsed in
-        let specs =
-          List.map
-            (fun (_at, task) ->
-               { Runtime.agent_id = explore_agent_id
-               ; input = Some task
-               ; workspace = None
-               ; approval_handler = None
-               ; blocking_approval = false
-               ; conversation = None
-               })
-            parsed
-        in
+        let specs = List.map (fun (_, task) ->
+          batch_spec ~id:(Types.Task_id.to_string (Types.Task_id.create ())) task) parsed in
+        let inputs = List.map batch_id specs in
         (match
            Runtime.invoke_parallel ~rt ~specs ~parallel_limit:4
              ~failure_policy:Types.Continue_on_failure ~cancellation_token:tok
@@ -294,13 +285,13 @@ let make_delegate_batch_tool
            let successes =
              List.map
                (fun (s : Runtime.parallel_success) ->
-                  (Option.value ~default:"" s.spec.input, s.result))
+                  (batch_id s.spec, s.result))
                batch.successes
            in
            let failures =
              List.map
                (fun ((spec : Runtime.agent_dispatch_spec), err) ->
-                  (Option.value ~default:"" spec.input, err))
+                  (batch_id spec, err))
                batch.failures
            in
            let merged = merge_batch_results ~inputs ~successes ~failures in

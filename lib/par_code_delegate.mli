@@ -20,15 +20,15 @@ val parse_batch_input : Yojson.Safe.t -> ((string * string) list, string) result
     and so is anything else but [explore]. Extracted from the tool handler so it
     can be tested without a Runtime. *)
 
+val batch_spec : id:string -> string -> Par.Runtime.agent_dispatch_spec
+val batch_id : Par.Runtime.agent_dispatch_spec -> string
+
 val merge_batch_results :
   inputs:string list ->
   successes:(string * Yojson.Safe.t) list ->
   failures:(string * Par.Types.error_category) list ->
   [ `Ok of Yojson.Safe.t | `Failed of Par.Types.error_category ] list
-(** Pure: [invoke_parallel] reports successes and failures as two lists, each in
-    input order. This interleaves them back so slot i answers task i, matching on
-    the task text in order (duplicate texts still line up). Never compares the
-    dispatch specs: they carry an approval handler, so [(=)] would raise. *)
+(** Merge by task ID. Missing and contradictory outcomes fail closed. *)
 
 val make_delegate_batch_tool :
   rt:Par.Runtime.runtime ->

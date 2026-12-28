@@ -219,7 +219,50 @@ class Handler(BaseHTTPRequestHandler):
                     }),
                 },
             }
-        if os.environ.get("MOCK_M1") and last_user >= 0:
+        if os.environ.get("MOCK_M1") and "team role:" in system_text:
+            task = msg_text(messages[last_user])
+            if ("team transient" in task and "Task review1" in task and
+                    body.get("model") == "review-model"):
+                self._json(503, {"error": {"message": "temporary outage"}})
+                return
+            if "Task plan" in task and "team retry" in task and not os.path.exists(LOG_FILE + ".go"):
+                self._json(400, {"error": {"message": "forced model error"}})
+                return
+            if (("team hold" in task and "Task explore1" in task) or
+                    ("team stale" in task and "Task review1" in task)):
+                for _ in range(240):
+                    if os.path.exists(LOG_FILE + ".go"):
+                        break
+                    time.sleep(0.1)
+            if "Task plan" in task:
+                text = json.dumps({"investigations": ["inspect", "inspect"],
+                                   "changes": ["first", "second"]})
+            elif "Task dev" in task and not turn_tool_results:
+                name = "two.txt" if "Task dev2" in task else "one.txt"
+                if "team conflict" in task:
+                    name = "one.txt"
+                if "team metadata" in task:
+                    name = ".par/team-note"
+                content = "done" if "team exact" in task else "done\n"
+                if "team mixed" in task:
+                    content = "done\n" if name == "one.txt" else "done"
+                text = None
+                tool_call = {"id": "call_team", "type": "function", "function": {
+                    "name": "write", "arguments": json.dumps({
+                        "path": name, "content": content, "create_dirs": False})}}
+            elif "Task verify" in task and not turn_tool_results:
+                text = None
+                tool_call = {"id": "call_verify", "type": "function", "function": {
+                    "name": "bash", "arguments": json.dumps({"argv": ["make", "test"]})}}
+            elif "Task review1" in task and "team rework" in task:
+                text = "Changes requested\nRepeat verification"
+            elif "team role: reviewer" in system_text:
+                text = "Passed\nInspected"
+            elif "Task deliver" in task:
+                text = "TEAM_DELIVERED"
+            else:
+                text = "Team response"
+        elif os.environ.get("MOCK_M1") and last_user >= 0:
             task = msg_text(messages[last_user])
             if (task.startswith("M1_hold") or task == "M4_wait" or
                     (task == "M1_edit" and turn_tool_results)):
@@ -227,7 +270,9 @@ class Handler(BaseHTTPRequestHandler):
                     if os.path.exists(LOG_FILE + ".go"):
                         break
                     time.sleep(0.1)
-            if task == "M1_goal" and not turn_tool_results:
+            if task == "M1_propose":
+                text = "/team"
+            elif task == "M1_goal" and not turn_tool_results:
                 tool_call = {
                     "id": "call_goal", "type": "function",
                     "function": {"name": "goal_done", "arguments": json.dumps({
@@ -256,6 +301,17 @@ class Handler(BaseHTTPRequestHandler):
                     "id": "call_shell", "type": "function",
                     "function": {"name": "bash", "arguments": json.dumps({
                         "argv": ["touch", "should-not-exist"]})}}
+                text = None
+            elif task == "M10_patch" and not turn_tool_results:
+                patch = ("--- a/skip.txt\n+++ b/skip.txt\n@@ -1 +1 @@\n-old\n+wrong\n"
+                         "--- a/add.txt\n+++ b/add.txt\n@@ -1 +1 @@\n-old\n"
+                         "\\ No newline at end of file\n+new\n"
+                         "--- a/drop.txt\n+++ b/drop.txt\n@@ -1 +1 @@\n-old\n+new\n"
+                         "\\ No newline at end of file\n")
+                tool_call = {
+                    "id": "call_patch", "type": "function",
+                    "function": {"name": "apply_patch", "arguments": json.dumps({
+                        "patch": patch, "dry_run": False})}}
                 text = None
             elif task.startswith("M1_edit") and not turn_tool_results:
                 edits = [{"old": f"before-{i}", "new": f"after-{i}"}

@@ -92,6 +92,55 @@ let test_patch_partial () =
       Alcotest.(check int) "second rejection recorded" 1
         (List.length decision.rejected))
 
+let test_patch_endings () =
+  let module P = Par.Apply_patch in
+  let marker = "\\ No newline at end of file\n" in
+  let patch =
+    "--- a/skip\n+++ b/skip\n@@ -1 +1 @@\n-no\n+yes\n" ^
+    "--- a/add\n+++ b/add\n@@ -1 +1 @@\n-x\n" ^ marker ^ "+x\n" ^
+    "--- a/drop\n+++ b/drop\n@@ -1 +1 @@\n-x\n+x\n" ^ marker ^
+    "--- a/both\n+++ b/both\n@@ -1 +1 @@\n-x\n" ^ marker ^ "+y\n" ^ marker ^
+    "--- a/shared\n+++ b/shared\n@@ -1,2 +1,2 @@\n-x\n+y\n end\n" ^ marker ^
+    "--- /dev/null\n+++ b/created\n@@ -0,0 +1 @@\n+done\n" ^ marker
+  in
+  let input = `Assoc ["patch", `String patch] in
+  let review = Option.get
+      (Par_code_edit_review.prepare ~cwd:"." ~tool:"apply_patch" ~input ()) in
+  let decision = get_input (review.decide [false;true;true;true;true;true]) in
+  let diff = Yojson.Safe.Util.(decision |> member "patch" |> to_string) in
+  let ast = Result.get_ok (P.parse_diff diff) in
+  let before = ["add","x"; "drop","x\n"; "both","x"; "shared","x\nend"] in
+  match P.apply ~read_file:(fun p -> List.assoc_opt p before)
+          ~file_exists:(fun p -> List.mem_assoc p before) ast with
+  | Error e -> Alcotest.fail (P.string_of_apply_error e)
+  | Ok result ->
+    Alcotest.(check (list (pair string string))) "selected files and bytes"
+      ["add","x\n"; "both","y"; "created","done"; "drop","x"; "shared","y\nend"]
+      (List.sort compare result.staged)
+
+let test_write_endings () =
+  with_temp_dir (fun dir ->
+      let middle = String.concat "" (List.init 15 (fun i -> string_of_int i ^ "\n")) in
+      let text first tail = first ^ "\n" ^ middle ^ tail in
+      let check old_tail new_tail =
+        write_file (Filename.concat dir "w.txt") (text "first" old_tail);
+        let input = `Assoc ["path", `String "w.txt"; "content", `String (text "FIRST" new_tail)] in
+        let review = Option.get
+            (Par_code_edit_review.prepare ~cwd:dir ~tool:"write" ~input ()) in
+        Alcotest.(check int) "separate last change" 2 (List.length review.items);
+        let choose bits expected =
+          let decision = get_input (review.decide bits) in
+          Alcotest.(check string) "complete content" expected
+            Yojson.Safe.Util.(decision |> member "content" |> to_string)
+        in
+        choose [true;false] (text "FIRST" old_tail);
+        choose [false;true] (text "first" new_tail)
+      in
+      List.iter (fun (old_tail,new_tail) -> check old_tail new_tail)
+        ["old","new"; "old","new\n"; "old\n","new"; "end","end\n";
+         "end\n","end"; "end","end\nnext"; "end\nnext","end";
+         "old\ntail","new\ntail"; "old\n","new\n\n"])
+
 let test_write_partial () =
   with_temp_dir (fun dir ->
       let old_lines =
@@ -254,6 +303,8 @@ let () =
     [ "review", [
         Alcotest.test_case "edit partial" `Quick test_edit_partial;
         Alcotest.test_case "patch partial" `Quick test_patch_partial;
+        Alcotest.test_case "patch partial EOF markers" `Quick test_patch_endings;
+        Alcotest.test_case "write partial EOF selection" `Quick test_write_endings;
         Alcotest.test_case "write partial" `Quick test_write_partial;
         Alcotest.test_case "dependent partial" `Quick test_edit_dependent_partial_is_rejected;
         Alcotest.test_case "trailing newline" `Quick test_trailing_newline_preview;

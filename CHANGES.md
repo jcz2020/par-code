@@ -3111,3 +3111,54 @@ the PAR SDK dependency that ships bundled in the binary.
   for conversation history and memory operations.
 - Accept multi-word approval roles with exact spacing. Validate original
   embedding header names before trimming in both configuration interfaces.
+
+## Unreleased · PAR SDK 0.23.1-beta.20261226
+
+- Review adjacent file patches independently, including partial selections
+  across file boundaries. The SDK checks hunk lengths before review.
+- Keep completed answers when checkpoint cleanup reports an error, including
+  during recovery. Retrying the save uses the same runtime and never replays
+  the task. A script receives cleanup warnings on standard error and keeps
+  the answer on standard output.
+
+## Unreleased · Local coding team preview
+
+- Process consecutive terminal submissions one at a time. Keep extended
+  help sections visible and preserve spacing in text output.
+- Install the vector extension alongside the executable on both recognized
+  macOS system identifiers. Finalize usage queries once on every exit path.
+- Associate delegated results with task IDs, including identical prompts
+  with different outcomes. Run confirmed coding teams with `/team`, inspect
+  and cancel work with `/agents` and view recorded team usage with `/cost`.
+- Add role model preferences, constrained command execution, sequential
+  approvals, independent versioned reviews and a single rework cycle.
+  Require a successful integration command and refuse uncertain replays.
+- Preview `/team --parallel` in trusted projects. Preserve work in separate
+  directories when paths conflict or the staged bytes differ from review.
+  Some trailing-newline changes await PAR #76.
+- Add versioned `/roles` and `/teams` catalogues, opt-out local feedback,
+  evaluated drafts after three accepted runs, optional manual skills and
+  explicit template activation. See [acceptance notes](docs/M7-TEAM-QA.md).
+
+## Unreleased · PAR SDK 0.23.2-beta.20261227
+
+- Resolve the PAR #76 limitation above. Parallel delivery now supports a
+  mix of text files with and without a final newline. Missing staged files,
+  byte mismatches and executable bit changes still block integration.
+- Preserve final newline markers when approving part of a patch or file
+  overwrite. A rejected change to the ending leaves the original bytes
+  intact. See [verification results](docs/PAR-0.23.2-QA.md).
+
+## Unreleased · Coding team review
+
+- Retain completed task evidence when a workspace changes. A blocked
+  review takes precedence over a retryable failure in a sibling task.
+- Stop integration when a worker file falls outside the snapshot. Recheck
+  directory identity and raw bytes before removing delivered workspaces.
+- Revalidate edit targets after approval, respect Project mode outside Git,
+  and distinguish provider paths with different case on resume.
+- Require confirmation for project and remote role skills. Keep cleared
+  learning records cleared across concurrent sessions. Separate workflow
+  evidence by model routes and skill versions.
+- Recognize extra spaces in live team controls and distinguish session
+  costs from the selected team's usage. See [review results](docs/TEAM-REVIEW-QA.md).

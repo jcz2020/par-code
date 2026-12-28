@@ -1293,6 +1293,10 @@ let commands : (string * string) list =
     ("/skills", "List custom skills (reload: /skills reload)");
     ("/distill", "Turn a repeated workflow into a skill (--id/--user/--force)");
     ("/resume", "Pending runs: /resume [ID] or /resume list, restore, hide, discard");
+    ("/team", "Propose a coding team (/team [--parallel] <goal>)");
+    ("/roles", "Manage versioned read-only investigation roles");
+    ("/teams", "Manage team templates and local learning");
+    ("/agents", "Inspect team tasks, models, costs, cancellation and retries");
     ("/flow", "Run a file-defined workflow (/flow run|status|cancel|resume)");
     ("/mcp", "List the MCP servers and the tools they expose");
     ("/undo", "Restore the workspace or one file (/undo [n] [file PATH])");
@@ -1314,6 +1318,7 @@ let command_groups : (string * string list) list =
                    "/cost"; "/reset" ]);
     ("Work", [ "/permissions"; "/plan"; "/build"; "/goal"; "/max" ]);
     ("Continuity", [ "/checkpoint"; "/checkpoints"; "/resume"; "/memory" ]);
+    ("Team", [ "/team"; "/agents"; "/roles"; "/teams" ]);
     ("Skills & tools", [ "/skills"; "/distill"; "/flow"; "/mcp" ]);
     ("Workspace", [ "/undo"; "/snapshots" ]);
     ("Input", [ "/image" ]);
@@ -1367,13 +1372,11 @@ let render_help backend =
          (fun i sec -> if i = 0 then sec else text " " :: sec)
          sections)
   in
-  let image =
-    vcat
-      (with_blank_between
-         (List.map command_section command_groups
-          @ List.map key_section key_groups))
-  in
-  render_line backend image
+  (* The transcript folds large entries. Keep the command index and key
+     reference separate so the last sections stay visible without a mouse. *)
+  List.iter (fun group ->
+    render_line backend (vcat (command_section group @ [text " "]))) command_groups;
+  render_line backend (vcat (with_blank_between (List.map key_section key_groups)))
 
 let render_help_core backend =
   let item name desc = textf "  %-12s %s" name desc in

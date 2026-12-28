@@ -41,10 +41,19 @@ let test_policy () =
     activate "fork";
     check "no fork inheritance" false (Policy.needs_review ());
     check "no temporary grant" true (Policy.permission () = Default);
+    Policy.exclude ~workspace ["b.txt"];
+    Policy.switch Allow;
+    Policy.with_resumed_session ~db_path ~scope:dir ~sid:"A" (fun () ->
+      check "resume without temporary grants" true (Policy.permission () = Ask);
+      check "old protected" true (requires ["a.txt"]);
+      check "current protected" true (requires ["b.txt"]));
+    check "returned to caller" true (Policy.permission () = Allow);
+    check "old exclusion remains scoped" false (requires ["a.txt"]);
     Policy.activate ~db_path ~scope:"other" ~sid:"A";
     check "project isolation" false (Policy.needs_review ());
     activate "A";
     check "reopen" true (requires ["./a.txt"]);
+    check "temporary protection not persisted" false (requires ["b.txt"]);
     check "temporary grant expired" true (Policy.permission () = Default);
     Result.get_ok (Policy.remove (List.hd (Policy.protected ())));
     activate "A";
@@ -74,9 +83,18 @@ let test_hunks () =
     check "still protected" true (Policy.requires ~workspace ["a.txt"]);
     let first = "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n" in
     let adjacent = patch_review dir workspace (first ^ patch) in
-    check "ambiguous headers cannot hide a target" true
-      (List.mem "a.txt" (Par_code_tool_review.paths adjacent.items) ||
-       adjacent.decide (List.map (fun _ -> true) adjacent.items) = None);
+    Alcotest.(check (list string)) "one review item per hunk across adjacent files"
+      ["b.txt"; "a.txt"; "a.txt"] (Par_code_tool_review.paths adjacent.items);
+    (match adjacent.decide [false; true; false] with
+     | None -> Alcotest.fail "second file cannot be selected independently"
+     | Some choice ->
+       let diff = Yojson.Safe.Util.(choice.input |> member "patch" |> to_string) in
+       match Apply_patch.parse_diff diff with
+       | Ok [{ new_path = "a.txt"; hunks = [{ old_start = 1; _ }]; _ }] -> ()
+       | _ -> Alcotest.fail "selection leaked into a different file or hunk");
+    let malformed = patch_review dir workspace (first ^ "+unexpected\n") in
+    check "malformed patch cannot be approved" true
+      (malformed.decide (List.map (fun _ -> true) malformed.items) = None);
     let review = patch_review dir workspace
         (first ^ "diff --git a/a.txt b/a.txt\n" ^ patch) in
     let targets = Par_code_tool_review.paths review.items in
@@ -163,6 +181,15 @@ let test_save_error () =
       (render ~language:En ~interactive:true msg))
     ["Internal error: SQLite error: BUSY"; "FULL"; "Internal error: Conversation save: CONSTRAINT"]
 
+let test_terminal_cleanup () =
+  let completed = Par_code_turn_save.completed_with_cleanup_error in
+  let detail = "Invoke id completed but checkpoint cleanup failed: unavailable" in
+  check "terminal cleanup" true (completed (Types.Internal detail));
+  List.iter (fun e -> check "other failure" false (completed e))
+    [Types.External_failure detail; Types.Internal "Invoke ";
+     Types.Internal "Invoke id failed: checkpoint cleanup failed: unavailable";
+     Types.Internal "Invoke  completed but checkpoint cleanup failed: unavailable"]
+
 let test_save () =
   let writes = ref 0 and errors = ref 0 and runs = ref 0 in
   let write () =
@@ -185,5 +212,6 @@ let () =
        Alcotest.test_case "create, delete and rename targets" `Quick test_file_operations;
        Alcotest.test_case "unreadable list" `Quick test_failed_policy;
        Alcotest.test_case "mandatory gates" `Quick test_gate ];
-     "save", [Alcotest.test_case "retry the write only" `Quick test_save;
+     "save", [Alcotest.test_case "terminal cleanup error" `Quick test_terminal_cleanup;
+              Alcotest.test_case "retry the write only" `Quick test_save;
               Alcotest.test_case "database full guidance" `Quick test_save_error]]

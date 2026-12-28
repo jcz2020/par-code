@@ -21,6 +21,10 @@ never needs a browser, an IDE plugin, or a background daemon.
 
 ---
 
+The first application is everyday software development. The longer-term
+goal is a team of agents that learns reusable ways of working from outcomes
+you approve. Local models and local data remain first-class options.
+
 ## Quick start
 
 ```sh
@@ -226,6 +230,11 @@ queued prompts and commands. Press `q` and confirm to exit with unsaved messages
 by retrying. In scripts, `par ask` keeps the answer on standard output, reports
 the failed save on standard error and exits with a nonzero status.
 
+If a turn finishes but checkpoint cleanup fails, par keeps the final answer
+and reports a warning. If saving is paused, free space and press `r` in that
+same session. The save also lets the runtime retire the completed task.
+Running the task again could repeat changes already made on disk.
+
 ### Plan mode
 
 `/plan` switches to a read-only planner: it can read files, search, and inspect
@@ -293,6 +302,77 @@ approver defaults to `user` and must be one of the step's allowed roles —
 otherwise par-code prints the allowed roles and the usage line and leaves the
 run suspended. For a role with spaces, type the full name as in
 `/flow approve <run-id> release manager`. Internal spaces must match exactly.
+
+### Coding teams (unreleased preview)
+
+In Build mode, use a trusted local project with protection snapshots enabled.
+Start with a single writer. A model can also suggest a team. Review the roles,
+models, tools and token budget before starting. Press `e` to edit the goal,
+`t` to select a saved template, `p` to change parallelism, `y` to start or
+`n` to decline. The Lead creates the detailed task list after confirmation.
+
+```text
+/team Fix the parser and add a regression test
+/agents
+/agents review1
+/cost
+```
+
+Up to four investigations can run together. A Developer implements the
+change. An independent Reviewer may request one round of rework. Final
+verification requires a successful build or test command. Inspect the
+recorded checks with `/agents verify`. A blocked run keeps its evidence.
+`/cost` separates the main session from the selected team run. Each role's
+total includes its retries and rework.
+
+| Action | Command |
+|---|---|
+| Inspect or stop active work | `/agents`, `/agents cancel TASK`, `/agents stop` |
+| Reopen a saved run in this project | `/agents runs`, then `/agents use RUN` |
+| Continue a safe stage or retry the indicated task | `/agents resume`, `/agents retry TASK` |
+| Inspect or change future model preferences | `/agents models`, `/agents models reviewer PROFILE/MODEL`, `/agents models reviewer main` |
+| Create a read-only investigator and a template | `/roles create analyst Check migration risks`, then `/teams create migration analyst` |
+| Start a saved template or save a delivered team | `/team @migration GOAL`, `/teams save NAME` |
+
+For roles and templates use `show ID`, `edit ID ...`, `copy ID NEW`,
+`disable ID`, `rollback ID VERSION`, `export ID FILE.json` or
+`import FILE.json`. Insert `--user` after the command name for the user
+catalogue. Project templates require explicit import and confirmation.
+Review project and remote skill instructions separately before starting,
+including skills that share a name with a personal skill. A changed skill
+or provider endpoint pauses a resumed run. Project mode asks before running
+builds outside a Git repository. If you edit a file during approval, review
+the updated file before retrying the change.
+
+Model routes are fixed per run. A temporary failure before any tool use can
+fall back to the main model once. Review uncertain progress manually before
+issuing another task.
+
+`/team --parallel GOAL` allows two writers in separate temporary directories.
+External commands can still access other directories. Text files with and
+without a final newline can be delivered together. Before integration, par
+checks the staged bytes and executable bits against the reviewed files.
+Conflicts, changes after review and unsupported patches stop integration.
+Files left outside the worker snapshot, including ignored build output,
+also block delivery. Inspect and preserve the work in the retained directories.
+Inspect the retained paths in `/agents`. Use `/undo` for a protected
+write-back and `/agents cleanup` to confirm deletion of delivered directories.
+Cleanup rechecks the directory identity and file contents. Older runs without
+byte-level evidence require manual inspection and cleanup.
+
+**Local learning** records structured results by default. Use
+`/teams learning off` to stop recording or `on` to resume. Give feedback
+with `/agents accept feature` or `/agents reject feature`. After three
+distinct accepted runs with the same category, workflow, model endpoints
+and skill versions, inspect
+`/teams learning show feature`, compare `/teams learning evaluate feature`,
+or run `/teams learning trial feature GOAL` with normal permissions.
+Trials can modify files. Confirm `/teams learning enable feature` to save
+the team and role, or `/teams learning skill feature` to save a manual skill.
+Model suggestions require a separate choice. Use `/teams learning history`,
+`/teams learning export results.json` or `/teams learning clear` to manage
+the data. Clearing learning leaves saved templates and PAR run history,
+including task goals and outputs, intact.
 
 ### Custom skills
 
@@ -713,17 +793,22 @@ time.
 
 ## Roadmap
 
-Each release ships one user-facing capability. Shipped so far: interactive
-agent, one-line install, project memory with hybrid search, checkpoint-based
-continuity, plan mode, subagents, goal mode with a judge, Best-of-N reasoning,
-custom skills, workflows, MCP, permissions with snapshots, and the full-screen
-terminal UI. Next milestone is v1.0.0: core-parity stabilisation.
+The released tool includes coding, local memory, delegation, workflows,
+permissions, snapshots and recovery. The [strategy](docs/STRATEGY.md) and
+[roadmap](docs/ROADMAP.md) distinguish shipped capabilities from work on
+role-based teams, independent review, isolated parallel development and
+learning from accepted work. Desktop, mobile and optional cloud services
+are longer-term goals.
 
 [`CHANGES.md`](CHANGES.md) is the authoritative release log;
 [`docs/DECISIONS.md`](docs/DECISIONS.md) records the reasoning behind each
 design change.
 
 ## 中文速览
+
+源码预览支持在 Build 模式下输入 `/team <目标>`，确认分工后开始协作。
+用 `/agents` 查看进度，`/agents stop` 停止。`/team --parallel <目标>` 仅适用于可信项目。
+命令仍可能访问工作目录外的文件。详见[本轮验收与限制](docs/M7-TEAM-QA.md)。
 
 `par-code` 是一个开源的终端 AI 编码助手：在命令行里用自然语言描述需求，它会读代码、
 改文件、跑命令并自己验证结果。全屏终端界面、按项目保存的长期记忆、计划模式、目标模式、

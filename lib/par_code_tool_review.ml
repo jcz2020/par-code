@@ -33,7 +33,7 @@ let decide ~workspace (review : Review.t) answer =
     Review.record_rejected (List.map (fun (item : Review.item) -> item.label) review.items);
     decline
 
-let hook ~rt ~ui ~allow_noninteractive_edits (ctx : Hook.tool_call_context) =
+let hook ?workspace ?protection_workspace ?admit_target ?(label = "") ~rt ~ui ~allow_noninteractive_edits (ctx : Hook.tool_call_context) =
   let rules = Permissions.load () in
   let action = Permissions.decide ~rules ctx in
   let interactive = Par_code_ui.modal_installed () in
@@ -54,8 +54,9 @@ let hook ~rt ~ui ~allow_noninteractive_edits (ctx : Hook.tool_call_context) =
          ctx.tool_name (Yojson.Safe.to_string ctx.input)) then Hook.Allow else decline
   else if not editing then Permissions.hook rules ctx
   else
-    let workspace = Runtime.workspace rt in
-    let review = Review.prepare ~cwd:(Sys.getcwd ()) ~workspace
+    let workspace = Option.value workspace ~default:(Runtime.workspace rt) in
+    let protection = Option.value protection_workspace ~default:workspace in
+    let review = Review.prepare ~cwd:(Workspace.root workspace) ~workspace
         ~tool:ctx.tool_name ~input:ctx.input () in
     (* A file may exceed the preview limit even when its path is known. *)
     let targets = match review with
@@ -68,7 +69,10 @@ let hook ~rt ~ui ~allow_noninteractive_edits (ctx : Hook.tool_call_context) =
             | _ -> [])
          | _ -> [])
     in
-    if ctx.tool_name = "apply_patch" && targets = [] then begin
+    if Option.fold ~none:false ~some:(fun allowed ->
+        targets = [] || not (List.for_all allowed targets)) admit_target then
+      Hook.Block { reason = "Target outside this role's write permissions" }
+    else if ctx.tool_name = "apply_patch" && targets = [] then begin
       let reason = "Cannot verify patch targets or hunk lengths. No files changed." in
       Par_code_ui.notify_warning reason;
       Hook.Block { reason }
@@ -82,21 +86,34 @@ let hook ~rt ~ui ~allow_noninteractive_edits (ctx : Hook.tool_call_context) =
         Par_code_workspace.has_git_repo ~root:(Workspace.root workspace) &&
         List.for_all (Par_code_approvals.ordinary_target workspace) targets
       in
-      if not (force || Policy.requires ~workspace targets ||
+      if not (force || Policy.requires ~workspace:protection targets ||
               Par_code_edit_preview.should_ask ~policy ~routine) then Hook.Allow
-      else match review with
+      else
+      let stamp () = Par_code_file_revision.targets workspace targets in
+      let before = stamp () in
+      let current () =
+        Result.is_ok before && before = stamp () &&
+        Option.fold ~none:true ~some:(fun allowed -> List.for_all allowed targets) admit_target
+      in
+      let stale () =
+        let reason = "Edit target changed or unverifiable. Review the file again." in
+        Par_code_ui.notify_warning reason;
+        Hook.Block {reason}
+      in
+      match review with
       | None ->
         if confirm (Lazy.force ui)
-            (Printf.sprintf "Allow %s once without a diff preview?\n%s"
-               ctx.tool_name (Yojson.Safe.to_string ctx.input))
-        then Hook.Allow
+            (Printf.sprintf "%sAllow %s once without a diff preview?\n%s"
+               label ctx.tool_name (Yojson.Safe.to_string ctx.input))
+        then (if current () then Hook.Allow else stale ())
         else begin
-          Policy.exclude ~workspace targets;
+          Policy.exclude ~workspace:protection targets;
           Review.record_rejected targets;
           decline
         end
       | Some r ->
         let items = List.map (fun (i : Review.item) -> i.label, i.lines) r.items in
         let answer = Par_code_ui.prompt_multi_review ~backend:(Lazy.force ui)
-            ~title:r.title ~items () in
-        decide ~workspace r answer
+            ~title:(label ^ r.title) ~items () in
+        if Option.is_some answer && not (current ()) then stale ()
+        else decide ~workspace:protection r answer

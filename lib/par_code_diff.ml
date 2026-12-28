@@ -20,10 +20,18 @@ let split_lines (s : string) : string list =
    worth; the fallback still shows every old and new line, just not paired. *)
 let max_cells = 4_000_000
 
-let ops (old_text : string) (new_text : string) : op list =
+let ops ?(respect_endings = false) (old_text : string) (new_text : string) : op list =
   let a = Array.of_list (split_lines old_text) in
   let b = Array.of_list (split_lines new_text) in
   let n = Array.length a and m = Array.length b in
+  (* A selectable patch can share a context line only when both sides
+     agree about its terminator, including when appending after EOF. *)
+  let old_unterminated = respect_endings && not (String.ends_with ~suffix:"\n" old_text) in
+  let new_unterminated = respect_endings && not (String.ends_with ~suffix:"\n" new_text) in
+  let equal i j =
+    a.(i) = b.(j) &&
+    (old_unterminated && i = n - 1) = (new_unterminated && j = m - 1)
+  in
   if n * m > max_cells then
     List.map (fun l -> Del l) (Array.to_list a)
     @ List.map (fun l -> Add l) (Array.to_list b)
@@ -32,14 +40,14 @@ let ops (old_text : string) (new_text : string) : op list =
     for i = n - 1 downto 0 do
       for j = m - 1 downto 0 do
         dp.(i).(j) <-
-          (if a.(i) = b.(j) then dp.(i + 1).(j + 1) + 1
+          (if equal i j then dp.(i + 1).(j + 1) + 1
            else max dp.(i + 1).(j) dp.(i).(j + 1))
       done
     done;
     let out = ref [] in
     let i = ref 0 and j = ref 0 in
     while !i < n || !j < m do
-      if !i < n && !j < m && a.(!i) = b.(!j) then begin
+      if !i < n && !j < m && equal !i !j then begin
         out := Keep a.(!i) :: !out;
         incr i;
         incr j

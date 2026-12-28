@@ -4320,6 +4320,9 @@ let pump (t : t) ~(tick : t -> unit) =
   let drained = ref 0 in
   while
     t.running
+    (* Leave the next line in Notty until read_line has consumed this one.
+       In-turn submissions use the separate queue and keep draining. *)
+    && Option.is_none t.submitted
     && !drained < max_events_per_poll
     && (Notty_unix.Term.pending t.term || select_ready read_fd 0.0)
   do

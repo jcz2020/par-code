@@ -641,3 +641,51 @@ let undo_file ~root ~index ~path =
   let* file = select_file p path in
   let* msg = apply file in
   Ok (msg, List.map snd p.changes)
+
+(* Materialise only the captured tree, never the live project index. A
+   checkout into an empty private directory must not introduce links. *)
+let export_workspace ~root ~baseline =
+  let* modes = run_git ~root ["ls-tree"; "-r"; "-z"; baseline] in
+  if List.exists (fun line -> not (String.starts_with ~prefix:"100" line))
+      (split_nul modes) then Error "Parallel workspaces require regular files"
+  else
+    let tmp = Unix.realpath (Filename.get_temp_dir_name ()) in
+    let temp_dir = if Filename.dirname tmp = Unix.realpath "/tmp" &&
+        (Unix.stat tmp).st_uid = Unix.getuid () && (Unix.stat tmp).st_perm land 0o077 = 0
+      then tmp else "/tmp" in
+    let dir = Filename.temp_dir ~temp_dir "par-team-" "" |> Unix.realpath in
+    let index = Filename.temp_file "par-export-" ".index" in
+    Fun.protect ~finally:(fun () -> try Sys.remove index with Sys_error _ -> ()) (fun () ->
+      let* _ = run_git ~root ~index ["read-tree"; baseline] in
+      let* _ = run_git ~root ~index ["checkout-index"; "-a"; "--prefix=" ^ dir ^ "/"] in
+      Ok dir)
+
+let worker_tree ~root ~baseline ~worker =
+  let dir = Filename.temp_dir "par-index" "" in
+  let index = Filename.concat dir "index" in
+  Fun.protect ~finally:(fun () ->
+    List.iter (fun p -> try Sys.remove p with _ -> ()) [index; index ^ ".lock"];
+    (try Unix.rmdir dir with _ -> ())) (fun () ->
+      let git args = run_argv ~index
+          (Array.of_list (["git"; "--git-dir"; git_dir root; "--work-tree"; worker] @ args)) in
+      let* _ = git ["read-tree"; baseline] in
+      let* _ = git ["add"; "-A"; "--"; ":/"] in
+      (* A worker starts with exactly the captured files. Anything still
+         outside this index would silently disappear at integration. *)
+      let* omitted = git ["ls-files"; "--others"; "-z"; "--"; ":/"] in
+      if omitted <> "" then Error "Worker contains untracked or ignored files. Workspace retained."
+      else
+      let* tree = git ["write-tree"] in
+      Ok (String.trim tree))
+
+let team_diff ~root ~baseline ~tree =
+  let* paths = run_git ~root ["diff";"--no-renames";"--name-only";"-z";baseline;tree;"--"] in
+  Ok (split_nul paths)
+
+let snapshot_tree ~root ~baseline =
+  let* tree = run_git ~root ["rev-parse"; "--verify"; baseline ^ "^{tree}"] in
+  Ok (String.trim tree)
+
+let team_patch ~root ~baseline ~tree =
+  run_git ~root ["-c";"core.quotePath=false";"diff";"--no-ext-diff";"--no-textconv";
+    "--no-renames";"--no-color";baseline;tree;"--"]

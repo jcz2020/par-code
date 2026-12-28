@@ -29,4 +29,4 @@
 (install
  (section bin)
  (files (vec0.dylib as vec0.dylib))
- (enabled_if (= %{system} "macos")))
+ (enabled_if (or (= %{system} "macosx") (= %{system} "macos"))))

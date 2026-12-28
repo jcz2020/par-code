@@ -32,3 +32,5 @@ val current_snapshot : session_id:string -> snapshot
 
 val snapshot : t -> session_id:string -> snapshot
 (** Read persisted counters for [session_id]. Unknown sessions yield zeros. *)
+
+val observe_team : (Par.Types.event -> unit) -> (unit -> 'a) -> 'a

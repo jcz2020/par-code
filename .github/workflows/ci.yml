@@ -63,12 +63,21 @@ jobs:
       # installed and usable). Intermittent on fresh runners without cache.
       - name: Pin PAR SDK
         run: |
-          opam pin add par https://github.com/jcz2020/par.git#v0.23.0-beta.20261219 -y || rc=$?
+          opam pin add par https://github.com/jcz2020/par.git#v0.23.2-beta.20261227 -y || rc=$?
           if [ -n "${rc:-}" ] && [ "$rc" -ne 31 ]; then exit "$rc"; fi
       - name: Install dependencies
         run: opam install . --deps-only --with-test
       - name: Build
         run: opam exec -- dune build
+      - name: Verify installed executable and vector extension
+        run: |
+          prefix="$(mktemp -d)"
+          opam exec -- dune install --prefix "$prefix" par_code
+          "$prefix/bin/par" --version
+          case "$RUNNER_OS" in
+            macOS) test -s "$prefix/bin/vec0.dylib" ;;
+            Linux) test -s "$prefix/bin/vec0.so" ;;
+          esac
       - name: Test
         run: opam exec -- dune runtest
       - name: Install tmux (Linux)

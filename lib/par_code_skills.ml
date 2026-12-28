@@ -28,7 +28,7 @@ let custom : (string, entry) Hashtbl.t = Hashtbl.create 16
 let reserved_commands =
   [ "help"; "session"; "health"; "reset"; "checkpoint"; "checkpoints";
     "quit"; "exit"; "cost"; "permissions"; "plan"; "build"; "max"; "goal";
-    "skills"; "distill"; "dream" ]
+    "skills"; "distill"; "dream"; "team"; "agents"; "roles"; "teams" ]
 
 let builtin_skill_ids =
   List.map (fun (d : Types.skill_descriptor) -> d.id) Builtin_skills.builtin_skills

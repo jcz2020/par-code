@@ -1478,9 +1478,22 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
     Par_code_ui.notify_success
       (Printf.sprintf "verbosity \xe2\x86\x92 %s" (verbosity_label v))
   in
+  let team = Par_code_team_ui.create rt ui screen scope in
+  let team_proposal = ref None in
+  let team_progress token run =
+    Par_code_screen.set_turn_active screen true;
+    turn_token_ref := Some token;
+    in_invoke := true;
+    Fun.protect ~finally:(fun () ->
+        Par_code_screen.set_turn_active screen false;
+        turn_token_ref := None;
+        in_invoke := false)
+      (fun () -> with_progress run)
+  in
   let immediate_command (line : string) : bool =
     let trimmed = String.trim line in
     match String.split_on_char ' ' trimmed with
+    | _ when Par_code_team_ui.live team (Par_code_team_ui.words trimmed) -> true
     | "/permissions" :: _ ->
       Par_code_screen.permissions screen;
       true
@@ -2005,6 +2018,9 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 join_appendices
                   [ build_instructions_appendix (); memory_appendix;
                     plan_appendix; goal_appendix;
+                    (if chained || !Par_code_mode.current <> Build || goal_appendix <> None
+                     then None else Some
+                       "For a large coding task needing several roles and independent review, you may propose a team before doing work. Reply with just /team to show the user a proposal. Never claim it has started.");
                     Par_code_edit_review.take_rejected_appendix () ]
               in
                let turn_appendix =
@@ -2275,6 +2291,13 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                           ("turn aborted (doom loop) \xe2\x80\x94 " ^ r)));
                   doom_abort := false; doom_force_judge := false;
                   cancel_pending := false
+                | Error (e, final) when Par_code_turn_save.completed_with_cleanup_error e ->
+                  conv := Some (finish_conversation final);
+                  Par_code_turn_save.show_completed ui ~streamed:!streamed_text final;
+                  Par_code_ui.render_warning ui (Par_code_setup.error_to_string e);
+                  consecutive_invoke_errors := 0;
+                  incr turn_count;
+                  save_conv ()
                 | Error (e, recovered_conv) ->
                    conv := Some (finish_conversation recovered_conv);
                    (if turn_images <> []
@@ -2349,6 +2372,10 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                  consecutive_invoke_errors := 0;
                 incr turn_count;
                 save_conv ();
+                (if not (!stop_after_save || !turn_cancelled || chained) &&
+                    mode_before_invoke = Build && goal_appendix = None &&
+                    Option.map String.trim resp.text = Some "/team" &&
+                    resp.finish_reason = Stop then team_proposal := Some message);
                  if not !stop_after_save && not env_no_ckpt && ckpt_enabled then begin
                    (match mem_db, !conv, !session_id with
                     | Some t, Some c, Some sid ->
@@ -2795,6 +2822,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
         let parts = String.split_on_char ' ' trimmed in
         let cmd = match parts with c :: _ -> c | [] -> "" in
         (match cmd with
+         | "/team" | "/agents" | "/roles" | "/teams" ->
+           save_conv_if_dirty ();
+           Par_code_team_ui.handle ?proposal:!team_proposal team ~cfg:(current_config ())
+             ~session:(Runtime.get_session_id rt) ~progress:team_progress
+             (Par_code_team_ui.words trimmed)
          | "/help" ->
            let rest =
              if String.length trimmed > 5 then
@@ -3280,7 +3312,8 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
               budgets;
               warnings;
             } in
-            Par_code_ui.render_cost ui summary
+            Par_code_ui.render_cost ui summary;
+            Par_code_team_ui.costs team
           | "/plan" ->
             let prev = Par_code_mode.switch Plan in
             if prev = Plan then
@@ -3534,6 +3567,15 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                           with ex -> Error ex)
                     in
                     Par_code_screen.set_activity screen "";
+                    let save_continued ?usage final =
+                      let conversation = Par_code_payload.sanitize (merge final) in
+                      bind_session ~source:`Continue ~sid:info.session_id (Some conversation);
+                      Option.iter (fun u -> cost := add_usage !cost u) usage;
+                      save_conv ();
+                      drop_orphan_local id;
+                      refresh_status screen ~tokens:!cost.Par_code_repl_io.total_tokens;
+                      Par_code_ui.render_success ui (Printf.sprintf "[resume] %s continued" id)
+                    in
                     (match recovered with
                      | Error ex ->
                        Par_code_ui.flush_markdown ui;
@@ -3542,6 +3584,11 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                        Par_code_ui.render_error ui
                          (Printf.sprintf "[resume] %s failed: %s" id
                             (Printexc.to_string ex))
+                     | Ok (Error (err, final)) when Par_code_turn_save.completed_with_cleanup_error err ->
+                       Par_code_ui.flush_tool_block ();
+                       Par_code_turn_save.show_completed ui ~streamed:!streamed final;
+                       Par_code_ui.render_warning ui (Par_code_setup.error_to_string err);
+                       save_continued final
                      | Ok (Error (err, _)) ->
                        Par_code_ui.flush_markdown ui;
                        Par_code_ui.flush_tool_block ();
@@ -3570,8 +3617,6 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                                approval.Types.tool_name);
                           set_recovery_state ()
                         | None ->
-                          let recovered_conv = Par_code_payload.sanitize (merge result.conversation) in
-                          bind_session ~source:`Continue ~sid:info.session_id (Some recovered_conv);
                           if not !streamed then
                             (match result.Types.response.Types.text with
                              | Some t when String.trim t <> "" ->
@@ -3579,13 +3624,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                              | _ ->
                                Par_code_ui.render_warning ui
                                  "[model returned no text]");
-                          cost := add_usage !cost result.Types.response.Types.usage;
-                          save_conv ();
-                          drop_orphan_local id;
-                          refresh_status screen
-                            ~tokens:!cost.Par_code_repl_io.total_tokens;
-                          Par_code_ui.render_success ui
-                            (Printf.sprintf "[resume] %s continued" id);
+                          save_continued ~usage:result.Types.response.Types.usage result.conversation;
                           Par_code_repl_io.render_turn_footer ui
                             ~model:result.Types.response.Types.model
                             ~elapsed:(Unix.gettimeofday () -. started)
@@ -3999,12 +4038,19 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 "Describe and analyze the attached image(s)."
               else remaining
             in
+            team_proposal := None;
             (match
                with_progress (fun () ->
                  execute_turn ~chained:false (expand_file_refs remaining))
              with
              | Par_code_chain.Chain_stop -> ()
              | Par_code_chain.Chain_continue next -> run_chain next);
+            (match !team_proposal with
+             | None -> ()
+             | Some _ ->
+               Par_code_team_ui.handle ?proposal:!team_proposal team ~cfg:(current_config ())
+                 ~session:(Runtime.get_session_id rt) ~progress:team_progress ["/team"];
+               team_proposal := None);
             loop ()
       end
   in
@@ -4058,6 +4104,10 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
      ?system_prompt_appendix:system_appendix
      ~durable:true
      () with
+   | Error (e, final) when Par_code_turn_save.completed_with_cleanup_error e ->
+     Par_code_turn_save.show_completed ui ~streamed:!streamed_text final;
+     Printf.eprintf "Warning: %s\n%!" (Par_code_setup.error_to_string e);
+     Par_code_turn_save.save_single_shot rt ~scope ~images final
    | Error (e, _) ->
      Par_code_ui.flush_markdown ui;
      Par_code_ui.render_error ui (Par_code_setup.error_to_string e);
@@ -4087,13 +4137,4 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
           | Some notice -> Par_code_ui.render_warning ui notice
           | None -> ());
       Par_code_ui.render_line ui Par_code_ui.empty;
-      let conv =
-        Par_code_image.sanitize_conversation ~images conv
-      in
-      (match Par_code_turn_save.write rt ~scope
-               ~session_id:(Runtime.get_session_id rt) conv with
-       | Ok () -> ()
-       | Error msg ->
-         let lines = Par_code_turn_save.save_error ~interactive:false msg in
-         Printf.eprintf "Conversation not saved: %s\n%!" (String.concat "\n" lines);
-         exit 1))
+      Par_code_turn_save.save_single_shot rt ~scope ~images conv)

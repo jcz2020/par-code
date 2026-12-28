@@ -390,6 +390,7 @@ let agent_id = "par"
    v0.20.0: switching may also change the provider profile; every agent is
    re-registered with the new [model_config] while its tools, prompt,
    middleware and iteration budget stay in place. *)
+let installed_profiles : (unit -> Par_code_providers.profile list) ref = ref (fun () -> [])
 let model_switcher :
   ( ?provider:string -> string -> (unit, string) result) option ref = ref None
 
@@ -495,6 +496,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
      module-level HTTP clock for bounded timeouts. *)
   Par.Http_client.set_clock (Eio.Stdenv.clock env);
   let profiles = ref (Par_code_config.profiles cfg) in
+  installed_profiles := (fun () -> !profiles);
   let active_profile = Par_code_config.active_profile cfg in
   if require_model && String.trim active_profile.model = "" then begin
     ui_render_error
@@ -800,6 +802,13 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            tb.descriptor.Types.name (error_to_string e));
          exit 1)
     ) tools;
+    Runtime.register_file_tools_rebuild rt (fun workspace ->
+        if workspace == Runtime.workspace rt then [] else
+        Builtin_tools.builtin_tools ~switch ~net ~workspace
+        |> List.filter_map (fun (tb : Types.tool_binding) ->
+            let name = tb.descriptor.name in
+            if List.mem name ["read"; "ls"; "find"; "grep"; "write"; "edit"; "apply_patch"]
+            then Some (name, capped_handler tb) else None));
     let descriptors = ref (List.map (fun (tb : Types.tool_binding) -> tb.descriptor) tools) in
     let fetch_binding =
       Par_code_fetch_url.make_tool
@@ -974,6 +983,8 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
            let agents = Runtime.list_agents rt in
            let rec register_all = function
              | [] -> Ok ()
+             | (a : Types.agent_config) :: rest when String.starts_with ~prefix:"team-" a.id ->
+               register_all rest
              | (a : Types.agent_config) :: rest ->
                (match Runtime.register_agent rt { a with model = switched } with
                 | Ok () -> register_all rest
@@ -1213,9 +1224,10 @@ This is the LAST thing you do. The user will be asked to confirm.
      Runtime.set_tool_description_overrides rt [
       "bash", "Execute a system command (e.g. git, npm, docker, make, systemctl). \
                NOT for file operations — use read/ls/grep/find tools for those.";
-      "apply_patch", "Apply a unified diff atomically. For two or more files, \
-                      every file section MUST start with a `diff --git a/<path> b/<path>` \
-                      header; without it the next section's header is read as hunk content.";
+      "apply_patch", "Apply a unified diff atomically. Include --- and +++ paths for each file \
+                      and exact old/new counts in every @@ hunk. The diff --git separator is optional. \
+                      Put `\\ No newline at end of file` immediately after each unterminated \
+                      old, new or shared final line.";
     ];
     Runtime.register_tool_call_hook rt (fun (ctx : Hook.tool_call_context) ->
         if List.mem ctx.tool_name [ "recall_memory"; "remember_memory" ] then

@@ -92,6 +92,21 @@ let set_permission edit =
 let switch mode =
   Option.iter (fun t -> t.overrides <- { bash = mode; edit = mode }) !current
 
+(* A resumed team temporarily belongs to its original review context. Keep
+   the caller's exclusions as a floor without copying them into the other
+   session's persistent list. *)
+let with_resumed_session ~db_path ~scope ~sid f =
+  let before = snapshot () in
+  Fun.protect ~finally:(fun () -> restore before) (fun () ->
+    activate ~db_path ~scope ~sid;
+    switch Ask;
+    (match before, !current with
+     | Some original, Some resumed when original.scope = scope ->
+       resumed.paths <- Paths.union resumed.paths original.paths;
+       resumed.unreadable <- resumed.unreadable || original.unreadable
+     | _ -> ());
+    f ())
+
 let unreadable () = match !current with Some t -> t.unreadable | None -> false
 
 let protected () =

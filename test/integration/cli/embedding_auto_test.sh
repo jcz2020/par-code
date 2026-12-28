@@ -477,7 +477,14 @@ PY
   cat "$embed_log" | assert_contains '"model": "mock-embed"'
   embedding_state | assert_contains 'mock-embed 8'
   par_cli config show --all 2>&1 | assert_contains '<auto>'
-  python3 - "$HOME/.par/par.db" "$(dirname "$PAR_BIN")/vec0.so" <<'PY' | assert_contains '1'
+  local extension="${PAR_VEC_EXTENSION_PATH:-}"
+  if [ ! -f "$extension" ]; then
+    case "$(uname -s)" in
+      Darwin) extension="$(dirname "$PAR_BIN")/vec0.dylib" ;;
+      *) extension="$(dirname "$PAR_BIN")/vec0.so" ;;
+    esac
+  fi
+  python3 - "$HOME/.par/par.db" "$extension" <<'PY' | assert_contains '1'
 import sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.enable_load_extension(True)
@@ -493,13 +500,23 @@ test_remote_ollama_host_consent_boundary() {
   local remote_ip
   remote_ip="$(python3 - <<'PY'
 import socket
+import subprocess
+import sys
 
-# A tunnel may own the default route. Prefer a local interface and verify
-# that a hostname address can actually host the test server here.
+# A tunnel can own both the default route and the hostname address. Try
+# physical macOS interfaces first without modifying the network setup.
+addresses = []
+if sys.platform == "darwin":
+    for _, name in socket.if_nameindex():
+        if name.startswith("en"):
+            local = subprocess.run(["/usr/sbin/ipconfig", "getifaddr", name],
+                                   capture_output=True, text=True)
+            if local.returncode == 0 and local.stdout.strip():
+                addresses.append(local.stdout.strip())
 try:
-    addresses = socket.gethostbyname_ex(socket.gethostname())[2]
+    addresses.extend(socket.gethostbyname_ex(socket.gethostname())[2])
 except OSError:
-    addresses = []
+    pass
 for ip in addresses:
     if ip.startswith("127.") or ip == "0.0.0.0":
         continue

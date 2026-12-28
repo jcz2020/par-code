@@ -54,22 +54,18 @@ let snapshot_unlocked t ~session_id =
   | None -> empty_snapshot
   | Some stmt ->
     (try
-       ignore (Sqlite3.bind_text stmt 1 session_id);
-       let value =
-         match Sqlite3.step stmt with
-         | Sqlite3.Rc.ROW ->
-           { requests = Sqlite3.column_int stmt 0;
-             responses = Sqlite3.column_int stmt 1;
-             prompt_tokens = Sqlite3.column_int stmt 2;
-             completion_tokens = Sqlite3.column_int stmt 3;
-             total_tokens = Sqlite3.column_int stmt 4 }
-         | _ -> empty_snapshot
-       in
-       ignore (Sqlite3.finalize stmt);
-       value
-     with _ ->
-       (try ignore (Sqlite3.finalize stmt) with _ -> ());
-       empty_snapshot)
+       Fun.protect ~finally:(fun () -> ignore (Sqlite3.finalize stmt))
+         (fun () ->
+           Sqlite3.Rc.check (Sqlite3.bind_text stmt 1 session_id);
+           match Sqlite3.step stmt with
+           | Sqlite3.Rc.ROW ->
+             { requests = Sqlite3.column_int stmt 0;
+               responses = Sqlite3.column_int stmt 1;
+               prompt_tokens = Sqlite3.column_int stmt 2;
+               completion_tokens = Sqlite3.column_int stmt 3;
+               total_tokens = Sqlite3.column_int stmt 4 }
+           | _ -> empty_snapshot)
+     with _ -> empty_snapshot)
 
 let snapshot t ~session_id =
   Mutex.protect t.mutex (fun () -> snapshot_unlocked t ~session_id)
@@ -128,6 +124,9 @@ let record t ~session_id (event : Types.event) =
       ~total:usage.Types.total_tokens
   | _ -> ()
 
+let team_observer : (Types.event -> unit) Eio.Fiber.key = Eio.Fiber.create_key ()
+let observe_team f run = Eio.Fiber.with_binding team_observer f run
+
 let make_event_bus ?(on_event = fun _ -> ()) t ~switch =
   let bus = Par.Event_bus.create Par.Runtime.default_event_bus_config in
   Par.Event_bus.start_dispatcher bus switch;
@@ -136,7 +135,12 @@ let make_event_bus ?(on_event = fun _ -> ()) t ~switch =
   { raw with
     publish_fn =
       (fun evt ->
-         record t ~session_id:!current_session evt;
+         let session_id = match Par.Invoke_context.get_current () with
+           | Some ctx when String.starts_with ~prefix:"team:" ctx.session_id -> ctx.session_id
+           | _ -> !current_session
+         in
+         (match Eio.Fiber.get team_observer with Some f -> f evt | None -> ());
+         record t ~session_id evt;
          (try on_event evt with _ -> ());
          raw.publish_fn evt);
     set_session_id_fn =

@@ -62,14 +62,12 @@ let test_merge_interleaves_failures () =
   | _ -> Alcotest.fail "a failure in the middle must keep its slot"
 
 let test_merge_duplicate_inputs () =
-  let merged =
-    Par_code_delegate.merge_batch_results ~inputs:[ "same"; "same" ]
-      ~successes:[ ("same", json_of "first"); ("same", json_of "second") ]
-      ~failures:[]
-  in
-  match merged with
-  | [ `Ok (`String "first"); `Ok (`String "second") ] -> ()
-  | _ -> Alcotest.fail "duplicate task text must consume results in order"
+  let open Par_code_delegate in
+  let ids = List.map (fun id -> batch_id (batch_spec ~id "same")) ["first"; "second"] in
+  match merge_batch_results ~inputs:ids ~successes:["second", json_of "ok"]
+          ~failures:["first", Par.Types.Timeout] with
+  | [`Failed Par.Types.Timeout; `Ok (`String "ok")] -> ()
+  | _ -> Alcotest.fail "equal prompts must not swap a failure and a success"
 
 let test_merge_missing_result () =
   let merged =

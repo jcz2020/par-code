@@ -253,6 +253,511 @@ PY
   [ "$(sql 'SELECT COUNT(*) FROM par_code_review_paths')" = 0 ] || fail 'deleted review paths remain'
 }
 
+test_partial_patch_endings() {
+  start_daily
+  printf 'old\n' >skip.txt
+  printf 'old' >add.txt
+  printf 'old\n' >drop.txt
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send M10_patch
+  tmux_wait_for '1/3 · 3 selected'
+  tmux send-keys -t "$SESSION_ID" Space Down
+  tmux_wait_for '2/3 · 2 selected'
+  tmux_wait_for 'No newline at end of file'
+  tmux_key y
+  tmux_wait_for 'DONE_M10_patch'
+  printf 'old\n' | cmp - skip.txt || fail 'excluded file changed'
+  printf 'new\n' | cmp - add.txt || fail 'missing final LF'
+  printf 'new' | cmp - drop.txt || fail 'unwanted final LF'
+}
+
+start_team() {
+  start_daily
+  python3 - "$HOME/.par/config.json" <<'CONF'
+import json, sys
+path = sys.argv[1]
+cfg = json.load(open(path))
+cfg.update(edit_approval="always", agent_models={"reviewer":"local/review-model"})
+open(path, "w").write(json.dumps(cfg))
+CONF
+  echo mine >dirty.txt
+  printf 'test:\n\t@test -f one.txt\n' >Makefile
+  tmux_spawn
+  tmux_wait_for '›'
+}
+
+test_team_learning() {
+  start_team
+  for i in 1 2 3; do
+    tmux_send "/team repeated-$i"
+    tmux_wait_for 'Start team'
+    tmux_key y
+    tmux_wait_for "Team · done · repeated-$i" 18
+    tmux_send '/agents accept feature'
+    if [ "$i" -lt 3 ]; then
+      tmux_send '/teams learning'
+      tmux_wait_for "$i runs · $i accepted"
+      tmux_assert_not_contains 'Candidate ready'
+    fi
+  done
+  tmux_wait_for 'Candidate ready'
+  tmux_send '/teams learning enable feature'
+  tmux_wait_for 'Evaluate historical evidence first'
+  tmux_send '/teams learning evaluate feature'
+  tmux_wait_for 'Historical baseline'
+  tmux_wait_for 'Suggested · reviewer → local/review-model'
+  tmux_send '/teams learning enable feature'
+  tmux_wait_for 'Team confirmation'
+  tmux_key y
+  tmux_send '/team @learned-feature reuse'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'Team · done · reuse' 18
+  tmux_send '/teams learning export results.json'
+  tmux_send '/teams learning clear'
+  tmux_wait_for 'Delete local team learning'
+  tmux_key y
+  [ -s results.json ] || fail 'missing learning export'
+  if grep -Eq 'repeated-|TEAM_DELIVERED|Team response' results.json; then
+    fail 'learning export contains raw content'
+  fi
+}
+
+test_team_failed_verification() {
+  start_team
+  printf 'test:\n\t@false\n' >Makefile
+  tmux_send '/team team failing check'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'No successful integration check' 18
+  tmux_assert_not_contains 'TEAM_DELIVERED'
+  [ "$(cat one.txt)" = done ] || fail 'failed check discarded work'
+}
+
+test_team_review_pause() {
+  start_team
+  tmux_send '/team team stale'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'review1 · Reviewer'
+  printf 'mine again\n' >one.txt
+  touch "$MOCK_LOG.go"
+  tmux_wait_for 'Review invalidated'
+  [ "$(cat one.txt)" = "mine again" ] || fail 'overwrote user edit'
+  tmux_assert_not_contains 'TEAM_DELIVERED'
+  tmux_kill
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/agents review1'
+  tmux_wait_for 'Inspected'
+  tmux_assert_contains '"tokens": [1-9]'
+  tmux_assert_contains '"model": "local/review-model"'
+}
+
+test_team_ignore() {
+  start_team
+  printf 'two.txt\n' >.gitignore
+  tmux_send '/team --parallel ignored output'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'Team · blocked' 14
+  tmux_assert_contains 'untracked or ignored'
+  tmux_assert_contains 'dev2 · developer'
+  [ ! -e one.txt ] && [ ! -e two.txt ] || fail 'partial delivery'
+  [ "$(find "$HOME" -path '*/par-team-*/two.txt' | wc -l)" -eq 1 ] || fail 'lost worker output'
+}
+
+test_team_cleanup_bytes() {
+  start_team
+  printf '*.txt text eol=lf\n' >.gitattributes
+  tmux_send '/team --parallel cleanup bytes'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'TEAM_DELIVERED' 18
+  tmux_send '/agents cleanup'
+  tmux_wait_for 'Delete delivered task directories'
+  local file
+  file="$(find "$HOME" -path '*/par-team-*/two.txt')"
+  printf 'done\r\n' >"$file"
+  tmux_key y
+  tmux_wait_for 'Review invalidated'
+  printf 'done\r\n' | cmp - "$file" || fail 'deleted modified bytes'
+}
+
+test_team_edit_race() {
+  start_team
+  printf 'before\n' >one.txt
+  permissions_pick Ask
+  tmux_send '/team approval race'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'Developer · dev1 · .*project'
+  printf 'after\n' >one.txt
+  tmux_key y
+  tmux_wait_for 'Team · blocked'
+  printf 'after\n' | cmp - one.txt || fail 'stale approval overwrote newer edit'
+}
+
+test_team_no_git() {
+  start_daily
+  mv .git "$HOME/saved-git"
+  printf 'test:\n\t@echo ran >checked\n' >Makefile
+  tmux_spawn
+  tmux_wait_for '›'
+  permissions_pick Project
+  tmux_wait_for 'Project │'
+  tmux_send '/team no repository'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'Developer · dev1'
+  tmux_key y
+  tmux_wait_for 'Allow once'
+  [ ! -e checked ] || fail 'ran build without Git root'
+  tmux_key n
+  tmux_wait_for 'Team · blocked'
+  [ ! -e checked ] || fail 'ran rejected build'
+}
+
+test_team_tenant() {
+  start_daily
+  local cfg="$HOME/.par/config.json" before
+  sed 's|/v1|/TenantA/v1|g' "$cfg" >"$cfg.new" && mv "$cfg.new" "$cfg"
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/team team retry'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for '/agents retry plan'
+  tmux_kill
+  before=$(requests)
+  sed 's|/TenantA/|/tenanta/|g' "$cfg" >"$cfg.new" && mv "$cfg.new" "$cfg"
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/agents retry plan'
+  tmux_wait_for 'Continue team'
+  tmux_key y
+  tmux_wait_for 'Model endpoints changed'
+  [ "$(requests)" = "$before" ] || fail 'sent project to another tenant'
+}
+
+test_team_stop() {
+  start_team
+  tmux_send '/team team hold'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'explore1 · Explorer'
+  tmux_send "/agents $*stop"
+  tmux_wait_for 'Team · stopped'
+  [ ! -e one.txt ] || fail 'wrote after cancellation'
+}
+
+test_team_spaced_stop() { test_team_stop '  '; }
+
+test_team_skill_source() {
+  start_daily
+  touch "$MOCK_LOG"
+  for origin in "$HOME" "$PWD"; do
+    mkdir -p "$origin/.par/skills/audit"
+    printf '%s\n' '---' 'schema_version: 1' 'id: audit' 'name: Audit' \
+      'description: Audit files' 'trigger: manual' '---' \
+      "audit instructions from $(basename "$origin")" >"$origin/.par/skills/audit/skill.md"
+  done
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/teams export coding base.json'
+  tmux_wait_for 'Catalogue updated'
+  python3 - <<'PY'
+import json
+pack = json.load(open('base.json'))
+pack['id'] = 'audit-pack'
+pack['members'][0]['skills'] = ['audit']
+json.dump(pack, open('audit.json', 'w'))
+PY
+  tmux_send '/teams --user import audit.json'
+  tmux_wait_for 'Team confirmation'
+  tmux_key y
+  tmux_send '/team @audit-pack check'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'Review project skill · audit'
+  tmux_assert_contains 'audit instructions from project'
+  tmux_key n
+  tmux_wait_for 'Team declined'
+  [ "$(requests)" = 0 ] || fail 'project skill sent before approval'
+}
+
+test_team_metadata() {
+  start_team
+  tmux_send '/team team metadata'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'dev1 · developer · blocked' 18
+  [ ! -e .par/team-note ] || fail 'developer wrote project metadata under Full'
+  tmux_assert_not_contains 'TEAM_DELIVERED'
+}
+
+test_team_budget() {
+  start_daily
+  python3 - "$HOME/.par/config.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+cfg = json.load(open(path))
+cfg.update(max_total_tokens=1, agent_models={"lead": "local/lead"})
+open(path, "w").write(json.dumps(cfg))
+PY
+  touch "$MOCK_LOG"
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/team team budget'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'Quota_exceeded'
+  tmux_wait_for '0 recorded tokens'
+  [ "$(requests)" = 0 ] || fail 'model called despite insufficient budget'
+  [ ! -f one.txt ] || fail 'writer started despite insufficient budget'
+}
+
+test_team_templates() {
+  start_team
+  local name
+  for name in research design; do
+    tmux_send "/roles create $name Investigate artifacts"
+    tmux_wait_for 'Team confirmation'
+    tmux_key y
+    tmux_send "/teams create pack-$name $name"
+    tmux_wait_for 'Team confirmation'
+    tmux_key y
+    tmux_send "/teams export pack-$name $name.json"
+    tmux_send "/team @pack-$name verify-$name"
+    tmux_wait_for 'Start team'
+    tmux_key y
+    tmux_wait_for "Team · done · verify-$name" 20
+    tmux_wait_for "explore1 · $name"
+    tmux_send "/roles disable $name"
+    tmux_send "/team @pack-$name disabled"
+    tmux_wait_for "Disabled $name"
+    tmux_send "/roles rollback $name 1"
+    tmux_send "/teams import $name.json"
+    tmux_wait_for 'Team confirmation'
+    tmux_key y
+    tmux_send '/teams'
+    tmux_wait_for "pack-$name · v2"
+    tmux_send "/teams rollback pack-$name 1"
+    tmux_send '/teams'
+    tmux_wait_for "pack-$name · v1"
+  done
+}
+
+test_team_fallback() {
+  start_team
+  tmux_send '/team team transient'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'TEAM_DELIVERED' 35
+  tmux_wait_for 'review1 · reviewer · ok · 2 attempt'
+  python3 - "$MOCK_LOG" <<'PY'
+import json, sys
+requests = [json.loads(line)["body"] for line in open(sys.argv[1])]
+def models(task):
+    return [req["model"] for req in requests if any(
+        m["role"] == "user" and ("Task " + task) in m["content"]
+        for m in req.get("messages", []))]
+assert models("review1")[0] == "review-model"
+assert models("review1").count("mock-chat") == 1
+assert models("dev1") == ["mock-chat", "mock-chat"]
+assert models("verify") == ["review-model", "review-model"]
+PY
+}
+
+test_team_cancel_one() {
+  start_team
+  tmux_send '/team team hold'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'explore2 · Explorer'
+  tmux_send '/agents cancel explore1'
+  tmux_wait_for 'Cancelling explore1'
+  touch "$MOCK_LOG.go"
+  tmux_wait_for 'explore1 · explorer · cancelled'
+  tmux_wait_for 'explore2 · explorer · ok'
+  [ ! -e one.txt ] || fail 'dependent development started after cancellation'
+}
+
+test_team_approvals() {
+  start_team
+  tmux_send '/team --parallel team hold exact'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'explore1 · Explorer'
+  permissions_pick Ask
+  tmux_wait_for 'Ask │'
+  touch "$MOCK_LOG.go"
+  tmux_wait_for 'Developer · dev[12] · .*par-team-'
+  local first second
+  if tmux_capture | grep -q 'Developer · dev1 · '; then
+    first=one; second=2
+  else
+    first=two; second=1
+  fi
+  tmux_assert_contains "$first.txt"
+  tmux_key y
+  tmux_wait_for "Developer · dev$second · .*par-team-"
+  tmux_key n
+  tmux_wait_for 'Operation declined'
+  [ ! -e one.txt ] && [ ! -e two.txt ] || fail 'partial approvals merged'
+  [ "$(find "$HOME" -path "*/par-team-*/$first.txt" | wc -l)" -eq 1 ] ||
+    fail 'approval applied to wrong writer'
+  [ "$(find "$HOME" -path '*/par-team-*/*.txt' ! -name dirty.txt | wc -l)" -eq 1 ] ||
+    fail 'rejected edit applied'
+}
+
+test_team_proposal() {
+  start_team
+  tmux_send M1_propose
+  tmux_wait_for 'Start team'
+  tmux_key n
+  tmux_wait_for 'Team declined'
+  [ "$(requests)" = 1 ] || fail 'started team on decline'
+}
+
+test_team_retry() {
+  start_team
+  tmux_send '/team team retry'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for '/agents retry plan'
+  tmux_kill
+  touch "$MOCK_LOG.go"
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/agents retry plan'
+  tmux_wait_for 'Continue team'
+  tmux_key y
+  tmux_wait_for 'Review edits|Review write|dev1 · .*project'
+  tmux_key y
+  tmux_wait_for 'Allow once'
+  tmux_key y
+  tmux_wait_for 'TEAM_DELIVERED' 18
+  tmux_wait_for 'plan · lead · ok · 2 attempt'
+}
+
+test_team_catalog() {
+  start_team
+  tmux_send '/roles create analyst Analyze tests'
+  tmux_wait_for 'Team confirmation'
+  tmux_key y
+  tmux_send '/teams create delivery analyst'
+  tmux_wait_for 'Team confirmation'
+  tmux_key y
+  tmux_send '/team @delivery catalog'
+  tmux_wait_for 'Start team'
+  tmux_key y
+  tmux_wait_for 'TEAM_DELIVERED' 18
+  tmux_wait_for 'explore1 · analyst'
+  tmux_send '/agents accept feature'
+  tmux_wait_for 'Feedback saved locally'
+  tmux_send '/teams learning'
+  tmux_wait_for '1 runs · 1 accepted'
+  tmux_send '/teams learning off'
+  tmux_send '/teams learning'
+  tmux_wait_for 'Local learning off'
+}
+
+check_team_files() {
+  # Shell command substitution strips trailing newlines.
+  python3 - "$1" <<'PY'
+from pathlib import Path
+import sys
+expected = {
+    '--parallel team split': (b'done\n', b'done\n'),
+    '--parallel team exact': (b'done', b'done'),
+    '--parallel team mixed': (b'done\n', b'done'),
+}[sys.argv[1]]
+for path, wanted in zip(('one.txt', 'two.txt', 'dirty.txt'), (*expected, b'mine\n')):
+    actual = Path(path).read_bytes()
+    if actual != wanted:
+        raise SystemExit(f'{path}: expected {wanted!r}, got {actual!r}')
+PY
+}
+
+test_team() {
+  start_team
+  if [ "${1:-}" = '--parallel team mixed' ]; then
+    printf 'before' >one.txt
+    printf 'before\n' >two.txt
+  fi
+  tmux_send '/team rejected'
+  tmux_wait_for 'Start team'
+  tmux_key n
+  tmux_wait_for 'Team declined'
+  tmux_send "/team ${1:-team rework}"
+  tmux_wait_for 'Start team'
+  tmux_key y
+  if [ "${1:-}" = '--parallel team conflict' ]; then
+    tmux_wait_for 'Conflicting task paths' 18
+    [ ! -e one.txt ] && [ ! -e two.txt ] || fail 'mismatched patch applied'
+    [ "$(cat dirty.txt)" = mine ] || fail 'user file changed'
+    tmux_kill
+    return
+  fi
+  tmux_wait_for 'TEAM_DELIVERED' 18
+  grep -q 'review-model' "$MOCK_LOG"
+  [ "$(cat dirty.txt)" = mine ] || fail 'user file changed'
+  if [ -n "${1:-}" ]; then
+    check_team_files "$1" || fail 'unexpected bytes after integration'
+  else
+    [ "$(cat one.txt)" = done ] || fail 'missing team output'
+    tmux_wait_for 'rereview1'
+    [ "$(sql 'SELECT count(*) FROM conversations')" = 0 ] || fail 'role overwrote a main conversation'
+    tmux_send '/cost'
+    tmux_wait_for 'Session usage \(teams counted separately\)'
+    tmux_wait_for 'Team · 60 recorded tokens · developer 20 · explorer 10 · lead 10 · reviewer 20'
+    tmux_assert_contains 'Total tokens +0'
+  fi
+  tmux_kill
+  tmux_spawn
+  tmux_wait_for '›'
+  tmux_send '/agents'
+  tmux_wait_for 'TEAM_DELIVERED'
+  if [ -n "${1:-}" ]; then
+    tmux_send '/agents cleanup'
+    tmux_wait_for 'Delete delivered task directories'
+    tmux_key y
+    tmux_wait_for 'Removed delivered workspaces'
+    [ -z "$(find "$HOME" -type d -name 'par-team-*')" ] || fail 'retained delivered directory'
+    check_team_files "$1" || fail 'unexpected bytes after restart and cleanup'
+  fi
+}
+test_team_conflict() { test_team '--parallel team conflict'; }
+test_team_exact() { test_team '--parallel team exact'; }
+test_team_mixed() {
+  test_team '--parallel team mixed'
+  tmux_send '/undo'
+  tmux_wait_for 'Undo to .*2 files'
+  tmux_key y
+  tmux_wait_for 'restored 2 file'
+  printf 'before' | cmp - one.txt || fail 'first file not restored'
+  printf 'before\n' | cmp - two.txt || fail 'second file not restored'
+  printf 'mine\n' | cmp - dirty.txt || fail 'unrelated user edits lost'
+}
+test_parallel_team() { test_team '--parallel team split'; }
+
+test_fast_lines() {
+  start_daily
+  tmux_spawn
+  tmux_wait_for '›'
+  touch "$MOCK_LOG"
+  # One burst, with no wait or prompt between submissions. Check actual
+  # command dispatch, not the terminal echo of the strings we just typed.
+  tmux send-keys -t "$SESSION_ID" '/goal burst-one' Enter '/goal burst-two' Enter '/goal' Enter
+  tmux_wait_for 'active goal: burst-two'
+  output="$(tmux_capture)"
+  [ "$(printf '%s\n' "$output" | grep -c 'Goal set: burst-one')" = 1 ] || fail 'lost first line'
+  [ "$(printf '%s\n' "$output" | grep -c 'Goal set: burst-two')" = 1 ] || fail 'lost second line'
+  [ "$(requests)" = 0 ] || fail 'command sent to provider'
+}
+
 test_goal() {
   start_daily
   mkdir -p .par
@@ -278,6 +783,7 @@ test_goal() {
   tmux_wait_for 'goal verified by command'
   [ "$(cat verified)" = checked ] || fail 'expected exactly one verification'
   tmux_send '/goal second verification'
+  tmux_wait_for 'Goal set: second verification'
   block_save
   tmux_send M1_goal
   tmux_wait_for 'automation paused'
@@ -487,6 +993,40 @@ interrupt_run() {
     sleep "$POLL_INTERVAL"
   done
   tmux_kill
+}
+
+test_completed_cleanup() {
+  start_daily
+  par_cli ask M1_anchor >"$HOME/seed"
+  local a id count
+  a="$(sql 'SELECT session_id FROM conversations LIMIT 1')"
+  tmux_spawn
+  tmux_wait_for '›'
+  interrupt_run M1_hold_cleanup
+  id="$(sql 'SELECT invoke_id FROM invoke_checkpoints LIMIT 1')"
+  [ -n "$id" ] || fail 'missing interrupted run'
+  sql "CREATE TRIGGER fail_cleanup BEFORE DELETE ON invoke_checkpoints BEGIN SELECT RAISE(ABORT, 'cleanup test'); END"
+  touch "$MOCK_LOG.go"
+  tmux_spawn "--continue $a"
+  tmux_wait_for 'DONE_M1_anchor'
+  count="$(requests)"
+  tmux_send "/resume $id"
+  tmux_wait_for 'checkpoint cleanup failed'
+  tmux_wait_for "$id continued"
+  [ "$(sql "SELECT COUNT(*) FROM conversation_messages WHERE text='DONE_M1_hold_cleanup' AND session_id!='$a'")" = 1 ] ||
+    fail 'completed recovery was rolled back'
+  tmux_send '/resume list'
+  tmux_wait_for 'nothing to resume'
+  tmux_kill
+  par_cli ask M1_cleanup_cli >"$HOME/reply" 2>"$HOME/warning"
+  [ "$(cat "$HOME/reply")" = DONE_M1_cleanup_cli ] || fail 'cleanup diagnostic leaked into stdout'
+  grep -q 'checkpoint cleanup failed' "$HOME/warning"
+  sql 'DROP TRIGGER fail_cleanup'
+  tmux_spawn -c
+  tmux_wait_for 'DONE_M1_cleanup_cli'
+  tmux_assert_not_contains 'Recovery'
+  [ "$(sql 'SELECT COUNT(*) FROM invoke_checkpoints')" = 0 ] || fail 'finished task survived restart'
+  [ "$(requests)" = "$((count+2))" ] || fail 'completed task replayed'
 }
 
 test_multiple_runs() {
@@ -879,7 +1419,35 @@ test_case 'reopen 3000 messages and jump to either end' test_long_history
 test_case 'reopen 82 messages, page up and send once' test_history
 test_case 'cancel B, send to A, restore B without invoking' test_cancel_restore
 test_case 'a deleted session cannot be recreated by retry' test_deleted
+test_case 'completed recovery and CLI cleanup warning' test_completed_cleanup
 test_case 'scoped recovery and one-shot save failure' test_recovery
 test_case 'partial review, save retries, queue and restart' test_selection
+test_case 'team learning threshold and reuse' test_team_learning
+test_case 'team distrusts incorrect model success' test_team_failed_verification
+test_case 'team review detects external edit' test_team_review_pause
+test_case 'team audit ignored developer file' test_team_ignore
+test_case 'team audit raw bytes before cleanup' test_team_cleanup_bytes
+test_case 'team audit changes during approval' test_team_edit_race
+test_case 'team audit project outside Git' test_team_no_git
+test_case 'team audit endpoint path changed' test_team_tenant
+test_case 'team audit extra spaces before stop' test_team_spaced_stop
+test_case 'team audit project shadows user skill' test_team_skill_source
+test_case 'team stop clears active calls' test_team_stop
+test_case 'team cancels a single investigation' test_team_cancel_one
+test_case 'team live downgrade and simultaneous approvals' test_team_approvals
+test_case 'team transient role fallback' test_team_fallback
+test_case 'team hard budget before request' test_team_budget
+test_case 'team cannot write project metadata under Full' test_team_metadata
+test_case 'team template import, disable and rollback' test_team_templates
+test_case 'team proposal requires consent' test_team_proposal
+test_case 'team retry after restart' test_team_retry
+test_case 'team catalog and feedback' test_team_catalog
+test_case 'serial team and rework' test_team
+test_case 'partial patch retains final newline markers' test_partial_patch_endings
+test_case 'parallel team conflicts' test_team_conflict
+test_case 'parallel team new files without final LF' test_team_exact
+test_case 'parallel team new files with final LF' test_parallel_team
+test_case 'parallel team mixed endings and undo' test_team_mixed
+test_case 'rapid consecutive goal commands' test_fast_lines
 test_case 'script write guard and paused goal verification' test_goal
 run_tests "$@"

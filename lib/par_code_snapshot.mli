@@ -74,3 +74,10 @@ type preview = private {
 val preview : root:string -> index:int -> (preview, string) result
 val select_file : preview -> string -> (preview, string) result
 val apply : preview -> (string, string) result
+
+val export_workspace : root:string -> baseline:string -> (string,string) result
+val workspace_tree : root:string -> baseline:string -> (string,string) result
+val worker_tree : root:string -> baseline:string -> worker:string -> (string,string) result
+val team_diff : root:string -> baseline:string -> tree:string -> (string list,string) result
+val snapshot_tree : root:string -> baseline:string -> (string,string) result
+val team_patch : root:string -> baseline:string -> tree:string -> (string,string) result

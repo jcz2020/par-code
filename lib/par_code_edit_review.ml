@@ -83,15 +83,25 @@ let hunk_string_of_par (h : Par.Apply_patch.hunk) =
     Printf.sprintf "@@ -%d,%d +%d,%d @@"
       h.old_start h.old_count h.new_start h.new_count
   in
-  let body =
-    List.map
-      (function
-        | Par.Apply_patch.Context s -> " " ^ s
-        | Added s -> "+" ^ s
-        | Removed s -> "-" ^ s)
-      h.lines
+  (* Each marker belongs immediately after the last line on its side.
+     A final context line consumes both sides but needs just one marker. *)
+  let old_left = ref h.old_count and new_left = ref h.new_count in
+  let render (line : Par.Apply_patch.diff_line) =
+    let text, marked = match line with
+      | Removed s ->
+        decr old_left;
+        "-" ^ s, h.old_no_newline && !old_left = 0
+      | Added s ->
+        decr new_left;
+        "+" ^ s, h.new_no_newline && !new_left = 0
+      | Context s ->
+        decr old_left;
+        decr new_left;
+        " " ^ s, h.old_no_newline && !old_left = 0
+    in
+    if marked then [text; "\\ No newline at end of file"] else [text]
   in
-  header :: body
+  header :: List.concat_map render h.lines
 
 let hunk_preview (h : Par.Apply_patch.hunk) =
   List.map styled_line (hunk_string_of_par h)
@@ -114,37 +124,29 @@ let file_patch_string (fp : Par.Apply_patch.file_patch) =
 let ast_string patches =
   patches |> List.map file_patch_string |> String.concat ""
 
-let apply_selected_patch ~old_text patch =
-  match Par.Apply_patch.parse_diff patch with
-  | Error e -> Error (Printf.sprintf "patch parse failed at line %d: %s" e.line_num e.message)
-  | Ok ast ->
-    (match
-       Par.Apply_patch.apply ~read_file:(fun _ -> Some old_text)
-         ~file_exists:(fun _ -> true) ast
-     with
-     | Error e -> Error (Par.Apply_patch.string_of_apply_error e)
-     | Ok result ->
-       (match result.Par.Apply_patch.staged with
-        | [ (_, content) ] -> Ok content
-        | [] -> Ok old_text
-        | _ -> Error "partial write produced multiple files"))
+let apply_selected_patch ~old_text ~path hunks =
+  let module P = Par.Apply_patch in
+  let file = P.{ old_path = path; new_path = path; hunks;
+                 is_binary = false; is_new = false; is_deleted = false } in
+  match P.apply ~read_file:(fun _ -> Some old_text)
+          ~file_exists:(fun _ -> true) [file] with
+  | Error e -> Error (P.string_of_apply_error e)
+  | Ok { staged = [(_, content)]; _ } -> Ok content
+  | Ok _ -> Error "partial write expected one staged file"
 
 let has_trailing_newline s =
   String.length s > 0 && s.[String.length s - 1] = '\n'
 
-let replace_trailing_newline ~like s =
-  let without =
-    if has_trailing_newline s then
-      String.sub s 0 (String.length s - 1)
-    else s
-  in
-  if has_trailing_newline like then without ^ "\n" else without
-
 let unified_hunks_full ~(context : int) ~(old_text : string)
-    ~(new_text : string) : string list =
-  if old_text = new_text then []
+    ~(new_text : string) : Par.Apply_patch.hunk list =
+  let only_adds_lf a b =
+    a <> "" && not (has_trailing_newline a) && has_trailing_newline b &&
+    String.length b = String.length a + 1 && String.starts_with ~prefix:a b
+  in
+  if old_text = new_text || only_adds_lf old_text new_text ||
+     only_adds_lf new_text old_text then []
   else
-    let arr = Array.of_list (Par_code_diff.ops old_text new_text) in
+    let arr = Array.of_list (Par_code_diff.ops ~respect_endings:true old_text new_text) in
     let n = Array.length arr in
     let old_at = Array.make (n + 1) 0 and new_at = Array.make (n + 1) 0 in
     Array.iteri
@@ -178,30 +180,24 @@ let unified_hunks_full ~(context : int) ~(old_text : string)
       |> List.map (fun (s, e) ->
              let start = max 0 (s - context) in
              let stop = min (n - 1) (e + context) in
-             let old_count = ref 0 and new_count = ref 0 in
-             for k = start to stop do
-               match arr.(k) with
-               | Keep _ -> incr old_count; incr new_count
-               | Del _ -> incr old_count
-               | Add _ -> incr new_count
-             done;
-             let rows =
-               let out = ref [] in
-               for k = start to stop do
-                 out :=
-                   (match arr.(k) with
-                    | Keep l -> " " ^ l
-                    | Del l -> "-" ^ l
-                    | Add l -> "+" ^ l)
-                   :: !out
-               done;
-               List.rev !out
+             let old_count = old_at.(stop + 1) - old_at.(start) in
+             let new_count = new_at.(stop + 1) - new_at.(start) in
+             let lines = List.init (stop - start + 1) (fun i ->
+               match arr.(start + i) with
+               | Keep l -> Par.Apply_patch.Context l
+               | Del l -> Removed l
+               | Add l -> Added l)
              in
-             String.concat "\n"
-               (Printf.sprintf "@@ -%d,%d +%d,%d @@"
-                  (old_at.(start) + 1) !old_count
-                  (new_at.(start) + 1) !new_count
-                :: rows))
+             let unterminated text at count =
+               count > 0 && at.(stop + 1) = at.(n) && not (has_trailing_newline text)
+             in
+             Par.Apply_patch.{
+               old_start = old_at.(start) + min 1 old_count; old_count;
+               new_start = new_at.(start) + min 1 new_count; new_count;
+               lines;
+               old_no_newline = unterminated old_text old_at old_count;
+               new_no_newline = unterminated new_text new_at new_count;
+             })
 
 let selections items selected =
   let selected =
@@ -319,17 +315,6 @@ let patch_paths (fp : Par.Apply_patch.file_patch) =
   [fp.old_path; fp.new_path]
   |> List.filter (fun p -> p <> "" && p <> "/dev/null")
   |> List.sort_uniq String.compare
-
-(* A malformed AST cannot identify all targets reliably. In particular,
-   adjacent file headers can be consumed as body rows in a single hunk.
-   Check the SDK result only, never interpret or repair the patch here. *)
-let consistent_patch (fp : Par.Apply_patch.file_patch) =
-  patch_paths fp <> [] && List.for_all (fun (h : Par.Apply_patch.hunk) ->
-    let old_count, new_count = List.fold_left (fun (old, next) -> function
-      | Par.Apply_patch.Context _ -> old + 1, next + 1
-      | Removed _ -> old + 1, next
-      | Added _ -> old, next + 1) (0, 0) h.lines in
-    h.old_count = old_count && h.new_count = new_count) fp.hunks
 
 let build_patch_ast ~input patches =
   let item_specs = ref [] in
@@ -493,7 +478,7 @@ let build_write ~cwd ?workspace ~input path content =
           List.mapi
             (fun i hunk ->
                { paths = [path]; label = Printf.sprintf "%s · hunk %d" path (i + 1);
-                 lines = List.map styled_line (String.split_on_char '\n' hunk) })
+                 lines = hunk_preview hunk })
             hunks
         in
         let decide bits =
@@ -507,26 +492,12 @@ let build_write ~cwd ?workspace ~input path content =
                 (fun hunk keep -> if keep then Some hunk else None)
                 hunks bits
             in
-            let patch =
-              String.concat "\n"
-                ([ "--- a/" ^ path; "+++ b/" ^ path ] @ selected_hunks)
-              ^ "\n"
-            in
-            (match apply_selected_patch ~old_text patch with
+            (match apply_selected_patch ~old_text ~path selected_hunks with
              | Error e ->
                decide_error :=
                  Some (Printf.sprintf "selected hunks could not be applied to %s: %s" path e);
                None
-             | Ok selected_content ->
-               let last_selected =
-                 match List.rev bits with
-                 | last :: _ -> last
-                 | [] -> false
-               in
-               let like = if last_selected then content else old_text in
-               let content =
-                 replace_trailing_newline ~like selected_content
-               in
+             | Ok content ->
                Some
                  { input = set_string_field input "content" content;
                    rejected })
@@ -552,7 +523,7 @@ let prepare ~(cwd : string) ?workspace ~(tool : string)
      | None -> None
      | Some patch ->
        (match Par.Apply_patch.parse_diff patch with
-        | Ok patches when patches <> [] && List.for_all consistent_patch patches ->
+        | Ok patches when patches <> [] && List.for_all (fun fp -> patch_paths fp <> []) patches ->
           build_patch_ast ~input patches
         | Ok _ | Error _ ->
           let proposal =

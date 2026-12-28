@@ -212,7 +212,7 @@ let catalog lang key =
   | Zh_cn, "cost.warning_only" ->
     Some "仅告警，尚未自动停止"
   | Zh_cn, "cost.session_usage" ->
-    Some "会话用量（包含所有模型调用）："
+    Some "主会话用量（团队单独计量）"
   | Zh_cn, "cost.llm_requests" ->
     Some "模型请求数"
   | Zh_cn, "cost.llm_responses" ->
@@ -234,7 +234,7 @@ let catalog lang key =
   | Zh_cn, "cost.operational_metrics" ->
     Some "运行指标："
   | Zh_cn, "cost.scope_note" ->
-    Some "包含主对话、后台生成、评审与委派模型调用，不再排除异步调用。"
+    Some "包含主对话、后台生成、评审与普通委派。团队用量按选中的运行单独显示。"
   | Zh_cn, "cost.hard_limits" ->
     Some "PAR 硬限制（仅当前进程；重启后重新计数）："
   | Zh_cn, "cost.per_turn_limit" ->
@@ -440,7 +440,7 @@ let english_default key =
   | "help.key.tool" -> "tool details"
   | "help.key.exit" -> "exit when idle"
   | "cost.warning_only" -> "warning only; no automatic stop"
-  | "cost.session_usage" -> "Session usage (all model calls):"
+  | "cost.session_usage" -> "Session usage (teams counted separately)"
   | "cost.llm_requests" -> "LLM requests"
   | "cost.llm_responses" -> "LLM responses"
   | "cost.prompt_tokens" -> "Prompt tokens"
@@ -452,7 +452,7 @@ let english_default key =
   | "cost.turns_completed" -> "Turns completed"
   | "cost.operational_metrics" -> "Operational metrics:"
   | "cost.scope_note" ->
-    "Includes foreground, background, judge and delegated model calls."
+    "Includes foreground, background, judge and delegate calls. Team usage covers the selected run."
   | "cost.hard_limits" ->
     "PAR hard limits (current process only; reset on restart):"
   | "cost.per_turn_limit" -> "Per-turn output limit: %d tokens"

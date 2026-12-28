@@ -210,6 +210,36 @@ class Case:
         print("save recovery PASS", self.queries(), "requests, clean exits")
         self.check_recovery()
 
+    def team(self):
+        # Block an investigation after plan commit. Require a new WAL frame
+        # for the result and ensure no writer starts if persistence fails.
+        self.start("-c")
+        self.see("DONE_M1_seed")
+        self.send("/team team hold")
+        self.see("Start team")
+        self.tmux("send-keys", "y")
+        wait(lambda: "Task explore1" in self.log.read_text() and
+             "Task explore2" in self.log.read_text())
+        before = self.queries()
+        assert self.sql("PRAGMA wal_checkpoint(TRUNCATE)")[0][0] == 0
+        filler = fill(self.home.parent)
+        (self.root / "requests.go").touch()
+        self.see("Team paused")
+        self.see("SQLite error: FULL")
+        print(self.pane())
+        assert not (self.project / "one.txt").exists()
+        filler.unlink()
+        self.quit()
+        self.start("-c")
+        self.see("DONE_M1_seed")
+        self.send("/agents resume")
+        self.see("Cannot safely resume")
+        self.quit()
+        assert self.queries() == before
+        assert self.sql("PRAGMA integrity_check") == [("ok",)]
+        assert not (self.project / "one.txt").exists()
+        print("team pause PASS", before, "requests, no automatic replay")
+
     def check_recovery(self):
         rows = self.sql("SELECT invoke_id FROM invoke_checkpoints")
         if rows:
@@ -326,7 +356,7 @@ def main():
     print(datetime.datetime.now().astimezone().isoformat())
     p = argparse.ArgumentParser()
     p.add_argument("binary", type=Path)
-    p.add_argument("mode", choices=("disk", "ask", "history", "cleanup_failure"))
+    p.add_argument("mode", choices=("disk", "ask", "team", "history", "cleanup_failure"))
     args = p.parse_args()
     binary = args.binary.resolve(strict=True)
     if shutil.disk_usage("/tmp").free < 256 * 1024**2:
@@ -340,7 +370,7 @@ def main():
             if not os.path.ismount(root / "volume"):
                 shutil.rmtree(root)
         stack.callback(cleanup)
-        volume = stack.enter_context(small_volume(root)) if args.mode in ("disk", "ask") else root
+        volume = stack.enter_context(small_volume(root)) if args.mode in ("disk", "ask", "team") else root
         case = Case(root, volume / "home", binary)
         print(binary, run(binary, "--version", env=case.env, cwd=case.project))
         server = subprocess.Popen([sys.executable, mock, case.port, case.log],

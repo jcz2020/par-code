@@ -9,6 +9,28 @@ let write rt ~scope ~session_id conversation =
   | Eio.Cancel.Cancelled _ as ex -> raise ex
   | ex -> Error (Printexc.to_string ex)
 
+(* PAR 0.23.1 returns the final conversation with this specific Internal
+   error. Never treat an ordinary invocation failure as a completed turn. *)
+let completed_with_cleanup_error = function
+  | Par.Types.Internal detail when String.starts_with ~prefix:"Invoke " detail ->
+    (match String.index_from_opt detail 7 ' ' with
+     | Some i when i > 7 ->
+       String.starts_with ~prefix:" completed but checkpoint cleanup failed: "
+         (String.sub detail i (String.length detail - i))
+     | _ -> false)
+  | _ -> false
+
+let show_completed ui ~streamed (conv : Par.Types.conversation) =
+  if not streamed then begin
+    match List.rev conv.messages with
+    | ({ role = Assistant; _ } as last) :: _ ->
+      let text = Par.Message.text_of_message last in
+      if text <> "" then Par_code_ui.render_llm_chunk ui (Par.Types.Text_delta { text })
+    | _ -> ()
+  end;
+  Par_code_ui.flush_markdown ui;
+  Par_code_ui.render_line ui Par_code_ui.empty
+
 let save_error ?language ~interactive error =
   match error with
   | "Internal error: SQLite error: FULL"
@@ -16,6 +38,15 @@ let save_error ?language ~interactive error =
     let key = if interactive then "save.full_retry" else "save.full" in
     [error; Par_code_i18n.t ?language key]
   | _ -> [error]
+
+let save_single_shot rt ~scope ~images conv =
+  let conversation = Par_code_image.sanitize_conversation ~images conv in
+  match write rt ~scope ~session_id:(Par.Runtime.get_session_id rt) conversation with
+  | Ok () -> ()
+  | Error msg ->
+    let lines = save_error ~interactive:false msg in
+    Printf.eprintf "Conversation not saved: %s\n%!" (String.concat "\n" lines);
+    exit 1
 
 let export ~session_id conv =
   try

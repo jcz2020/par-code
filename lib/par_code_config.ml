@@ -76,6 +76,7 @@ type config = {
   tool_output_retention_days : float;
   max_mode : bool;
   max_candidates : int;
+  agent_models : (string * string) list;
   memory_provider_consents : memory_consent list;
   memory_embedding_consents : memory_consent list;
   (* v0.11.0: MCP servers to start with the runtime. Parsed straight into the
@@ -117,7 +118,8 @@ IMPORTANT: Assist with authorized security testing and defensive security. Refus
 ## Tool usage
 - Prefer dedicated tools (read, write, edit, grep, find, ls) over bash for file operations. Dedicated tools are faster, safer, and provide better tracking.
 - Two editing tools: use `edit` for a precise single-spot replacement (one file, one known snippet); use `apply_patch` when a change spans several files or several places in one file — it applies a unified diff, so every hunk is validated before anything is written.
-- A multi-file `apply_patch` must start every file section with `diff --git a/<path> b/<path>`; without that header the parser can swallow the next section's header and report a context mismatch.
+- For multi-file `apply_patch`, include --- and +++ paths for each file and exact old/new counts in every @@ hunk. The diff --git separator is optional.
+- If a file lacks a final newline, put `\ No newline at end of file` immediately after the affected old, new or shared context line. Preserve the existing ending unless changing it is intended.
 - Never hand-roll a diff to feed `apply_patch` if `edit` can do the same thing; `apply_patch` earns its keep on multi-file edits.
 - Reserve bash for actual system commands and terminal operations. Never use bash echo to communicate with the user.
 - Bash commands require user confirmation. Batch independent tool calls when possible.
@@ -211,6 +213,7 @@ let default = {
   tool_output_retention_days = 7.0;
   max_mode = false;
   max_candidates = 3;
+  agent_models = [];
   memory_provider_consents = [];
   memory_embedding_consents = [];
   mcp_servers = [];
@@ -341,6 +344,7 @@ let to_json (cfg : config) : Yojson.Safe.t =
     ("tool_output_retention_days", `Float cfg.tool_output_retention_days);
     ("max_mode", `Bool cfg.max_mode);
     ("max_candidates", `Int cfg.max_candidates);
+    ("agent_models", `Assoc (List.map (fun (k, v) -> k, `String v) cfg.agent_models));
     ("memory_provider_consents",
      `List
        (List.map
@@ -590,6 +594,12 @@ let of_json (json : Yojson.Safe.t) : (config, string) result =
              default.tool_output_retention_days);
       max_mode = get_b "max_mode" default.max_mode;
       max_candidates = get_i "max_candidates" default.max_candidates;
+      agent_models =
+        (match member "agent_models" json with
+         | `Assoc entries -> List.filter_map (function
+             | k, `String v when String.trim v <> "" -> Some (k, v)
+             | _ -> None) entries
+         | _ -> []);
       memory_provider_consents = initial_consents;
       memory_embedding_consents = parsed_embedding_consents;
       mcp_servers =
@@ -1064,6 +1074,7 @@ let merge
         ~default:cfg.tool_output_retention_days;
     max_mode = cfg.max_mode;
     max_candidates = cfg.max_candidates;
+    agent_models = cfg.agent_models;
     memory_provider_consents = cfg.memory_provider_consents;
     memory_embedding_consents = cfg.memory_embedding_consents;
     mcp_servers = cfg.mcp_servers;

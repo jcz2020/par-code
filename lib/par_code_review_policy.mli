@@ -7,6 +7,7 @@ type settings = { bash : permission; edit : permission }
 val activate : db_path:string -> scope:string -> sid:string -> unit
 val snapshot : unit -> t option
 val restore : t option -> unit
+val with_resumed_session : db_path:string -> scope:string -> sid:string -> (unit -> 'a) -> 'a
 val clear : unit -> unit
 
 val of_config : string -> permission
