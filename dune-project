@@ -31,7 +31,7 @@
    ;; PAR is the upstream SDK. As of writing it is not yet on the public opam
    ;; repository; install it from source:
    ;;   make dev-deps
-      (par (>= 0.23.2-beta.20261227))
+      (par (>= 0.23.4-beta.20270103))
    cmdliner
    eio
    eio_main

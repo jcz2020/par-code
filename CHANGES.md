@@ -3164,3 +3164,11 @@ the PAR SDK dependency that ships bundled in the binary.
 ### Planning
 - Roadmap defined (v0.2.0 → v1.0.0): one user-perceivable capability per
   release. See README "Roadmap" and docs/DECISIONS.md.
+
+## Unreleased · PAR SDK 0.23.4-beta.20270103
+
+- Use PAR #78 to retry the current model request up to twice after an
+  interruption before output. Preserve completed tool results and allow
+  Esc during the wait. Keep retry progress off standard output in `par ask`.
+- Mark partial replies incomplete. Skip plan synthesis and pause autonomous
+  continuation when a stream fails. See [verification results](docs/PAR-0.23.4-QA.md).

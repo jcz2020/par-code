@@ -179,6 +179,20 @@ par memory prune --older-than 90 --dry-run
 
 Memory kinds: `preference`, `convention`, `insight`, `gotcha`, `task_map`.
 
+### Interrupted replies
+
+In Build, Plan, `/resume` and `par ask`, a stream that breaks before the
+current request produces any output can be retried up to twice. The waits
+are 2 and 4 seconds. Press Esc in the terminal to cancel while waiting.
+Completed tool results stay in the request, so a retry does not rerun those
+tools. Retries use the existing iteration budget and may incur provider
+charges. `par ask` sends retry notices to standard error.
+
+Once the model sends text, reasoning or tool arguments, an interrupted
+reply is marked incomplete. Review the tool results before continuing.
+An incomplete tool call is discarded. Plan skips automatic synthesis after
+a stream failure, and an autonomous goal pauses until `/goal resume`.
+
 ### Long-session continuity
 
 A checkpoint writer runs in the background and records decisions, files

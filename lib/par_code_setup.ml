@@ -81,6 +81,10 @@ let error_to_string (e : Types.error_category) =
   | Types.Invalid_input s when Par_code_image.is_vision_error s ->
     "This model did not accept the image input. Remove the image or switch to a vision-capable model."
   | Types.Invalid_input s -> Printf.sprintf "Invalid input: %s" s
+  | Types.External_failure s when Par_code_stream_retry.partial_output s ->
+    Par_code_i18n.t "stream.partial" ^ " " ^ s
+  | Types.External_failure s when Par_code_stream_retry.before_output s ->
+    Par_code_i18n.t "stream.empty" ^ " " ^ s
   | Types.External_failure s when Par_code_image.is_vision_error s ->
     "This model did not accept the image input. Remove the image or switch to a vision-capable model."
   | Types.External_failure s
@@ -947,6 +951,9 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
       let model_cfg = Par_code_config.to_model_config cfg in
     let context_window = Some cfg.Par_code_config.context_window_tokens in
     let base_prompt = cfg.Par_code_config.system_prompt in
+    let main_middleware =
+      [ think_tag_strip_middleware;
+        Par_code_stream_retry.middleware ~clock:(Eio.Stdenv.clock env) ] in
     (match Runtime.make_agent
        ~id:agent_id
        ~context_window_override:context_window
@@ -954,7 +961,7 @@ let setup_runtime (cfg : Par_code_config.config) ?workspace
        ~system_prompt:(Types.stable_prompt base_prompt)
        ~model:model_cfg
        ~tools:!descriptors
-       ~middleware:[think_tag_strip_middleware]
+       ~middleware:main_middleware
        ~max_iterations:cfg.Par_code_config.max_iterations
        () with
      | Error e ->
@@ -1128,7 +1135,7 @@ This is the LAST thing you do. The user will be asked to confirm.
        ~system_prompt:(Types.stable_prompt planner_prompt)
        ~model:model_cfg
        ~tools:planner_descriptors
-       ~middleware:[think_tag_strip_middleware]
+       ~middleware:main_middleware
        ~max_iterations:cfg.Par_code_config.planner_max_iterations
        ~early_stopping_method:Types.Generate
        ()

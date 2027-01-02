@@ -363,6 +363,26 @@ let test_quota_error_rendering () =
      && not (contains chinese "%s")
      && not (contains chinese "%d"))
 
+let test_stream_interruption () =
+  let module Stream = Par_code_stream_retry in
+  let message phase chunks = Http_client.stream_interruption_message ~phase ~chunks in
+  List.iter (fun phase ->
+    Alcotest.(check bool) phase true (Stream.before_output (message phase 0));
+    Alcotest.(check bool) phase false (Stream.before_output (message phase 7));
+    Alcotest.(check bool) phase true (Stream.partial_output (message phase 7)))
+    [ "status_line"; "headers"; "chunk_size"; "chunk_data"; "chunk_delimiter";
+      "trailers"; "body"; "sse" ];
+  Alcotest.(check bool) "missing SSE terminator" true
+    (Stream.before_output (message "sse" 0 ^ ": missing message_stop event"));
+  List.iter (fun s ->
+    Alcotest.(check bool) "unrecognized error" false (Stream.before_output s))
+    [ "End_of_file"; "output=none"; message "unknown" 0;
+      "HTTP 500 " ^ message "headers" 0; message "body" 0 ^ " extra" ];
+  Alcotest.(check bool) "callback EOF" false
+    (Stream.is_interruption (Types.Internal "End_of_file"));
+  Alcotest.(check bool) "wrong category" false
+    (Stream.is_interruption (Types.Invalid_input (message "headers" 0)))
+
 let () =
   Alcotest.run "par_setup"
     [ "planner_registration", [
@@ -372,6 +392,7 @@ let () =
         Alcotest.test_case "max_iterations match"    `Quick test_planner_max_iterations_match;
       ];
       "sdk_surface", [
+        Alcotest.test_case "stream interruption boundary" `Quick test_stream_interruption;
         Alcotest.test_case "builtin inventory matches prompt" `Quick test_sdk_builtin_tool_inventory;
         Alcotest.test_case "apply_patch edits a workspace file" `Quick test_apply_patch_edits_workspace_file;
         Alcotest.test_case "apply_patch applies a multi-file patch" `Quick test_apply_patch_multi_file;

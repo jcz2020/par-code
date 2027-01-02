@@ -21,6 +21,7 @@ bash test/integration/run.sh
 | `cli/session_test.sh` | `par session` list/show/fork | P0 #2: empty session list |
 | `repl/basics_test.sh` | `/help` `/session` `/cost` `/quit` Ctrl+D/Ctrl+C exits | v0.7.1 double-extraction |
 | `repl/resume_test.sh` | `--resume` banner+prompt ≤3s, `/session` history | v0.7.2 blank-pane QA observation |
+| `repl/stream_retry_test.sh` | `par ask`, Build, Plan, Esc, Goal and `/resume` | PAR #78 stream interruption, duplicate requests and tool replay |
 | `repl/modes_test.sh` | `/plan` `/build` prompt switch | P0 #1: plan mode surface |
 | `repl/max_mode_test.sh` | `/max` status + bounds, all-candidates-fail fallback, goal chain skips max mode | v0.8.0 max mode |
 | `repl/startup_test.sh` | PAR_NO_UPDATE_CHECK silence | P0 #3: version notice always fires |

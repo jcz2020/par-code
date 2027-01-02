@@ -38,6 +38,12 @@ let current () =
 let catalog lang key =
   match lang, key with
   | En, _ -> None
+  | Zh_cn, "stream.retry" ->
+    Some "连接中断，模型尚未输出。正在重试当前请求（%s/%s）…"
+  | Zh_cn, "stream.partial" ->
+    Some "连接中断，回复不完整。为避免重复输出，已停止自动重试。请先核对工具执行结果再继续。"
+  | Zh_cn, "stream.empty" ->
+    Some "连接中断，当前请求未收到输出。请检查网络和已执行的工具，再继续。"
   | Zh_cn, "save.full" ->
     Some "请先释放会话数据库所在磁盘的空间。"
   | Zh_cn, "save.full_retry" ->
@@ -341,6 +347,9 @@ let catalog lang key =
 
 let english_default key =
   match key with
+  | "stream.retry" -> "Stream interrupted before output. Retrying current request (%s/%s)…"
+  | "stream.partial" -> "Response incomplete. Automatic retries stopped to avoid duplicate output. Check tool results before continuing."
+  | "stream.empty" -> "Stream interrupted before output. Check the connection and tool results before continuing."
   | "save.full" -> "Free up space on the disk holding the session database."
   | "save.full_retry" -> "Free up space on the disk holding the session database, then press r to retry."
   | "workspace.choose_project" -> "Choose a project folder (blank to quit): "

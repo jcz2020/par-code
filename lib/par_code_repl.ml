@@ -1933,6 +1933,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
              in_invoke := true;
              let turn_cancelled = ref false and turn_errored = ref false and turn_exn = ref false in
              let stream_cancelled = ref false in
+             let stream_interrupted = ref false in
              (* v0.18: token baseline for the per-turn footer. Taken before the
                 invoke so a max-mode batch or a retry inside the turn counts. *)
              let cost_before_turn = !cost.total_tokens in
@@ -2063,6 +2064,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                      Par_code_screen.set_turn_active screen false)
                    (fun () ->
                       let single msg =
+                        Par_code_stream_retry.with_turn ~token:turn_token @@ fun () ->
                         Runtime.invoke_content rt
                           ~agent_id:(Par_code_mode.agent_id_for !Par_code_mode.current)
                           ~content:(Par_code_image.content_blocks ~text:msg turn_images)
@@ -2299,6 +2301,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                   incr turn_count;
                   save_conv ()
                 | Error (e, recovered_conv) ->
+                   stream_interrupted := Par_code_stream_retry.is_interruption e;
                    conv := Some (finish_conversation recovered_conv);
                    (if turn_images <> []
                        && Par_code_image.is_vision_error
@@ -2430,7 +2433,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                     Par_code_ui.render_success ui
                       (Printf.sprintf "Plan saved to %s. Switched to BUILD mode." path)
                   | None ->
-                    if not !stop_after_save && not !turn_cancelled
+                    if not !stop_after_save && not !turn_cancelled && not !stream_interrupted
                        && !Par_code_mode.current = Par_code_mode.Plan
                        && not (Par_code_plan_tools.plan_file_written_since !invoke_start_time)
                     then begin
@@ -2516,8 +2519,12 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                 } in
                 if !turn_cancelled || !turn_exn then Par_code_chain.Chain_stop
                 else if Par_code_chain.should_continue chain_st then
-                  Par_code_chain.Chain_continue
-                    (Par_code_chain.continuation_message ())
+                  if !stream_interrupted then begin
+                    Par_code_goal.pause_goal ();
+                    Par_code_ui.render_notice ui (Par_code_i18n.t "goal.paused" ^ " · /goal resume");
+                    Par_code_chain.Chain_stop
+                  end else
+                    Par_code_chain.Chain_continue (Par_code_chain.continuation_message ())
                 else if !consecutive_invoke_errors >= 2 then begin
                   (* B16: should_continue said no on the streak — block here. *)
                   (match !Par_code_goal.current with
@@ -3559,6 +3566,7 @@ let run (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option) ~resume ?goa
                               (with_progress (fun () ->
                                  Par_code_screen.set_activity screen
                                    "recover \xc2\xb7 waiting for model";
+                                 Par_code_stream_retry.with_turn ~token @@ fun () ->
                                  Runtime.recover_invoke rt ~invoke_id:id ~save:false ~update_current:false
                                    ~cancellation_token:token
                                    ~on_cancel:`Keep_checkpoint
@@ -4095,7 +4103,9 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
   in
   let stream_cb, streamed_text = make_stream_cb ui in
   let content = Par_code_image.content_blocks ~text:message images in
-  (match Runtime.invoke_content rt
+  let result =
+    Par_code_stream_retry.with_turn @@ fun () ->
+    Runtime.invoke_content rt
      ~agent_id:Par_code_setup.agent_id
      ~content
      ~on_tool_event:(make_tool_event_callback ui ~rt ())
@@ -4103,7 +4113,9 @@ let run_single_shot (rt : Runtime.runtime) ~(mem_db : Par_code_memory.t option)
      ~enable_handoff:true
      ?system_prompt_appendix:system_appendix
      ~durable:true
-     () with
+     ()
+  in
+  (match result with
    | Error (e, final) when Par_code_turn_save.completed_with_cleanup_error e ->
      Par_code_turn_save.show_completed ui ~streamed:!streamed_text final;
      Printf.eprintf "Warning: %s\n%!" (Par_code_setup.error_to_string e);
